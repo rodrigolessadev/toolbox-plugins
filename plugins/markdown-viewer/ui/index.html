@@ -150,6 +150,85 @@
 
       <!-- Editor Pane -->
       <section id="editorPane" class="editor-pane">
+        <div class="editor-toolbar" id="editorToolbar" role="toolbar" aria-label="Ferramentas de formatação Markdown">
+          <div class="editor-toolbar-group" role="group" aria-label="Títulos">
+            <button type="button" class="editor-toolbar-btn" data-insert-action="h1" title="Título H1">H1</button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="h2" title="Título H2">H2</button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="h3" title="Título H3">H3</button>
+          </div>
+          <span class="editor-toolbar-sep" aria-hidden="true"></span>
+          <div class="editor-toolbar-group" role="group" aria-label="Listas">
+            <button type="button" class="editor-toolbar-btn" data-insert-action="ul" title="Lista com Marcadores">
+              <span data-icon="list"></span>
+            </button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="ol" title="Lista Numerada">
+              <span data-icon="list-ordered"></span>
+            </button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="task" title="Lista de Tarefas">
+              <span data-icon="check-square"></span>
+            </button>
+          </div>
+          <span class="editor-toolbar-sep" aria-hidden="true"></span>
+          <div class="editor-toolbar-group" role="group" aria-label="Citações e Avisos">
+            <button type="button" class="editor-toolbar-btn" data-insert-action="quote" title="Citação">
+              <span data-icon="quote"></span>
+            </button>
+            <div class="editor-dropdown" id="calloutDropdown">
+              <button type="button" class="editor-toolbar-btn editor-dropdown-trigger" id="btnCalloutDropdown" aria-haspopup="true" aria-expanded="false" title="Avisos e Callouts">
+                <span data-icon="message-square-warning"></span>
+                <span>Avisos</span>
+                <span data-icon="chevron-down"></span>
+              </button>
+              <div class="editor-dropdown-menu" id="calloutDropdownMenu" role="menu">
+                <button type="button" class="editor-dropdown-item" role="menuitem" data-insert-action="callout-note">Nota</button>
+                <button type="button" class="editor-dropdown-item" role="menuitem" data-insert-action="callout-important">Importante</button>
+                <button type="button" class="editor-dropdown-item" role="menuitem" data-insert-action="callout-warning">Atenção</button>
+                <button type="button" class="editor-dropdown-item" role="menuitem" data-insert-action="callout-tip">Dica</button>
+                <button type="button" class="editor-dropdown-item" role="menuitem" data-insert-action="callout-obs">Observação</button>
+                <button type="button" class="editor-dropdown-item" role="menuitem" data-insert-action="callout-error">Erro</button>
+                <button type="button" class="editor-dropdown-item" role="menuitem" data-insert-action="callout-success">Sucesso</button>
+              </div>
+            </div>
+          </div>
+          <span class="editor-toolbar-sep" aria-hidden="true"></span>
+          <div class="editor-toolbar-group" role="group" aria-label="Elementos e Estrutura">
+            <button type="button" class="editor-toolbar-btn" data-insert-action="link" title="Inserir Link">
+              <span data-icon="link"></span>
+            </button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="image" title="Inserir Imagem">
+              <span data-icon="image"></span>
+            </button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="hr" title="Linha Divisória (---)">
+              <span data-icon="minus"></span>
+            </button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="table" title="Inserir Tabela Markdown">
+              <span data-icon="table"></span>
+            </button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="details" title="Bloco Colapsável (&lt;details&gt;)">
+              <span data-icon="chevrons-up-down"></span>
+            </button>
+            <button type="button" class="editor-toolbar-btn" data-insert-action="inline-code" title="Trecho de Código Inline">
+              <span data-icon="code"></span>
+            </button>
+          </div>
+          <span class="editor-toolbar-sep" aria-hidden="true"></span>
+          <div class="editor-toolbar-group" role="group" aria-label="Blocos de Código">
+            <button type="button" class="editor-toolbar-btn editor-toolbar-btn-accent" id="btnQuickSqlBlock" data-code-lang="sql" title="Inserir Bloco SQL">
+              <span data-icon="terminal"></span>
+              <span>SQL</span>
+            </button>
+            <div class="editor-dropdown" id="codeBlockDropdown">
+              <button type="button" class="editor-toolbar-btn editor-dropdown-trigger" id="btnCodeBlockDropdown" aria-haspopup="true" aria-expanded="false" title="Inserir Bloco de Código por Linguagem (Ctrl+Shift+K)">
+                <span data-icon="code-2"></span>
+                <span>Bloco</span>
+                <span data-icon="chevron-down"></span>
+              </button>
+              <div class="editor-dropdown-menu" id="codeBlockDropdownMenu" role="menu">
+                <!-- Populated dynamically from CODE_BLOCK_LANGUAGES -->
+              </div>
+            </div>
+          </div>
+        </div>
         <textarea id="editorTextarea" class="editor-textarea" placeholder="Digite ou cole markdown aqui..."></textarea>
       </section>
 
