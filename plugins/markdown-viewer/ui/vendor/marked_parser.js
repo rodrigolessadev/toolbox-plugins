@@ -40,7 +40,10 @@
           inFence = false;
           fenceChar = '';
         }
-        outLines.push(line);
+        const normalizedLine = !inFence
+        ? line.replace(/^(\s*)(\d+)\)\s+(.+)$/, '$1$2. $3')
+        : line;
+      outLines.push(normalizedLine);
         continue;
       }
 
@@ -90,7 +93,10 @@
         }
       }
 
-      outLines.push(line);
+      const normalizedLine = !inFence
+        ? line.replace(/^(\s*)(\d+)\)\s+(.+)$/, '$1$2. $3')
+        : line;
+      outLines.push(normalizedLine);
     }
 
     return { text: outLines.join('\n'), blocks };
