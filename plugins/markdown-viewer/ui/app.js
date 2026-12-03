@@ -689,34 +689,37 @@ function handleSelectTabByIndex(idx) {
 function setupEventListeners() {
   const textarea = document.getElementById('editorTextarea');
   if (textarea) {
-    textarea.addEventListener('input', () => {
-      const activeTab = getActiveTab();
-      if (!activeTab) return;
-
-      activeTab.content = textarea.value;
-      activeTab.isDirty = activeTab.content !== activeTab.savedContent;
-
-      renderDocument();
-      updateStats();
-      updateTitle();
-
-      const tabEl = document.getElementById(`tabElement_${activeTab.id}`);
-      if (tabEl) {
-        if (activeTab.isDirty) tabEl.classList.add('dirty');
-        else tabEl.classList.remove('dirty');
-        const tabTitleEl = tabEl.querySelector('.tab-title');
-        if (tabTitleEl) {
-          tabTitleEl.textContent = getTabDisplayName(activeTab);
-        }
-      }
-
-      scheduleSessionSave();
-    });
+    textarea.addEventListener('input', syncEditorStateAfterChange);
 
     textarea.addEventListener('scroll', syncScroll);
 
-    // Suporte a indentação com Tab e Shift+Tab
+    textarea.addEventListener('paste', (e) => {
+      const pasted = e.clipboardData?.getData('text/plain');
+      if (!pasted) return;
+
+      const beforeCursor = textarea.value.substring(0, textarea.selectionStart);
+      const currentLineIdx = beforeCursor.split(/\r?\n/).length - 1;
+      if (isInsideFencedCodeBlock(textarea.value.split(/\r?\n/), currentLineIdx)) {
+        return;
+      }
+
+      const { changed, text } = fixPipeDelimitedTable(pasted);
+      if (!changed) return;
+
+      e.preventDefault();
+      insertTextPreservingUndo(textarea, text);
+      syncEditorStateAfterChange();
+      showToast('Tabela Markdown corrigida automaticamente!');
+    });
+
+    // Suporte a indentação com Tab, Shift+Tab e atalho Ctrl+Shift+K para bloco de código
     textarea.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        insertCodeBlock('');
+        return;
+      }
+
       if (e.key === 'Tab') {
         e.preventDefault();
         const start = textarea.selectionStart;
@@ -741,27 +744,12 @@ function setupEventListeners() {
           textarea.selectionStart = textarea.selectionEnd = start + 2;
         }
 
-        const activeTab = getActiveTab();
-        if (activeTab) {
-          activeTab.content = textarea.value;
-          activeTab.isDirty = activeTab.content !== activeTab.savedContent;
-          renderDocument();
-          updateStats();
-          updateTitle();
-          const tabEl = document.getElementById(`tabElement_${activeTab.id}`);
-          if (tabEl) {
-            if (activeTab.isDirty) tabEl.classList.add('dirty');
-            else tabEl.classList.remove('dirty');
-            const tabTitleEl = tabEl.querySelector('.tab-title');
-            if (tabTitleEl) {
-              tabTitleEl.textContent = getTabDisplayName(activeTab);
-            }
-          }
-          scheduleSessionSave();
-        }
+        syncEditorStateAfterChange();
       }
     });
   }
+
+  setupEditorToolbar();
 
   // Duplo clique na barra de abas cria uma nova aba (estilo VS Code / navegadores)
   const tabBarContainer = document.getElementById('tabBarContainer');
@@ -1384,6 +1372,375 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
+function syncEditorStateAfterChange() {
+  const textarea = document.getElementById('editorTextarea');
+  const activeTab = getActiveTab();
+  if (!textarea || !activeTab) return;
+
+  activeTab.content = textarea.value;
+  activeTab.isDirty = activeTab.content !== activeTab.savedContent;
+
+  renderDocument();
+  updateStats();
+  updateTitle();
+
+  const tabEl = document.getElementById(`tabElement_${activeTab.id}`);
+  if (tabEl) {
+    if (activeTab.isDirty) tabEl.classList.add('dirty');
+    else tabEl.classList.remove('dirty');
+    const tabTitleEl = tabEl.querySelector('.tab-title');
+    if (tabTitleEl) {
+      tabTitleEl.textContent = getTabDisplayName(activeTab);
+    }
+  }
+
+  scheduleSessionSave();
+}
+
+function insertTextPreservingUndo(textarea, text) {
+  textarea.focus();
+  let inserted = false;
+  try {
+    if (typeof document.execCommand === 'function') {
+      inserted = document.execCommand('insertText', false, text);
+    }
+  } catch (e) {
+    inserted = false;
+  }
+  if (!inserted) {
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    if (typeof textarea.setRangeText === 'function') {
+      textarea.setRangeText(text, start, end, 'end');
+    } else {
+      textarea.value = textarea.value.substring(0, start) + text + textarea.value.substring(end);
+      textarea.selectionStart = textarea.selectionEnd = start + text.length;
+    }
+  }
+}
+
+function isInsideFencedCodeBlock(lines, targetLineIdx) {
+  let inFence = false;
+  let fenceChar = '';
+  for (let i = 0; i <= targetLineIdx && i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!inFence) {
+      const m = trimmed.match(/^(`{3,}|~{3,})/);
+      if (m) {
+        inFence = true;
+        fenceChar = m[1][0];
+      }
+    } else {
+      const closeRe = fenceChar === '~' ? /^~{3,}\s*$/ : /^`{3,}\s*$/;
+      if (closeRe.test(trimmed)) {
+        inFence = false;
+        fenceChar = '';
+      }
+    }
+  }
+  return inFence;
+}
+
+const SEPARATOR_LINE_REGEX = /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+/**
+ * Detecta se um bloco de texto representa uma tabela delimitada por pipe
+ * com linhas sem o pipe inicial e retorna o texto corrigido.
+ * @param {string} rawText
+ * @returns {{ changed: boolean, text: string }}
+ */
+function fixPipeDelimitedTable(rawText) {
+  if (!rawText || !rawText.includes('|')) {
+    return { changed: false, text: rawText };
+  }
+
+  const lineEnding = rawText.includes('\r\n') ? '\r\n' : '\n';
+  const lines = rawText.split(/\r?\n/);
+  const nonEmptyLines = lines.filter((l) => l.trim().length > 0);
+
+  if (nonEmptyLines.length < 2) {
+    return { changed: false, text: rawText };
+  }
+
+  const hasSeparator = nonEmptyLines.some(
+    (l) => l.includes('|') && l.includes('-') && SEPARATOR_LINE_REGEX.test(l.trim())
+  );
+  if (!hasSeparator) {
+    return { changed: false, text: rawText };
+  }
+
+  const allHavePipe = nonEmptyLines.every((l) => l.includes('|'));
+  if (!allHavePipe) {
+    return { changed: false, text: rawText };
+  }
+
+  let changed = false;
+  const fixedLines = lines.map((line) => {
+    if (line.trim().length === 0) return line;
+    if (line.startsWith('|')) return line;
+    changed = true;
+    return `|${line}`;
+  });
+
+  return {
+    changed,
+    text: changed ? fixedLines.join(lineEnding) : rawText,
+  };
+}
+
+const CODE_BLOCK_LANGUAGES = [
+  { id: 'sql', label: 'SQL' },
+  { id: 'json', label: 'JSON' },
+  { id: 'xml', label: 'XML' },
+  { id: 'yaml', label: 'YAML' },
+  { id: 'javascript', label: 'JavaScript' },
+  { id: 'powershell', label: 'PowerShell' },
+  { id: 'bash', label: 'Bash' },
+  { id: 'log', label: 'Log' },
+  { id: 'text', label: 'Texto' },
+  { id: '', label: 'Texto Simples (sem linguagem)' },
+];
+
+const EDITOR_INSERT_SPECS = {
+  h1: { before: '# ', after: '', placeholder: 'Título Principal', block: true },
+  h2: { before: '## ', after: '', placeholder: 'Seção', block: true },
+  h3: { before: '### ', after: '', placeholder: 'Subseção', block: true },
+  ul: {
+    before: '',
+    after: '',
+    placeholder: '- Item 1\n- Item 2\n- Item 3',
+    block: true,
+    transformSelection: (sel) => sel.split(/\r?\n/).map((l) => (l.trim() ? `- ${l}` : l)).join('\n'),
+  },
+  ol: {
+    before: '',
+    after: '',
+    placeholder: '1. Primeiro item\n2. Segundo item\n3. Terceiro item',
+    block: true,
+    transformSelection: (sel) => {
+      let idx = 1;
+      return sel.split(/\r?\n/).map((l) => (l.trim() ? `${idx++}. ${l}` : l)).join('\n');
+    },
+  },
+  task: {
+    before: '',
+    after: '',
+    placeholder: '- [ ] Item pendente\n- [x] Item concluído',
+    block: true,
+    transformSelection: (sel) => sel.split(/\r?\n/).map((l) => (l.trim() ? `- [ ] ${l}` : l)).join('\n'),
+  },
+  quote: {
+    before: '> ',
+    after: '',
+    placeholder: 'Texto da citação',
+    block: true,
+    transformSelection: (sel) => sel.split(/\r?\n/).join('\n> '),
+  },
+  'callout-note': { before: '> **Nota:** ', after: '', placeholder: 'Descrição da nota.', block: true },
+  'callout-important': { before: '> **Importante:** ', after: '', placeholder: 'Informação relevante.', block: true },
+  'callout-warning': { before: '> **Atenção:** ', after: '', placeholder: 'Esta ação pode causar impactos.', block: true },
+  'callout-tip': { before: '> **Dica:** ', after: '', placeholder: 'Utilize esta abordagem para otimizar o processo.', block: true },
+  'callout-obs': { before: '> **Observação:** ', after: '', placeholder: 'Informação complementar.', block: true },
+  'callout-error': { before: '> **Erro:** ', after: '', placeholder: 'Descreva o problema encontrado.', block: true },
+  'callout-success': { before: '> **Sucesso:** ', after: '', placeholder: 'Operação realizada com sucesso.', block: true },
+  image: { before: '![', after: '](imagem.png)', placeholder: 'Descrição da imagem', block: false },
+  hr: { before: '---', after: '', placeholder: '', block: true },
+  table: {
+    before: '',
+    after: '',
+    placeholder: '| Coluna 1 | Coluna 2 |\n|----------|----------|\n| Valor 1  | Valor 2  |',
+    block: true,
+  },
+  details: {
+    before: '<details>\n<summary>Clique para expandir</summary>\n\n',
+    after: '\n\n</details>',
+    placeholder: 'Conteúdo oculto.',
+    block: true,
+  },
+  'inline-code': { before: '`', after: '`', placeholder: 'código', block: false },
+};
+
+/**
+ * Insere ou envolve texto selecionado no #editorTextarea,
+ * posicionando o cursor/seleção na região editável e sincronizando o estado da aba.
+ * @param {object} spec
+ */
+function applyEditorInsert(spec) {
+  const textarea = document.getElementById('editorTextarea');
+  if (!textarea || !spec) return;
+
+  textarea.focus();
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const value = textarea.value;
+  const selected = value.substring(start, end);
+
+  const needsLeadingNewline = spec.block && start > 0 && value[start - 1] !== '\n';
+  const needsTrailingNewline = spec.block && end < value.length && value[end] !== '\n';
+
+  const body = selected
+    ? (spec.transformSelection ? spec.transformSelection(selected) : selected)
+    : spec.placeholder;
+
+  const prefix = (needsLeadingNewline ? '\n' : '') + spec.before;
+  const suffix = spec.after + (needsTrailingNewline ? '\n' : '');
+  const insertion = prefix + body + suffix;
+
+  insertTextPreservingUndo(textarea, insertion);
+
+  const contentStart = start + prefix.length;
+  const contentEnd = contentStart + body.length;
+  textarea.setSelectionRange(selected ? contentEnd : contentStart, contentEnd);
+
+  syncEditorStateAfterChange();
+}
+
+function insertLinkAction() {
+  const textarea = document.getElementById('editorTextarea');
+  if (!textarea) return;
+
+  textarea.focus();
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const selected = textarea.value.substring(start, end);
+
+  if (!selected) {
+    applyEditorInsert({ before: '[', after: '](https://exemplo.com)', placeholder: 'Texto do Link', block: false });
+    return;
+  }
+
+  if (/^https?:\/\/\S+$/i.test(selected.trim())) {
+    const url = selected.trim();
+    const insertion = `[Texto do Link](${url})`;
+    insertTextPreservingUndo(textarea, insertion);
+    textarea.setSelectionRange(start + 1, start + 1 + 'Texto do Link'.length);
+  } else {
+    const defaultUrl = 'https://exemplo.com';
+    const insertion = `[${selected}](${defaultUrl})`;
+    insertTextPreservingUndo(textarea, insertion);
+    const urlStart = start + selected.length + 3;
+    textarea.setSelectionRange(urlStart, urlStart + defaultUrl.length);
+  }
+
+  syncEditorStateAfterChange();
+}
+
+/**
+ * Insere um bloco de código cercado na posição do cursor ou envolve o texto selecionado.
+ * @param {string} language - Identificador da linguagem (ex.: 'sql', 'json', '')
+ */
+function insertCodeBlock(language = '') {
+  const textarea = document.getElementById('editorTextarea');
+  if (!textarea) return;
+
+  textarea.focus();
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const value = textarea.value;
+  const selected = value.substring(start, end);
+
+  const fence = selected.includes('```') ? '~~~~' : '```';
+  const leadingNewline = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+  const trailingNewline = end < value.length && value[end] !== '\n' ? '\n' : '';
+
+  const openLine = `${fence}${language}\n`;
+  const closeLine = selected.endsWith('\n') ? fence : `\n${fence}`;
+
+  const insertion = `${leadingNewline}${openLine}${selected}${closeLine}${trailingNewline}`;
+
+  insertTextPreservingUndo(textarea, insertion);
+
+  const innerStart = start + leadingNewline.length + openLine.length;
+  const cursorPos = innerStart + selected.length;
+  textarea.setSelectionRange(cursorPos, cursorPos);
+
+  syncEditorStateAfterChange();
+}
+
+function closeAllEditorDropdowns() {
+  document.querySelectorAll('.editor-dropdown.open').forEach((dd) => {
+    dd.classList.remove('open');
+    const trigger = dd.querySelector('.editor-dropdown-trigger');
+    if (trigger) trigger.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function setupEditorToolbar() {
+  const toolbar = document.getElementById('editorToolbar');
+  if (!toolbar) return;
+
+  // Popular menu de linguagens dinamicamente a partir de CODE_BLOCK_LANGUAGES
+  const codeMenu = document.getElementById('codeBlockDropdownMenu');
+  if (codeMenu && codeMenu.children.length === 0) {
+    CODE_BLOCK_LANGUAGES.forEach((lang) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'editor-dropdown-item';
+      btn.setAttribute('role', 'menuitem');
+      btn.setAttribute('data-code-lang', lang.id);
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = lang.label;
+      btn.appendChild(labelSpan);
+
+      if (lang.id) {
+        const tagSpan = document.createElement('span');
+        tagSpan.className = 'editor-dropdown-item-tag';
+        tagSpan.textContent = lang.id;
+        btn.appendChild(tagSpan);
+      }
+
+      codeMenu.appendChild(btn);
+    });
+  }
+
+  toolbar.addEventListener('click', (e) => {
+    const trigger = e.target.closest('.editor-dropdown-trigger');
+    if (trigger) {
+      e.stopPropagation();
+      const dropdown = trigger.closest('.editor-dropdown');
+      const wasOpen = dropdown?.classList.contains('open');
+      closeAllEditorDropdowns();
+      if (dropdown && !wasOpen) {
+        dropdown.classList.add('open');
+        trigger.setAttribute('aria-expanded', 'true');
+      }
+      return;
+    }
+
+    const codeLangBtn = e.target.closest('[data-code-lang]');
+    if (codeLangBtn) {
+      const lang = codeLangBtn.getAttribute('data-code-lang') || '';
+      closeAllEditorDropdowns();
+      insertCodeBlock(lang);
+      return;
+    }
+
+    const insertBtn = e.target.closest('[data-insert-action]');
+    if (insertBtn) {
+      const action = insertBtn.getAttribute('data-insert-action');
+      closeAllEditorDropdowns();
+      if (action === 'link') {
+        insertLinkAction();
+      } else if (EDITOR_INSERT_SPECS[action]) {
+        applyEditorInsert(EDITOR_INSERT_SPECS[action]);
+      }
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.editor-dropdown')) {
+      closeAllEditorDropdowns();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeAllEditorDropdowns();
+    }
+  });
+}
+
 document.addEventListener('DOMContentLoaded', init);
 
 // Exports globais para chamadas inline no HTML
@@ -1406,3 +1763,7 @@ window.handleContextMenuAction = handleContextMenuAction;
 window.confirmCloseWithSave = confirmCloseWithSave;
 window.confirmCloseWithoutSave = confirmCloseWithoutSave;
 window.dismissCloseConfirmModal = dismissCloseConfirmModal;
+window.applyEditorInsert = applyEditorInsert;
+window.insertCodeBlock = insertCodeBlock;
+window.fixPipeDelimitedTable = fixPipeDelimitedTable;
+window.CODE_BLOCK_LANGUAGES = CODE_BLOCK_LANGUAGES;

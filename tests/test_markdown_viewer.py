@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import subprocess
 import sys
 from pathlib import Path
 import pytest
@@ -398,6 +400,233 @@ def test_markdown_viewer_version_sync_1_6_7():
     assert "v1.6.7" in html_content
 
 
+def _run_node(script: str) -> dict:
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return json.loads(proc.stdout.strip())
+
+
+def test_fix_pipe_delimited_table_and_fenced_guard():
+    app_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()
+    script = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const code = fs.readFileSync({json.dumps(app_js)}, 'utf-8');
+    const ctx = {{
+      window: {{}},
+      document: {{ addEventListener: () => {{}} }},
+      console,
+    }};
+    vm.createContext(ctx);
+    vm.runInContext(code, ctx);
+
+    const raw = [
+      'id |enum_external_modules|',
+      '------------------------------------|---------------------|',
+      '66118362-565c-461f-a4fe-21ef21e974ec|ADM_DE_PESSOAL |',
+      '786f159b-809c-4b98-a35b-4187e93380a5|HAS_OCR |',
+    ].join('\\n');
+
+    const res1 = ctx.fixPipeDelimitedTable(raw);
+    const res2 = ctx.fixPipeDelimitedTable(res1.text);
+    const mixed = ctx.fixPipeDelimitedTable('|col1|col2|\\n---|---\\n|a|b|');
+    const twoLine = ctx.fixPipeDelimitedTable('col1|col2\\n---|---');
+    const largeLines = ['a|b|c', '---|---|---'];
+    for (let i = 0; i < 120; i++) largeLines.push(`r${{i}}|v${{i}}|x${{i}}`);
+    const largeRes = ctx.fixPipeDelimitedTable(largeLines.join('\\n'));
+    const shellCmd = ctx.fixPipeDelimitedTable('ls | grep foo\\na || b');
+
+    const insideFence = ctx.isInsideFencedCodeBlock(['```sql', 'id | name', '---|---', '```'], 2);
+    const outsideFence = ctx.isInsideFencedCodeBlock(['```sql', 'SELECT 1;', '```', 'id | name'], 3);
+
+    console.log(JSON.stringify({{
+      res1, res2, mixed, twoLine,
+      largeChanged: largeRes.changed,
+      largeLineCount: largeRes.text.split('\\n').length,
+      shellChanged: shellCmd.changed,
+      insideFence, outsideFence
+    }}));
+    """
+    out = _run_node(script)
+    assert out["res1"]["changed"] is True
+    expected_lines = [
+        "|id |enum_external_modules|",
+        "|------------------------------------|---------------------|",
+        "|66118362-565c-461f-a4fe-21ef21e974ec|ADM_DE_PESSOAL |",
+        "|786f159b-809c-4b98-a35b-4187e93380a5|HAS_OCR |",
+    ]
+    assert out["res1"]["text"].split("\n") == expected_lines
+    assert out["res2"]["changed"] is False
+    assert out["mixed"]["changed"] is True
+    assert out["mixed"]["text"] == "|col1|col2|\n|---|---\n|a|b|"
+    assert out["twoLine"]["changed"] is True
+    assert out["twoLine"]["text"] == "|col1|col2\n|---|---"
+    assert out["largeChanged"] is True
+    assert out["largeLineCount"] == 122
+    assert out["shellChanged"] is False
+    assert out["insideFence"] is True
+    assert out["outsideFence"] is False
+
+
+def test_editor_toolbar_ui_and_code_block_insertion():
+    ui_html = (ROOT / "plugins" / "markdown-viewer" / "ui" / "index.html").read_text(encoding="utf-8")
+    ui_css = (ROOT / "plugins" / "markdown-viewer" / "ui" / "style.css").read_text(encoding="utf-8")
+    app_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()
+
+    assert 'id="editorToolbar"' in ui_html
+    for action in ("h1", "h2", "h3", "ul", "ol", "task", "quote", "callout-note", "link", "image", "hr", "table", "details", "inline-code"):
+        assert f'data-insert-action="{action}"' in ui_html
+    assert 'id="btnQuickSqlBlock"' in ui_html
+    assert 'id="btnCodeBlockDropdown"' in ui_html
+    assert ".editor-toolbar" in ui_css
+    assert ".layout-reader .editor-toolbar" in ui_css
+
+    script = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const code = fs.readFileSync({json.dumps(app_js)}, 'utf-8');
+
+    const mockTextarea = {{
+      value: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+      focus: () => {{}},
+      setSelectionRange: (s, e) => {{
+        mockTextarea.selectionStart = s;
+        mockTextarea.selectionEnd = e;
+      }},
+      setRangeText: (text, start, end, mode) => {{
+        mockTextarea.value = mockTextarea.value.substring(0, start) + text + mockTextarea.value.substring(end);
+        const pos = start + text.length;
+        mockTextarea.selectionStart = pos;
+        mockTextarea.selectionEnd = pos;
+      }},
+    }};
+
+    const ctx = {{
+      window: {{}},
+      document: {{
+        addEventListener: () => {{}},
+        getElementById: (id) => (id === 'editorTextarea' ? mockTextarea : null),
+        querySelectorAll: () => [],
+      }},
+      getActiveTab: () => null,
+      console,
+    }};
+    vm.createContext(ctx);
+    vm.runInContext(code, ctx);
+
+    // 1) insertCodeBlock sem seleção
+    ctx.insertCodeBlock('sql');
+    const emptySql = mockTextarea.value;
+    const emptySqlCursor = mockTextarea.selectionStart;
+
+    // 2) insertCodeBlock envolvendo seleção no meio de um documento
+    mockTextarea.value = 'Antes\\nSELECT * FROM users;\\nDepois';
+    mockTextarea.selectionStart = 6;
+    mockTextarea.selectionEnd = 27;
+    ctx.insertCodeBlock('sql');
+    const wrappedSql = mockTextarea.value;
+
+    // 3) insertCodeBlock com crases aninhadas usa ~~~~
+    mockTextarea.value = '```js\\nconsole.log(1)\\n```';
+    mockTextarea.selectionStart = 0;
+    mockTextarea.selectionEnd = mockTextarea.value.length;
+    ctx.insertCodeBlock('markdown');
+    const nestedFence = mockTextarea.value;
+
+    // 4) applyEditorInsert para H1
+    mockTextarea.value = '';
+    mockTextarea.selectionStart = 0;
+    mockTextarea.selectionEnd = 0;
+    ctx.applyEditorInsert({{ before: '# ', after: '', placeholder: 'Título Principal', block: true }});
+    const h1Text = mockTextarea.value;
+
+    console.log(JSON.stringify({{
+      langs: ctx.window.CODE_BLOCK_LANGUAGES.map(l => l.id),
+      emptySql,
+      emptySqlCursor,
+      wrappedSql,
+      nestedFence,
+      h1Text,
+    }}));
+    """
+    out = _run_node(script)
+    assert out["langs"] == ["sql", "json", "xml", "yaml", "javascript", "powershell", "bash", "log", "text", ""]
+    assert out["emptySql"] == "```sql\n\n```"
+    assert out["emptySqlCursor"] == len("```sql\n")
+    assert out["wrappedSql"] == "Antes\n```sql\nSELECT * FROM users;\n```\nDepois"
+    assert out["nestedFence"].startswith("~~~~markdown\n")
+    assert out["nestedFence"].endswith("\n~~~~")
+    assert out["h1Text"] == "# Título Principal"
+
+
+def test_parser_details_table_and_extended_syntax_highlighting():
+    field_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "vendor" / "markdown-field.js").as_posix()
+    parser_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "vendor" / "marked_parser.js").as_posix()
+    script = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const fieldCode = fs.readFileSync({json.dumps(field_js)}, 'utf-8');
+    const parserCode = fs.readFileSync({json.dumps(parser_js)}, 'utf-8');
+    const win = {{}};
+    const ctx = {{ window: win, globalThis: win, console }};
+    vm.createContext(ctx);
+    vm.runInContext(fieldCode, ctx);
+    vm.runInContext(parserCode, ctx);
+
+    const md = [
+      '|id |enum_external_modules|',
+      '|------------------------------------|---------------------|',
+      '|66118362-565c-461f-a4fe-21ef21e974ec|ADM_DE_PESSOAL |',
+      '',
+      '<details>',
+      '<summary>Clique para expandir</summary>',
+      '',
+      '**Texto interno**',
+      '',
+      '</details>',
+      '',
+      '```xml',
+      '<user id="1">Alice</user>',
+      '```',
+      '',
+      '```yaml',
+      'enabled: true # comment',
+      '```',
+      '',
+      '```bash',
+      'echo $HOME',
+      '```',
+      '',
+      '```powershell',
+      'Get-Process $name',
+      '```',
+      '',
+      '```log',
+      '2026-12-03T16:00:00Z ERROR Falha critica',
+      '```',
+    ].join('\\n');
+
+    const res = ctx.window.parseMarkdown(md);
+    console.log(JSON.stringify(res));
+    """
+    out = _run_node(script)
+    html = out["html"]
+    assert "<th>id</th><th>enum<em>external</em>modules</th>" in html
+    assert "<td>66118362-565c-461f-a4fe-21ef21e974ec</td><td>ADM<em>DE</em>PESSOAL</td>" in html
+    assert "<details><summary>Clique para expandir</summary>" in html
+    assert "<strong>Texto interno</strong>" in html
+    assert 'tok-keyword">&lt;user</span>' in html
+    assert 'tok-key">enabled</span>:' in html
+    assert 'tok-key">$HOME</span>' in html
+    assert 'tok-keyword">Get-Process</span>' in html
+    assert 'tok-keyword">ERROR</span>' in html
 
 
 
