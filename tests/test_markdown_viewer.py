@@ -629,5 +629,95 @@ def test_parser_details_table_and_extended_syntax_highlighting():
     assert 'tok-keyword">ERROR</span>' in html
 
 
+def test_smart_editor_lists_and_ordered_paren_preview():
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    lists_js = (ui_dir / "editor-lists.js").as_posix()
+    field_js = (ui_dir / "vendor" / "markdown-field.js").as_posix()
+    parser_js = (ui_dir / "vendor" / "marked_parser.js").as_posix()
+
+    index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+    assert "editor-lists.js" in index_html
+    assert "handleListEnter" in app_js
+    assert "handleListTab" in app_js
+    assert "handleListPaste" in app_js
+    assert "renumberOrderedLists" in app_js
+
+    script = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const win = {{}};
+    const ctx = {{ window: win, globalThis: win, console }};
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync({json.dumps(lists_js)}, 'utf-8'), ctx);
+    vm.runInContext(fs.readFileSync({json.dumps(field_js)}, 'utf-8'), ctx);
+    vm.runInContext(fs.readFileSync({json.dumps(parser_js)}, 'utf-8'), ctx);
+
+    const EL = win.EditorLists;
+
+    // 1) Enter em lista não ordenada, task list e ordenada ('.' e ')')
+    const ulEnter = EL.handleListEnter('- Item 1', 8, 8);
+    const taskEnter = EL.handleListEnter('- [x] Feito', 11, 11);
+    const olMidEnter = EL.handleListEnter('1. Primeiro segundo', 11, 11);
+    const olParenEnter = EL.handleListEnter('1) Passo A\\n2) Passo C', 10, 10);
+
+    // 2) Enter em item vazio: subnível faz outdent, raiz encerra lista
+    const emptySub = EL.handleListEnter('1. Pai\\n  1. ', 13, 13);
+    const emptyRoot = EL.handleListEnter('- Item\\n- ', 9, 9);
+
+    // 3) Tab e Shift+Tab com renumeração e seleção multilinha
+    const tabIndent = EL.handleListTab('1. A\\n2. B\\n3. C', 5, 5, false);
+    const tabOutdent = EL.handleListTab(tabIndent.text, 7, 7, true);
+    const multiTab = EL.handleListTab('- A\\n- B\\n- C', 0, 11, false);
+
+    // 4) Renumeração após remoção de item intermediário
+    const renum = EL.renumberOrderedLists('1. A\\n3. C\\n4. D', 1);
+
+    // 5) Paste multilinha dentro de lista existente
+    const pasted = EL.handleListPaste('1. Primeiro\\n2. ', 14, 14, '- Sub A\\n  - Sub A1\\n- Sub B');
+
+    // 6) Não interfere dentro de bloco de código cercado
+    const fencedEnter = EL.handleListEnter('```md\\n- item\\n```', 12, 12);
+
+    // 7) Preview renderiza listas '1) '
+    const previewRes = win.parseMarkdown('1) Um\\n2) Dois\\n\\n```txt\\n1) literal\\n```');
+
+    console.log(JSON.stringify({{
+      ulEnter, taskEnter, olMidEnter, olParenEnter,
+      emptySub, emptyRoot,
+      tabIndent, tabOutdent, multiTab,
+      renum, pasted, fencedEnter,
+      previewHtml: previewRes.html,
+    }}));
+    """
+    out = _run_node(script)
+    assert out["ulEnter"]["handled"] is True
+    assert out["ulEnter"]["text"] == "- Item 1\n- "
+    assert out["taskEnter"]["text"] == "- [x] Feito\n- [ ] "
+    assert out["olMidEnter"]["text"] == "1. Primeiro\n2.  segundo"
+    assert out["olParenEnter"]["text"] == "1) Passo A\n2) \n3) Passo C"
+
+    assert out["emptySub"]["handled"] is True
+    assert out["emptySub"]["text"] == "1. Pai\n2. "
+    assert out["emptyRoot"]["handled"] is True
+    assert out["emptyRoot"]["text"] == "- Item\n"
+
+    assert out["tabIndent"]["text"] == "1. A\n  1. B\n2. C"
+    assert out["tabOutdent"]["text"] == "1. A\n2. B\n3. C"
+    assert out["multiTab"]["text"] == "  - A\n  - B\n  - C"
+
+    assert out["renum"]["changed"] is True
+    assert out["renum"]["text"] == "1. A\n2. C\n3. D"
+
+    assert out["pasted"]["handled"] is True
+    assert out["pasted"]["text"] == "1. Primeiro\n- Sub A\n  - Sub A1\n- Sub B"
+
+    assert out["fencedEnter"]["handled"] is False
+    assert '<ol class="tb-list tb-ordered-list">' in out["previewHtml"]
+    assert "<li>Um</li>" in out["previewHtml"]
+    assert "<li>Dois</li>" in out["previewHtml"]
+    assert "1) literal" in out["previewHtml"]
+
+
 
 
