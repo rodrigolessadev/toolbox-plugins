@@ -704,15 +704,30 @@ function setupEventListeners() {
       }
 
       const { changed, text } = fixPipeDelimitedTable(pasted);
-      if (!changed) return;
+      if (changed) {
+        e.preventDefault();
+        insertTextPreservingUndo(textarea, text);
+        syncEditorStateAfterChange();
+        showToast('Tabela Markdown corrigida automaticamente!');
+        return;
+      }
 
-      e.preventDefault();
-      insertTextPreservingUndo(textarea, text);
-      syncEditorStateAfterChange();
-      showToast('Tabela Markdown corrigida automaticamente!');
+      if (window.EditorLists) {
+        const listRes = window.EditorLists.handleListPaste(
+          textarea.value,
+          textarea.selectionStart,
+          textarea.selectionEnd,
+          pasted
+        );
+        if (listRes.handled) {
+          e.preventDefault();
+          applyEditorTextUpdate(textarea, listRes.text, listRes.selectionStart, listRes.selectionEnd);
+          syncEditorStateAfterChange();
+        }
+      }
     });
 
-    // Suporte a indentação com Tab, Shift+Tab e atalho Ctrl+Shift+K para bloco de código
+    // Suporte a listas inteligentes (Enter, Tab, Shift+Tab, Backspace/Delete) e atalho Ctrl+Shift+K
     textarea.addEventListener('keydown', (e) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -720,8 +735,55 @@ function setupEventListeners() {
         return;
       }
 
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && window.EditorLists) {
+        const res = window.EditorLists.handleListEnter(
+          textarea.value,
+          textarea.selectionStart,
+          textarea.selectionEnd
+        );
+        if (res.handled) {
+          e.preventDefault();
+          applyEditorTextUpdate(textarea, res.text, res.selectionStart, res.selectionEnd);
+          syncEditorStateAfterChange();
+          return;
+        }
+      }
+
+      if ((e.key === 'Backspace' || e.key === 'Delete') && window.EditorLists) {
+        const beforeLines = textarea.value.split('\n');
+        const beforeLineIdx = textarea.value.slice(0, textarea.selectionStart).split('\n').length - 1;
+        const wasList = Boolean(window.EditorLists.parseListLine(beforeLines[beforeLineIdx] || '')) ||
+          (beforeLineIdx > 0 && Boolean(window.EditorLists.parseListLine(beforeLines[beforeLineIdx - 1] || '')));
+        if (wasList) {
+          setTimeout(() => {
+            const curVal = textarea.value;
+            const curPos = textarea.selectionStart;
+            const curLineIdx = curVal.slice(0, curPos).split('\n').length - 1;
+            const renum = window.EditorLists.renumberOrderedLists(curVal, curLineIdx);
+            if (renum.changed) {
+              applyEditorTextUpdate(textarea, renum.text, curPos, curPos);
+              syncEditorStateAfterChange();
+            }
+          }, 0);
+        }
+      }
+
       if (e.key === 'Tab') {
         e.preventDefault();
+        if (window.EditorLists) {
+          const res = window.EditorLists.handleListTab(
+            textarea.value,
+            textarea.selectionStart,
+            textarea.selectionEnd,
+            e.shiftKey
+          );
+          if (res.handled) {
+            applyEditorTextUpdate(textarea, res.text, res.selectionStart, res.selectionEnd);
+            syncEditorStateAfterChange();
+            return;
+          }
+        }
+
         const start = textarea.selectionStart;
         const end = textarea.selectionEnd;
         const val = textarea.value;
@@ -1416,6 +1478,32 @@ function insertTextPreservingUndo(textarea, text) {
       textarea.value = textarea.value.substring(0, start) + text + textarea.value.substring(end);
       textarea.selectionStart = textarea.selectionEnd = start + text.length;
     }
+  }
+}
+
+function applyEditorTextUpdate(textarea, newText, selStart, selEnd) {
+  textarea.focus();
+  let updated = false;
+  try {
+    if (typeof document.execCommand === 'function') {
+      textarea.setSelectionRange(0, textarea.value.length);
+      updated = document.execCommand('insertText', false, newText);
+    }
+  } catch (e) {
+    updated = false;
+  }
+  if (!updated) {
+    if (typeof textarea.setRangeText === 'function') {
+      textarea.setRangeText(newText, 0, textarea.value.length, 'end');
+    } else {
+      textarea.value = newText;
+    }
+  }
+  if (typeof textarea.setSelectionRange === 'function') {
+    textarea.setSelectionRange(selStart, selEnd);
+  } else {
+    textarea.selectionStart = selStart;
+    textarea.selectionEnd = selEnd;
   }
 }
 
