@@ -719,5 +719,275 @@ def test_smart_editor_lists_and_ordered_paren_preview():
     assert "1) literal" in out["previewHtml"]
 
 
+def test_preview_sanitization_and_copy_button_markup():
+    field_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "vendor" / "markdown-field.js").as_posix()
+    parser_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "vendor" / "marked_parser.js").as_posix()
+    script = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const win = {{}};
+    const ctx = {{ window: win, globalThis: win, console }};
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync({json.dumps(field_js)}, 'utf-8'), ctx);
+    vm.runInContext(fs.readFileSync({json.dumps(parser_js)}, 'utf-8'), ctx);
+
+    const md = [
+      '```python',
+      'print("fenced")',
+      '```',
+      '',
+      '    indented_call()',
+      '',
+      '<details>',
+      '<summary>Detalhes</summary>',
+      '',
+      '```sql',
+      'SELECT 1;',
+      '```',
+      '',
+      '</details>',
+    ].join('\\n');
+
+    const res = win.parseMarkdown(md, {{ highlight: true }});
+    const indentedRes = win.parseMarkdown('    indented_call()', {{ highlight: true }});
+    console.log(JSON.stringify({{ html: res.html, indentedHtml: indentedRes.html }}));
+    """
+    out = _run_node(script)
+    html = out["html"]
+    indented_html = out["indentedHtml"]
+    assert html.count("tb-code-block") == 2
+    assert html.count("tb-btn-copy-code") == 2
+    assert "tb-code-block code-block-wrapper" in indented_html
+    assert "tb-btn-copy-code" in indented_html
+    assert "onclick=" not in html.lower()
+    assert "onclick=" not in indented_html.lower()
+
+
+def _build_copy_code_vm_harness(body_js: str, copy_success: bool = True) -> dict:
+    app_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()
+    script = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const code = fs.readFileSync({json.dumps(app_js)}, 'utf-8');
+
+    function makeClassList(initial = []) {{
+      const set = new Set(initial);
+      return {{
+        add: (...cls) => cls.forEach(c => set.add(c)),
+        remove: (...cls) => cls.forEach(c => set.delete(c)),
+        contains: (c) => set.has(c),
+        toArray: () => Array.from(set),
+      }};
+    }}
+
+    const timers = [];
+    const clearedIds = [];
+    let nextTimerId = 1;
+    const copiedPayloads = [];
+    const renderIconTargets = [];
+    const previewListeners = {{}};
+    const toastEl = {{ textContent: '', classList: makeClassList() }};
+    const previewContent = {{
+      addEventListener: (ev, cb) => {{ previewListeners[ev] = cb; }},
+    }};
+
+    const win = {{
+      addEventListener: () => {{}},
+      renderIcons: (target) => {{ renderIconTargets.push(target || null); }},
+      pywebview: {{
+        api: {{
+          copy_text: async (txt) => {{
+            copiedPayloads.push(txt);
+            return {{ success: {str(copy_success).lower()} }};
+          }},
+        }},
+      }},
+    }};
+
+    const ctx = {{
+      window: win,
+      navigator: {{}},
+      document: {{
+        addEventListener: () => {{}},
+        getElementById: (id) => {{
+          if (id === 'previewContent') return previewContent;
+          if (id === 'toast') return toastEl;
+          return null;
+        }},
+        querySelectorAll: () => [],
+        createElement: () => ({{
+          style: {{}},
+          setAttribute: () => {{}},
+          focus: () => {{}},
+          select: () => {{}},
+        }}),
+        body: {{ appendChild: () => {{}}, removeChild: () => {{}}, classList: makeClassList() }},
+      }},
+      setTimeout: (fn, delay) => {{
+        const id = nextTimerId++;
+        timers.push({{ id, fn, delay, cleared: false }});
+        return id;
+      }},
+      clearTimeout: (id) => {{
+        clearedIds.push(id);
+        const t = timers.find(item => item.id === id);
+        if (t) t.cleared = true;
+      }},
+      setInterval: () => 0,
+      setImmediate,
+      console,
+    }};
+    vm.createContext(ctx);
+    vm.runInContext(code, ctx);
+
+    (async () => {{
+      {body_js}
+    }})().catch(err => {{
+      console.error(err);
+      process.exit(1);
+    }});
+    """
+    return _run_node(script)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "wrapper_selector", "code_text", "click_child"),
+    [
+        ("fenced_button", ".tb-code-block", "const x = 42;", False),
+        ("fenced_child_span", ".tb-code-block", "SELECT * FROM users;", True),
+        ("indented_button", ".code-block-wrapper", "def ok():\n    return True", False),
+    ],
+)
+def test_preview_copy_code_delegation_and_block_types(scenario, wrapper_selector, code_text, click_child):
+    body_js = f"""
+    ctx.setupEventListeners();
+    const origHtml = '<svg></svg><span class="tb-copy-label">Copiar</span>';
+    const codeElem = {{ innerText: {json.dumps(code_text)}, textContent: {json.dumps(code_text)} }};
+    const wrapper = {{
+      querySelector: (sel) => (sel === 'pre code, code' ? codeElem : null),
+    }};
+    const btn = {{
+      innerHTML: origHtml,
+      dataset: {{}},
+      classList: makeClassList(),
+      closest: (sel) => {{
+        if (sel.includes('.tb-btn-copy-code') || sel.includes('.btn-copy-code')) return btn;
+        if (sel.includes({json.dumps(wrapper_selector)})) return wrapper;
+        return null;
+      }},
+    }};
+    const childTarget = {{
+      closest: (sel) => (sel.includes('.tb-btn-copy-code') ? btn : null),
+    }};
+    let prevented = false;
+    await previewListeners.click({{
+      target: { 'childTarget' if click_child else 'btn' },
+      closest: undefined,
+      preventDefault: () => {{ prevented = true; }},
+    }});
+    await new Promise(r => setImmediate(r));
+
+    const copiedInnerHtml = btn.innerHTML;
+    const copiedClasses = btn.classList.toArray();
+    const timer = timers.find(t => t.delay === 1500);
+    if (timer) timer.fn();
+
+    console.log(JSON.stringify({{
+      scenario: {json.dumps(scenario)},
+      prevented,
+      copiedPayloads,
+      copiedInnerHtml,
+      copiedClasses,
+      renderIconCount: renderIconTargets.length,
+      firstRenderWasBtn: renderIconTargets[0] === btn,
+      restoredHtml: btn.innerHTML,
+      restoredClasses: btn.classList.toArray(),
+      hasOrigHtmlDataset: Object.prototype.hasOwnProperty.call(btn.dataset, 'origHtml'),
+    }}));
+    """
+    out = _build_copy_code_vm_harness(body_js, copy_success=True)
+    assert out["prevented"] is True
+    assert out["copiedPayloads"] == [code_text]
+    assert "Copiado!" in out["copiedInnerHtml"]
+    assert "copied" in out["copiedClasses"]
+    assert "tb-copied" in out["copiedClasses"]
+    assert out["renderIconCount"] == 2
+    assert out["firstRenderWasBtn"] is True
+    assert out["restoredHtml"] == '<svg></svg><span class="tb-copy-label">Copiar</span>'
+    assert out["restoredClasses"] == []
+    assert out["hasOrigHtmlDataset"] is False
+
+
+def test_copy_code_rapid_double_click_preserves_original_html():
+    body_js = """
+    const origHtml = '<svg></svg><span class="tb-copy-label">Copiar</span>';
+    const codeElem = { innerText: 'echo 1', textContent: 'echo 1' };
+    const wrapper = { querySelector: () => codeElem };
+    const btn = {
+      innerHTML: origHtml,
+      dataset: {},
+      classList: makeClassList(),
+      closest: () => wrapper,
+    };
+
+    await ctx.copyCode(btn);
+    const savedOrigAfterFirst = btn.dataset.origHtml;
+    await ctx.copyCode(btn);
+    const savedOrigAfterSecond = btn.dataset.origHtml;
+
+    const resetTimers = timers.filter(t => t.delay === 1500);
+    resetTimers[1].fn();
+
+    console.log(JSON.stringify({
+      savedOrigAfterFirst,
+      savedOrigAfterSecond,
+      origHtml,
+      clearedIds,
+      firstTimerId: resetTimers[0].id,
+      restoredHtml: btn.innerHTML,
+      restoredClasses: btn.classList.toArray(),
+    }));
+    """
+    out = _build_copy_code_vm_harness(body_js, copy_success=True)
+    assert out["savedOrigAfterFirst"] == out["origHtml"]
+    assert out["savedOrigAfterSecond"] == out["origHtml"]
+    assert out["firstTimerId"] in out["clearedIds"]
+    assert out["restoredHtml"] == out["origHtml"]
+    assert out["restoredClasses"] == []
+
+
+def test_copy_code_failure_shows_error_toast_and_css_alignment():
+    body_js = """
+    const origHtml = '<svg></svg><span class="tb-copy-label">Copiar</span>';
+    const codeElem = { innerText: 'fail', textContent: 'fail' };
+    const wrapper = { querySelector: () => codeElem };
+    const btn = {
+      innerHTML: origHtml,
+      dataset: {},
+      classList: makeClassList(),
+      closest: () => wrapper,
+    };
+
+    await ctx.copyCode(btn);
+
+    console.log(JSON.stringify({
+      btnHtml: btn.innerHTML,
+      btnClasses: btn.classList.toArray(),
+      toastText: toastEl.textContent,
+      toastClasses: toastEl.classList.toArray(),
+    }));
+    """
+    out = _build_copy_code_vm_harness(body_js, copy_success=False)
+    assert out["btnHtml"] == '<svg></svg><span class="tb-copy-label">Copiar</span>'
+    assert out["btnClasses"] == []
+    assert out["toastText"] == "Não foi possível copiar o código."
+    assert "show" in out["toastClasses"]
+
+    style_css = (ROOT / "plugins" / "markdown-viewer" / "ui" / "style.css").read_text(encoding="utf-8")
+    assert ".tb-btn-copy-code.copied" in style_css
+    assert ".tb-btn-copy-code.tb-copied" in style_css
+
+
+
 
 

@@ -813,6 +813,17 @@ function setupEventListeners() {
 
   setupEditorToolbar();
 
+  const previewContent = document.getElementById('previewContent');
+  if (previewContent) {
+    previewContent.addEventListener('click', (e) => {
+      const copyBtn = e.target.closest('.tb-btn-copy-code, .btn-copy-code');
+      if (copyBtn) {
+        e.preventDefault();
+        copyCode(copyBtn);
+      }
+    });
+  }
+
   // Duplo clique na barra de abas cria uma nova aba (estilo VS Code / navegadores)
   const tabBarContainer = document.getElementById('tabBarContainer');
   if (tabBarContainer) {
@@ -1312,23 +1323,33 @@ async function copyRawMarkdown() {
 }
 
 async function copyCode(btn) {
-  const wrapper = btn.closest('.code-block-wrapper');
+  if (!btn) return;
+  const wrapper = btn.closest('.tb-code-block, .code-block-wrapper');
   if (!wrapper) return;
-  const code = wrapper.querySelector('code');
+  const code = wrapper.querySelector('pre code, code');
   if (!code) return;
 
-  const txt = code.innerText || code.textContent;
+  const txt = typeof code.innerText === 'string' ? code.innerText : (code.textContent || '');
   const success = await copyTextToClipboard(txt);
 
   if (success) {
-    const orig = btn.innerHTML;
-    btn.innerHTML = `<span data-icon="check" style="color:var(--success);"></span> Copiado!`;
-    btn.classList.add('copied');
-    if (window.renderIcons) window.renderIcons();
-    setTimeout(() => {
-      btn.innerHTML = orig;
-      btn.classList.remove('copied');
-      if (window.renderIcons) window.renderIcons();
+    if (!btn.dataset.origHtml) {
+      btn.dataset.origHtml = btn.innerHTML;
+    }
+    if (btn._copyResetTimer) {
+      clearTimeout(btn._copyResetTimer);
+    }
+
+    btn.innerHTML = `<span data-icon="check" style="color:var(--success);"></span> <span class="tb-copy-label">Copiado!</span>`;
+    btn.classList.add('copied', 'tb-copied');
+    if (window.renderIcons) window.renderIcons(btn);
+
+    btn._copyResetTimer = setTimeout(() => {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+      btn.classList.remove('copied', 'tb-copied');
+      btn._copyResetTimer = null;
+      if (window.renderIcons) window.renderIcons(btn);
     }, 1500);
   } else {
     showToast('Não foi possível copiar o código.');
