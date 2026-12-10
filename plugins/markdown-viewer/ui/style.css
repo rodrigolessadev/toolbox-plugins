@@ -617,7 +617,9 @@ ol.tb-ordered-list ol ol,
   border-color: var(--accent);
 }
 
-.btn-copy-code.copied {
+.btn-copy-code.copied,
+.tb-btn-copy-code.copied,
+.tb-btn-copy-code.tb-copied {
   background: var(--success-soft, rgba(76, 195, 138, 0.16));
   color: var(--success, #4cc38a);
   border-color: var(--success, #4cc38a);
