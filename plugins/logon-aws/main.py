@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any, Optional
 
 PLUGIN_DIR = Path(__file__).resolve().parent
 if str(PLUGIN_DIR) not in sys.path:
@@ -26,18 +27,122 @@ spec = importlib.util.spec_from_file_location("logon_aws_domain", domain_path)
 domain = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(domain)
 
+db_path = PLUGIN_DIR / "db.py"
+db_spec = importlib.util.spec_from_file_location("logon_aws_db", db_path)
+db_module = importlib.util.module_from_spec(db_spec)
+db_spec.loader.exec_module(db_module)
+
 
 class LogonAwsApi(BasePluginApi):
     """API JS exposta para a interface webview do plugin."""
 
+    def __init__(self, database: Optional[Any] = None) -> None:
+        super().__init__()
+        self.db = database or db_module.LogonAwsDatabase()
+        try:
+            self.db.init_schema()
+            self.db.migrate_legacy_config(domain.CONFIG_FILE)
+        except Exception as exc:
+            domain.tunnel_manager.append_log(f"Aviso ao inicializar banco central: {exc}")
+
     def get_initial_data(self) -> dict:
         config = domain.load_config()
-        status = domain.tunnel_manager.get_status(config.get("local_port", 42586))
+        connections: list[dict] = []
+        active_connection: Optional[dict] = None
+        try:
+            connections = self.db.list_connections()
+            active_connection = self.db.get_last_used()
+        except Exception:
+            connections = []
+            active_connection = None
+
+        initial_port = (
+            active_connection.get("local_port")
+            if active_connection and active_connection.get("local_port")
+            else config.get("local_port", "")
+        )
+        status = domain.tunnel_manager.get_status(initial_port)
         return {
             "config": config,
             "status": status,
             "logs": domain.tunnel_manager.get_logs(),
+            "aws_profiles": domain.list_aws_profiles(),
+            "connections": connections,
+            "active_connection": active_connection,
         }
+
+    def list_aws_profiles(self) -> dict:
+        profiles = domain.list_aws_profiles()
+        return {"success": True, "profiles": profiles}
+
+    def list_connections(self) -> dict:
+        try:
+            connections = self.db.list_connections()
+            return {"success": True, "connections": connections}
+        except Exception as exc:
+            return {"success": False, "error": str(exc), "connections": []}
+
+    def save_connection(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        raw_id = payload.get("id")
+        conn_id: Optional[int] = None
+        if raw_id not in ("", None):
+            try:
+                conn_id = int(raw_id)
+            except (ValueError, TypeError):
+                conn_id = None
+
+        res = self.db.save_connection(
+            name=payload.get("name", ""),
+            aws_profile=payload.get("aws_profile", ""),
+            rds_hostname=payload.get("rds_hostname", ""),
+            rds_port=payload.get("rds_port", 5432),
+            local_port=payload.get("local_port", 56789),
+            region=payload.get("region", "sa-east-1"),
+            connection_id=conn_id,
+            mark_last_used=True,
+        )
+        if res.get("success"):
+            res["connections"] = self.db.list_connections()
+        return res
+
+    def select_connection(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        conn_id = payload.get("id")
+        if conn_id in ("", None):
+            return {"success": False, "error": "ID da conexão não informado."}
+        ok = self.db.mark_last_used(conn_id)
+        if not ok:
+            return {"success": False, "error": "Conexão não encontrada."}
+        return {
+            "success": True,
+            "active_connection": self.db.get_last_used(),
+            "connections": self.db.list_connections(),
+        }
+
+    def delete_connection(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        conn_id = payload.get("id")
+        if conn_id in ("", None):
+            return {"success": False, "error": "ID da conexão não informado."}
+        ok = self.db.delete_connection(conn_id)
+        if not ok:
+            return {"success": False, "error": "Conexão não encontrada."}
+        return {
+            "success": True,
+            "connections": self.db.list_connections(),
+            "active_connection": self.db.get_last_used(),
+        }
+
+    def generate_rds_credentials(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        return domain.tunnel_manager.generate_rds_credentials(
+            profile=payload.get("profile", ""),
+            hostname=payload.get("hostname", ""),
+            port=payload.get("port", 5432),
+            region=payload.get("region", "sa-east-1"),
+            username=payload.get("username"),
+        )
 
     def check_sts(self, data: dict) -> dict:
         profile = data.get("profile", "").strip()
@@ -83,9 +188,17 @@ class LogonAwsApi(BasePluginApi):
     def get_logs(self) -> list:
         return domain.tunnel_manager.get_logs()
 
-    def save_preferences(self, data: dict) -> dict:
-        profile = data.get("profile", "").strip()
-        local_port = int(data.get("local_port", 42586)) if data.get("local_port") else 42586
+    def save_preferences(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        profile = str(payload.get("profile", "")).strip()
+        raw_port = payload.get("local_port", "")
+        if raw_port in ("", None):
+            local_port: Any = ""
+        else:
+            try:
+                local_port = int(raw_port)
+            except (ValueError, TypeError):
+                local_port = ""
         ok = domain.save_config({"profile": profile, "local_port": local_port})
         return {"success": ok}
 
@@ -132,9 +245,9 @@ def main() -> None:
         entry_html=ui_index,
         js_api=api,
         plugin_dir=PLUGIN_DIR,
-        width=740,
-        height=720,
-        min_size=(680, 600),
+        width=780,
+        height=840,
+        min_size=(700, 680),
     )
     if webview and window:
         # Define ícone inicial desconectado assim que a janela estiver pronta

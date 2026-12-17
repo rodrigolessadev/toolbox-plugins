@@ -3,6 +3,7 @@ Gerencia processos de autenticação AWS SSO, túneis SSM, verificação de sess
 """
 from __future__ import annotations
 
+import configparser
 import json
 import os
 import re
@@ -74,12 +75,66 @@ def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.6) -> bo
         return False
 
 
+def list_aws_profiles(config_path: Optional[Path] = None) -> List[Dict[str, str]]:
+    """Lê ~/.aws/config e retorna lista ordenada de profiles configurados."""
+    target_path = Path(config_path) if config_path else (Path.home() / ".aws" / "config")
+    if not target_path.is_file():
+        return []
+
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(target_path, encoding="utf-8")
+    except Exception:
+        return []
+
+    profiles: List[Dict[str, str]] = []
+    for section in parser.sections():
+        sec_name = section.strip()
+        if sec_name == "default":
+            profile_name = "default"
+        elif sec_name.startswith("profile "):
+            profile_name = sec_name[len("profile "):].strip()
+        else:
+            # Ignora seções auxiliares como [sso-session ...]
+            continue
+
+        if not profile_name:
+            continue
+
+        profiles.append({
+            "name": profile_name,
+            "sso_role_name": str(parser.get(section, "sso_role_name", fallback="")).strip(),
+            "region": str(parser.get(section, "region", fallback="")).strip(),
+            "sso_account_id": str(parser.get(section, "sso_account_id", fallback="")).strip(),
+        })
+
+    profiles.sort(key=lambda item: item["name"].lower())
+    return profiles
+
+
+def _is_session_expired_error(err_msg: str) -> bool:
+    """Identifica mensagens de erro indicando sessão SSO/STS ausente ou expirada."""
+    normalized = str(err_msg or "").lower()
+    indicators = (
+        "expired",
+        "sso",
+        "unable to locate credentials",
+        "unauthorized",
+        "invalidclienttokenid",
+        "error loading sso token",
+        "reauthenticate",
+        "token has expired",
+        "not logged in",
+    )
+    return any(token in normalized for token in indicators)
+
+
 def check_sts_session(profile: str, timeout: float = 8.0) -> Tuple[bool, str]:
-    """Executa 'aws sts get-caller-identity' para verificar se a sessão AWS está ativa."""
+    """Executa 'aws sts get-caller-identity --output json' para verificar se a sessão AWS está ativa."""
     profile = profile.strip()
     if not profile:
         return False, "Profile AWS não informado."
-    cmd = ["aws", "sts", "get-caller-identity", "--profile", profile]
+    cmd = ["aws", "sts", "get-caller-identity", "--output", "json", "--profile", profile]
     try:
         res = subprocess.run(
             cmd,
@@ -97,6 +152,133 @@ def check_sts_session(profile: str, timeout: float = 8.0) -> Tuple[bool, str]:
         return False, err
     except Exception as e:
         return False, str(e)
+
+
+def get_sts_user_id(profile: str, timeout: float = 8.0) -> Tuple[bool, str]:
+    """Obtém o UserId da sessão STS ativa para uso como username na autenticação IAM RDS."""
+    profile = str(profile or "").strip()
+    if not profile:
+        return False, "Profile AWS não informado."
+    cmd = [
+        "aws", "sts", "get-caller-identity",
+        "--query", "UserId",
+        "--output", "text",
+        "--profile", profile,
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+            timeout=timeout,
+        )
+        if res.returncode == 0:
+            user_id = res.stdout.strip()
+            if user_id and user_id != "None":
+                return True, user_id
+            return False, "Não foi possível obter o UserId da sessão AWS."
+        err = res.stderr.strip() or f"Código de saída {res.returncode}"
+        return False, err
+    except Exception as e:
+        return False, str(e)
+
+
+def generate_rds_auth_token(
+    profile: str,
+    hostname: str,
+    port: Any = 5432,
+    region: str = "sa-east-1",
+    username: Optional[str] = None,
+    timeout: float = 15.0,
+) -> Dict[str, Any]:
+    """Gera token temporário IAM RDS (válido por 15 min) sem persistir ou logar o segredo."""
+    clean_profile = str(profile or "").strip()
+    clean_host = str(hostname or "").strip()
+    clean_region = str(region or "").strip() or "sa-east-1"
+
+    if not clean_profile:
+        return {"success": False, "error": "Por favor, informe seu profile AWS.", "session_expired": False}
+    if not clean_host:
+        return {"success": False, "error": "Por favor, informe o endpoint (Host RDS).", "session_expired": False}
+
+    try:
+        port_num = int(port) if port not in ("", None) else 5432
+    except (ValueError, TypeError):
+        return {"success": False, "error": "Por favor, informe uma porta RDS válida (1-65535).", "session_expired": False}
+
+    if port_num < 1 or port_num > 65535:
+        return {"success": False, "error": "Por favor, informe uma porta RDS válida (1-65535).", "session_expired": False}
+
+    resolved_user = str(username or "").strip()
+    if not resolved_user:
+        ok_user, user_or_err = get_sts_user_id(clean_profile)
+        if not ok_user:
+            return {
+                "success": False,
+                "error": f"Falha ao obter UserId STS: {user_or_err}",
+                "session_expired": _is_session_expired_error(user_or_err),
+            }
+        resolved_user = user_or_err
+
+    cmd = [
+        "aws", "rds", "generate-db-auth-token",
+        "--hostname", clean_host,
+        "--port", str(port_num),
+        "--region", clean_region,
+        "--username", resolved_user,
+        "--profile", clean_profile,
+    ]
+    try:
+        res = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=CREATE_NO_WINDOW,
+            timeout=timeout,
+        )
+        if res.returncode != 0:
+            err = res.stderr.strip() or f"Código de saída {res.returncode}"
+            return {
+                "success": False,
+                "error": f"Falha ao gerar token IAM RDS: {err}",
+                "session_expired": _is_session_expired_error(err),
+            }
+
+        token = res.stdout.strip()
+        if not token:
+            return {
+                "success": False,
+                "error": "AWS CLI retornou token RDS vazio.",
+                "session_expired": False,
+            }
+
+        now = time.time()
+        expires_in = 900
+        return {
+            "success": True,
+            "username": resolved_user,
+            "token": token,
+            "hostname": clean_host,
+            "port": port_num,
+            "region": clean_region,
+            "expires_in_seconds": expires_in,
+            "generated_at": now,
+            "expires_at": now + expires_in,
+        }
+    except Exception as e:
+        err_str = str(e)
+        return {
+            "success": False,
+            "error": f"Erro ao executar geração de token RDS: {err_str}",
+            "session_expired": _is_session_expired_error(err_str),
+        }
 
 
 def discover_ec2_target(profile: str, region: str = "sa-east-1") -> Tuple[bool, str]:
@@ -525,6 +707,36 @@ class AwsTunnelManager:
             "port": port,
             "profile": self.active_profile,
         }
+
+    def generate_rds_credentials(
+        self,
+        profile: str,
+        hostname: str,
+        port: Any = 5432,
+        region: str = "sa-east-1",
+        username: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Gera credenciais temporárias RDS IAM registrando apenas logs sanitizados."""
+        clean_profile = str(profile or "").strip()
+        clean_host = str(hostname or "").strip()
+        clean_region = str(region or "").strip() or "sa-east-1"
+        self.append_log(
+            f"Gerando credenciais temporárias IAM RDS para '{clean_host or 'N/D'}' (profile '{clean_profile or 'N/D'}')..."
+        )
+        result = generate_rds_auth_token(
+            profile=clean_profile,
+            hostname=clean_host,
+            port=port,
+            region=clean_region,
+            username=username,
+        )
+        if result.get("success"):
+            self.append_log(
+                f"✔ Token IAM RDS gerado com sucesso para {result['hostname']}:{result['port']} (válido por 15 min)."
+            )
+        else:
+            self.append_log(f"✖ {result.get('error', 'Falha ao gerar credenciais RDS.')}")
+        return result
 
 
 # Instância global gerenciadora

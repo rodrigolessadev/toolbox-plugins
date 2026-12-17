@@ -14,17 +14,29 @@ import importlib.util
 
 ROOT = Path(__file__).parent.parent
 PLUGIN_DIR = ROOT / "plugins" / "logon-aws"
+PLUGINS_ROOT = ROOT / "plugins"
+if str(PLUGINS_ROOT) not in sys.path:
+    sys.path.insert(0, str(PLUGINS_ROOT))
+
+import shared.db_utils as shared_db_utils
 
 spec = importlib.util.spec_from_file_location("logon_aws_domain", PLUGIN_DIR / "domain.py")
 domain = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(domain)
 
+db_spec = importlib.util.spec_from_file_location("logon_aws_db", PLUGIN_DIR / "db.py")
+db_module = importlib.util.module_from_spec(db_spec)
+db_spec.loader.exec_module(db_module)
+
 
 @pytest.fixture(autouse=True)
-def isolate_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Garante que nenhum teste crie o config.json na pasta real do repositório."""
+def isolate_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Garante que nenhum teste crie config.json ou altere o toolbox.db real do usuário."""
     temp_config = tmp_path / "config.json"
+    temp_db = tmp_path / "toolbox.db"
     monkeypatch.setattr(domain, "CONFIG_FILE", temp_config)
+    monkeypatch.setattr(shared_db_utils, "get_central_db_path", lambda: temp_db)
+    return temp_db
 
 
 def test_logon_aws_config_load_and_save() -> None:
@@ -320,6 +332,7 @@ def test_no_hardcoded_user_in_codebase() -> None:
     target_files = [
         PLUGIN_DIR / "main.py",
         PLUGIN_DIR / "domain.py",
+        PLUGIN_DIR / "db.py",
         PLUGIN_DIR / "ui" / "index.html",
         PLUGIN_DIR / "ui" / "app.js",
     ]
@@ -401,3 +414,254 @@ def test_ssm_tunnel_abnormal_exit_updates_icon(mock_popen: MagicMock) -> None:
         assert mgr.process is None
         assert mgr.current_state == "idle"
         mock_icon.assert_called_with(False)
+
+
+def test_list_aws_profiles_parses_config_and_ignores_sso_session(tmp_path: Path) -> None:
+    """Valida parsing de ~/.aws/config com [default], [profile ...] e exclusão de [sso-session ...]."""
+    aws_cfg = tmp_path / "config"
+    aws_cfg.write_text(
+        """
+[sso-session senior-sso]
+sso_start_url = https://senior.awsapps.com/start
+sso_region = us-east-1
+
+[default]
+region = sa-east-1
+
+[profile esocial-db]
+sso_account_id = 570116671005
+sso_role_name = hcmprod-rds-iam-esocialdb
+region = sa-east-1
+output = json
+
+[profile seniorx-db]
+sso_role_name = hcmprod-rds-iam-seniorxdb
+region = sa-east-1
+""".strip(),
+        encoding="utf-8",
+    )
+
+    profiles = domain.list_aws_profiles(aws_cfg)
+    names = [p["name"] for p in profiles]
+    assert names == ["default", "esocial-db", "seniorx-db"]
+
+    esocial = next(p for p in profiles if p["name"] == "esocial-db")
+    assert esocial["sso_role_name"] == "hcmprod-rds-iam-esocialdb"
+    assert esocial["sso_account_id"] == "570116671005"
+    assert esocial["region"] == "sa-east-1"
+
+
+def test_list_aws_profiles_missing_file(tmp_path: Path) -> None:
+    """Valida retorno vazio seguro quando ~/.aws/config não existe."""
+    assert domain.list_aws_profiles(tmp_path / "inexistente") == []
+
+
+def test_db_crud_central_sqlite_and_no_local_db(tmp_path: Path) -> None:
+    """Valida CRUD de conexões no SQLite central isolado e ausência de .db na pasta do plugin."""
+    central_db = tmp_path / "toolbox.db"
+    db = db_module.LogonAwsDatabase(central_db)
+    db.init_schema()
+
+    res1 = db.save_connection(
+        name="eSocial PROD",
+        aws_profile="esocial-db",
+        rds_hostname="hcm-esocial.rds.amazonaws.com",
+        rds_port=5432,
+        local_port=56789,
+        region="sa-east-1",
+    )
+    assert res1["success"] is True
+    conn1 = res1["connection"]
+    assert conn1["is_last_used"] is True
+
+    res2 = db.save_connection(
+        name="SeniorX PROD",
+        aws_profile="seniorx-db",
+        rds_hostname="hcm-seniorx.rds.amazonaws.com",
+        rds_port=5432,
+        local_port=56790,
+        region="sa-east-1",
+    )
+    assert res2["success"] is True
+    conn2 = res2["connection"]
+
+    # Último salvo deve estar marcado como last_used
+    last = db.get_last_used()
+    assert last is not None
+    assert last["id"] == conn2["id"]
+
+    # Marcar primeiro novamente
+    assert db.mark_last_used(conn1["id"]) is True
+    assert db.get_last_used()["id"] == conn1["id"]
+
+    # Atualizar por ID
+    upd = db.save_connection(
+        name="eSocial PROD Editado",
+        aws_profile="esocial-db",
+        rds_hostname="novo-host.rds.amazonaws.com",
+        rds_port=5433,
+        local_port=56799,
+        region="us-east-1",
+        connection_id=conn1["id"],
+    )
+    assert upd["success"] is True
+    assert upd["connection"]["rds_port"] == 5433
+    assert upd["connection"]["local_port"] == 56799
+
+    # Excluir
+    assert db.delete_connection(conn1["id"]) is True
+    remaining = db.list_connections()
+    assert len(remaining) == 1
+    assert remaining[0]["id"] == conn2["id"]
+
+    # Garantir que nenhum arquivo .db foi criado dentro da pasta do plugin
+    assert list(PLUGIN_DIR.glob("*.db")) == []
+
+
+def test_db_validation_and_legacy_migration(tmp_path: Path) -> None:
+    """Valida rejeição de portas/campos inválidos e migração única de config.json legado."""
+    db = db_module.LogonAwsDatabase(tmp_path / "toolbox.db")
+    db.init_schema()
+
+    err_name = db.save_connection(name="", aws_profile="esocial-db")
+    assert err_name["success"] is False
+
+    err_port = db.save_connection(name="Inválido", aws_profile="esocial-db", rds_port=70000)
+    assert err_port["success"] is False
+
+    legacy_cfg = tmp_path / "legacy_config.json"
+    legacy_cfg.write_text(json.dumps({"profile": "meu-profile", "local_port": 56789}), encoding="utf-8")
+
+    migrated = db.migrate_legacy_config(legacy_cfg)
+    assert migrated is True
+    conns = db.list_connections()
+    assert len(conns) == 1
+    assert conns[0]["aws_profile"] == "meu-profile"
+    assert conns[0]["local_port"] == 56789
+    assert conns[0]["is_last_used"] is True
+
+    # Segunda execução não duplica
+    assert db.migrate_legacy_config(legacy_cfg) is False
+    assert len(db.list_connections()) == 1
+
+
+@patch("subprocess.run")
+def test_check_sts_session_forces_json_output(mock_run: MagicMock) -> None:
+    """Garante que check_sts_session envia --output json explicitamente."""
+    mock_run.return_value = MagicMock(returncode=0, stdout='{"UserId": "AROA..."}', stderr="")
+    ok, _ = domain.check_sts_session("esocial-db")
+    assert ok is True
+    cmd = mock_run.call_args[0][0]
+    assert "--output" in cmd
+    assert cmd[cmd.index("--output") + 1] == "json"
+
+
+@patch("subprocess.run")
+def test_get_sts_user_id_and_generate_rds_auth_token(mock_run: MagicMock) -> None:
+    """Valida obtenção de UserId via STS e geração de token temporário RDS com expiração de 900s."""
+    mock_run.side_effect = [
+        MagicMock(returncode=0, stdout="AROAYJPM2AYO5BRGJTDY2:usuario@senior.com.br\n", stderr=""),
+        MagicMock(returncode=0, stdout="hcm-esocial.rds.amazonaws.com:5432/?Action=connect&X-Amz-Expires=900&Token=SECRET_XYZ\n", stderr=""),
+    ]
+
+    res = domain.generate_rds_auth_token(
+        profile="esocial-db",
+        hostname="hcm-esocial.rds.amazonaws.com",
+        port=5432,
+        region="sa-east-1",
+    )
+    assert res["success"] is True
+    assert res["username"] == "AROAYJPM2AYO5BRGJTDY2:usuario@senior.com.br"
+    assert "SECRET_XYZ" in res["token"]
+    assert res["expires_in_seconds"] == 900
+    assert res["expires_at"] > res["generated_at"]
+
+    # Verifica argumentos passados ao generate-db-auth-token
+    rds_cmd = mock_run.call_args_list[1][0][0]
+    assert rds_cmd[:3] == ["aws", "rds", "generate-db-auth-token"]
+    assert "--hostname" in rds_cmd
+    assert "--username" in rds_cmd
+    assert "AROAYJPM2AYO5BRGJTDY2:usuario@senior.com.br" in rds_cmd
+
+
+@patch("subprocess.run")
+def test_generate_rds_token_expired_session_and_security_audit(mock_run: MagicMock, tmp_path: Path) -> None:
+    """Valida sinalização de sessão expirada e garante que tokens nunca vazam em logs ou SQLite."""
+    # 1. Sessão expirada no STS
+    mock_run.return_value = MagicMock(
+        returncode=255,
+        stdout="",
+        stderr="Error loading SSO Token: Token for https://senior.awsapps.com/start does not exist",
+    )
+    mgr = domain.AwsTunnelManager()
+    mgr.clear_logs()
+    res_exp = mgr.generate_rds_credentials(
+        profile="esocial-db",
+        hostname="hcm-esocial.rds.amazonaws.com",
+    )
+    assert res_exp["success"] is False
+    assert res_exp["session_expired"] is True
+
+    # 2. Sucesso: token NUNCA deve aparecer nos logs nem no banco
+    secret_token = "SUPER_SECRET_RDS_TOKEN_DO_NOT_LOG_987654"
+    mock_run.side_effect = [
+        MagicMock(returncode=0, stdout="AROA123:usuario@senior.com.br\n", stderr=""),
+        MagicMock(returncode=0, stdout=f"{secret_token}\n", stderr=""),
+    ]
+    mgr.clear_logs()
+    res_ok = mgr.generate_rds_credentials(
+        profile="esocial-db",
+        hostname="hcm-esocial.rds.amazonaws.com",
+        port=5432,
+        region="sa-east-1",
+    )
+    assert res_ok["success"] is True
+    assert res_ok["token"] == secret_token
+
+    logs_joined = "\n".join(mgr.get_logs())
+    assert secret_token not in logs_joined
+    assert "válido por 15 min" in logs_joined
+
+    # Verifica validações de entrada
+    invalid_host = domain.generate_rds_auth_token(profile="esocial-db", hostname="")
+    assert invalid_host["success"] is False
+    invalid_port = domain.generate_rds_auth_token(profile="esocial-db", hostname="db.local", port="abc")
+    assert invalid_port["success"] is False
+
+
+def test_api_connections_and_save_preferences_empty_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valida novos métodos da LogonAwsApi e preservação de porta vazia em save_preferences."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("logon_aws_main_v2", PLUGIN_DIR / "main.py")
+    logon_main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(logon_main)
+    monkeypatch.setattr(logon_main.domain, "CONFIG_FILE", tmp_path / "api_config.json")
+
+    api = logon_main.LogonAwsApi(database=db_module.LogonAwsDatabase(tmp_path / "api_test.db"))
+
+    # save_preferences com porta vazia não deve forçar 42586
+    pref_res = api.save_preferences({"profile": "esocial-db", "local_port": ""})
+    assert pref_res["success"] is True
+    cfg = logon_main.domain.load_config()
+    assert cfg["profile"] == "esocial-db"
+    assert cfg["local_port"] == ""
+
+    # CRUD de conexão via API
+    saved = api.save_connection({
+        "name": "eSocial PROD",
+        "aws_profile": "esocial-db",
+        "rds_hostname": "hcm-esocial.rds.amazonaws.com",
+        "rds_port": 5432,
+        "local_port": 56789,
+        "region": "sa-east-1",
+    })
+    assert saved["success"] is True
+    conn_id = saved["connection"]["id"]
+
+    initial = api.get_initial_data()
+    assert len(initial["connections"]) == 1
+    assert initial["active_connection"]["id"] == conn_id
+
+    deleted = api.delete_connection({"id": conn_id})
+    assert deleted["success"] is True
+    assert deleted["connections"] == []
