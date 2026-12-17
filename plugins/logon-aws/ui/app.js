@@ -17,6 +17,7 @@ let rdsSaveTimersByProfile = {};
 let lastSavedProfileRds = {};
 let lastSavedGlobals = { local_port: '', region: 'sa-east-1', last_profile: '' };
 let currentStatus = { connected: false, process_running: false, sso_running: false, state: "disconnected" };
+let pendingStandaloneUpdate = null;
 
 document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('pywebviewready', () => {
@@ -75,6 +76,11 @@ async function initApp() {
     }
     if (data.status) {
       updateStatusUI(data.status);
+    }
+
+    renderPrerequisitesBanner(data.prerequisites);
+    if (data.standalone_mode) {
+      checkStandaloneUpdateInBackground();
     }
   } catch (e) {
     console.error('Erro na inicialização:', e);
@@ -974,4 +980,113 @@ function escapeHtml(text) {
 
 function escapeHtmlAttr(text) {
   return escapeHtml(text).replace(/"/g, "&quot;");
+}
+
+function renderPrerequisitesBanner(prereqs) {
+  const banner = document.getElementById('prereqBanner');
+  const msgEl = document.getElementById('prereqMessage');
+  if (!banner || !msgEl) return;
+
+  if (!prereqs || prereqs.all_ok) {
+    banner.style.display = 'none';
+    return;
+  }
+
+  const missingList = Array.isArray(prereqs.missing) && prereqs.missing.length > 0
+    ? prereqs.missing.join(' e ')
+    : 'AWS CLI v2 / AWS Session Manager Plugin';
+
+  msgEl.textContent = `Não encontrado no sistema: ${missingList}. Instale os utilitários externos e adicione-os ao PATH para conectar túneis SSM e gerar tokens RDS.`;
+  banner.style.display = 'flex';
+}
+
+async function handleRecheckPrerequisites() {
+  try {
+    const res = await window.pywebview.api.get_prerequisites_status();
+    renderPrerequisitesBanner(res);
+    if (res && res.all_ok) {
+      showToast('Pré-requisitos externos detectados com sucesso!');
+    } else {
+      showToast('Ainda existem pré-requisitos externos pendentes no PATH.');
+    }
+  } catch (e) {
+    showToast(`Erro ao reverificar pré-requisitos: ${e}`);
+  }
+}
+
+async function checkStandaloneUpdateInBackground() {
+  try {
+    const info = await window.pywebview.api.check_standalone_update();
+    renderUpdateBanner(info);
+  } catch (e) {
+    console.warn('Falha silenciosa ao verificar atualização standalone:', e);
+  }
+}
+
+function renderUpdateBanner(info) {
+  const banner = document.getElementById('updateBanner');
+  const label = document.getElementById('updateVersionLabel');
+  if (!banner || !label) return;
+
+  if (!info || !info.standalone || !info.update_available || !info.download_url) {
+    pendingStandaloneUpdate = null;
+    banner.style.display = 'none';
+    return;
+  }
+
+  pendingStandaloneUpdate = {
+    version: info.latest_version,
+    download_url: info.download_url,
+    current_version: info.current_version || '',
+  };
+  label.textContent = `v${info.current_version} → v${info.latest_version}`;
+  banner.style.display = 'flex';
+}
+
+function handleDismissUpdate() {
+  const banner = document.getElementById('updateBanner');
+  if (banner) banner.style.display = 'none';
+}
+
+async function handleInstallStandaloneUpdate() {
+  if (!pendingStandaloneUpdate) return;
+  const installBtn = document.getElementById('btnInstallUpdate');
+  const dismissBtn = document.getElementById('btnDismissUpdate');
+  const subtitle = document.getElementById('updateSubtitle');
+
+  if (installBtn) {
+    installBtn.disabled = true;
+    installBtn.textContent = 'Baixando atualização...';
+  }
+  if (dismissBtn) dismissBtn.disabled = true;
+  if (subtitle) {
+    subtitle.textContent = `Baixando LogonAWS-Setup-${pendingStandaloneUpdate.version}.exe e iniciando instalador silencioso...`;
+  }
+
+  try {
+    const res = await window.pywebview.api.install_standalone_update({
+      version: pendingStandaloneUpdate.version,
+      download_url: pendingStandaloneUpdate.download_url,
+    });
+    if (!res || !res.success) {
+      if (installBtn) {
+        installBtn.disabled = false;
+        installBtn.textContent = 'Atualizar agora';
+      }
+      if (dismissBtn) dismissBtn.disabled = false;
+      if (subtitle) {
+        subtitle.textContent = 'Atualize o aplicativo standalone com um clique (seus perfis e configurações serão mantidos).';
+      }
+      showToast(`Não foi possível atualizar: ${(res && res.error) || 'erro desconhecido'}`);
+      return;
+    }
+    showToast('Instalador iniciado! O aplicativo será reiniciado na nova versão.');
+  } catch (e) {
+    if (installBtn) {
+      installBtn.disabled = false;
+      installBtn.textContent = 'Atualizar agora';
+    }
+    if (dismissBtn) dismissBtn.disabled = false;
+    showToast(`Erro ao atualizar: ${e}`);
+  }
 }

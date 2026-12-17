@@ -7,6 +7,13 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Não publicado]
 
+### ✨ Feature / 📦 Packaging & Release
+- **Instalador Windows Standalone (Nível 1), Auto-Updater e Release Simultâneo (`plugins/logon-aws`):**
+  - Adicionada compatibilidade para execução empacotada via PyInstaller (`--onedir`, `sys.frozen` / `sys._MEIPASS`) compartilhando o mesmo SQLite Central (`toolbox.db`, Abordagem B) com o plugin integrado ao Toolbox.
+  - Implementada verificação amigável e não-bloqueante de pré-requisitos externos (`AWS CLI v2` e `AWS Session Manager Plugin`) com banner informativo na interface.
+  - Adicionado módulo `updater.py` exclusivo para o modo standalone consultando `catalog.json` raw no GitHub, exibindo notificação de atualização na UI e executando upgrade silencioso via Inno Setup (`PrivilegesRequired=lowest`, `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`).
+  - Adicionados scripts de empacotamento (`plugins/logon-aws/packaging/`) e job condicional `build-standalone-windows` em `.github/workflows/release.yml` para gerar e anexar `LogonAWS-Setup-X.Y.Z.exe` na mesma release de `logon-aws.zip` (#288).
+
 ### ✨ Feature / 🎨 UI/UX
 - **Apelido Amigável por Profile e Resumo Visual do Host RDS (`plugins/logon-aws`):**
   - Adicionado campo opcional **Apelido** (`display_name`) em cada bloco de profile RDS com auto-save e migração idempotente `ALTER TABLE` na tabela `plugin_logon_aws_profiles` do SQLite Central (`toolbox.db`), exibindo o apelido como título principal do bloco e nos feedbacks de cópia/geração.

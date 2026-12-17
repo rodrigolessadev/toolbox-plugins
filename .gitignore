@@ -12,6 +12,10 @@ config.json
 
 plugins/release/*
 release
+plugins/*/packaging/build/
+plugins/*/packaging/dist/
+plugins/*/packaging/Output/
+plugins/*/packaging/*.spec
 .issues/
 .issues/*
 .Issues/

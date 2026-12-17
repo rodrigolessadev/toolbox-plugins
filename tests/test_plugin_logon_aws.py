@@ -965,3 +965,213 @@ def test_ui_app_js_supports_display_name_and_short_host_badge() -> None:
     assert "rdsHostBadge_" in js
     assert "rdsTitle_" in js
     assert "updateProfileCardHeaderLive" in js
+
+
+def test_frozen_path_resolution_and_readonly_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valida resolução via sys._MEIPASS e save_config no-op quando em modo frozen."""
+    fake_meipass = tmp_path / "_internal"
+    fake_meipass.mkdir(parents=True)
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(fake_meipass), raising=False)
+
+    assert domain.is_frozen_mode() is True
+    assert domain.get_plugin_dir() == fake_meipass.resolve()
+    assert domain.save_config({"profile": "blocked", "local_port": 9999}) is False
+    assert not (tmp_path / "config.json").exists()
+
+
+def test_check_cli_prerequisites_all_scenarios(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valida diagnóstico de pré-requisitos CLI externos nos quatro cenários possíveis."""
+    monkeypatch.setattr(domain, "_find_cli_binary", lambda cmd, fallbacks: f"/usr/bin/{cmd}")
+    both_ok = domain.check_cli_prerequisites()
+    assert both_ok["all_ok"] is True
+    assert both_ok["missing"] == []
+    assert both_ok["aws_cli"]["installed"] is True
+    assert both_ok["session_manager_plugin"]["installed"] is True
+
+    monkeypatch.setattr(
+        domain,
+        "_find_cli_binary",
+        lambda cmd, fallbacks: "" if cmd == "aws" else "/usr/bin/session-manager-plugin",
+    )
+    only_ssm = domain.check_cli_prerequisites()
+    assert only_ssm["all_ok"] is False
+    assert only_ssm["missing"] == ["AWS CLI v2"]
+
+    monkeypatch.setattr(
+        domain,
+        "_find_cli_binary",
+        lambda cmd, fallbacks: "/usr/bin/aws" if cmd == "aws" else "",
+    )
+    only_aws = domain.check_cli_prerequisites()
+    assert only_aws["all_ok"] is False
+    assert only_aws["missing"] == ["AWS Session Manager Plugin"]
+
+    monkeypatch.setattr(domain, "_find_cli_binary", lambda cmd, fallbacks: "")
+    none_ok = domain.check_cli_prerequisites()
+    assert none_ok["all_ok"] is False
+    assert none_ok["missing"] == ["AWS CLI v2", "AWS Session Manager Plugin"]
+
+
+def _load_updater_module():
+    spec_u = importlib.util.spec_from_file_location("logon_aws_updater_test", PLUGIN_DIR / "updater.py")
+    mod = importlib.util.module_from_spec(spec_u)
+    spec_u.loader.exec_module(mod)
+    return mod
+
+
+def test_updater_noop_outside_standalone_and_semver(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Auto-updater não faz rede fora do standalone e compara SemVer corretamente."""
+    updater = _load_updater_module()
+    monkeypatch.delattr(sys, "frozen", raising=False)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("urlopen não deveria ser chamado fora do modo standalone")
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", _boom)
+    res = updater.check_for_updates(plugin_dir=PLUGIN_DIR)
+    assert res["standalone"] is False
+    assert res["update_available"] is False
+
+    assert updater.parse_semver("v1.10.0") == (1, 10, 0)
+    assert updater.is_newer_version("1.10.0", "1.7.0") is True
+    assert updater.is_newer_version("1.7.0", "1.7.0") is False
+    assert updater.is_newer_version("1.6.9", "1.7.0") is False
+
+
+def test_updater_check_for_updates_from_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valida parse do catalog.json raw em modo standalone e montagem da URL do instalador."""
+    updater = _load_updater_module()
+    (tmp_path / "plugin.json").write_text(json.dumps({"version": "1.6.0"}), encoding="utf-8")
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    catalog_payload = json.dumps({
+        "plugins": [
+            {"id": "outro-plugin", "version": "9.9.9"},
+            {"id": "logon-aws", "version": "1.10.0"},
+        ]
+    }).encode("utf-8")
+
+    mock_resp = MagicMock()
+    mock_resp.read.return_value = catalog_payload
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.__exit__.return_value = False
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda req, timeout=8: mock_resp)
+    res = updater.check_for_updates(plugin_dir=tmp_path)
+
+    assert res["standalone"] is True
+    assert res["update_available"] is True
+    assert res["current_version"] == "1.6.0"
+    assert res["latest_version"] == "1.10.0"
+    assert res["download_url"] == (
+        "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/"
+        "logon-aws-1.10.0/LogonAWS-Setup-1.10.0.exe"
+    )
+    assert res["error"] is None
+
+
+def test_updater_download_and_apply_validates_url_and_launches_silent_inno(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rejeita URLs não oficiais e executa instalador baixado com flags silenciosas do Inno Setup."""
+    updater = _load_updater_module()
+
+    bad = updater.download_and_apply_update(
+        download_url="https://evil.example.com/LogonAWS-Setup-1.7.0.exe",
+        version="1.7.0",
+        temp_dir=tmp_path,
+    )
+    assert bad["success"] is False
+
+    chunks = [b"MZ_FAKE_INSTALLER_BYTES", b""]
+    mock_resp = MagicMock()
+    mock_resp.status = 200
+    mock_resp.read.side_effect = chunks
+    mock_resp.__enter__.return_value = mock_resp
+    mock_resp.__exit__.return_value = False
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda req, timeout=120: mock_resp)
+
+    popen_calls = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda cmd, **kwargs: popen_calls.append((cmd, kwargs)))
+    exited = []
+
+    res = updater.download_and_apply_update(
+        download_url=(
+            "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/"
+            "logon-aws-1.7.0/LogonAWS-Setup-1.7.0.exe"
+        ),
+        version="1.7.0",
+        temp_dir=tmp_path,
+        on_before_exit=lambda: exited.append(True),
+    )
+
+    assert res["success"] is True
+    expected_exe = tmp_path / "LogonAWS-Setup-1.7.0.exe"
+    assert expected_exe.is_file()
+    assert len(popen_calls) == 1
+    cmd_args, _ = popen_calls[0]
+    assert cmd_args == [str(expected_exe), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"]
+    assert exited == [True]
+
+
+def test_api_exposes_prerequisites_and_standalone_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valida novos campos e endpoints de pré-requisitos e standalone update na LogonAwsApi."""
+    spec_main = importlib.util.spec_from_file_location("logon_aws_main_v6", PLUGIN_DIR / "main.py")
+    logon_main = importlib.util.module_from_spec(spec_main)
+    spec_main.loader.exec_module(logon_main)
+
+    monkeypatch.setattr(logon_main.domain, "CONFIG_FILE", tmp_path / "api_cfg_v6.json")
+    monkeypatch.setattr(
+        logon_main.domain,
+        "check_cli_prerequisites",
+        lambda: {"aws_cli": {"installed": True}, "session_manager_plugin": {"installed": True}, "missing": [], "all_ok": True},
+    )
+
+    db = db_module.LogonAwsDatabase(tmp_path / "api_v6.db")
+    api = logon_main.LogonAwsApi(database=db)
+
+    initial = api.get_initial_data()
+    assert "prerequisites" in initial
+    assert initial["prerequisites"]["all_ok"] is True
+    assert "standalone_mode" in initial
+    assert initial["app_version"]
+
+    prereq_res = api.get_prerequisites_status()
+    assert prereq_res["success"] is True
+    assert prereq_res["all_ok"] is True
+
+    update_res = api.check_standalone_update()
+    assert update_res["standalone"] is False
+    assert update_res["update_available"] is False
+
+
+def test_standalone_packaging_ui_and_release_workflow_structure() -> None:
+    """Valida presença dos banners na UI, scripts packaging e job condicional em release.yml."""
+    html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    assert 'id="updateBanner"' in html
+    assert 'id="prereqBanner"' in html
+    assert "handleInstallStandaloneUpdate" in js
+    assert "renderPrerequisitesBanner" in js
+
+    pkg_dir = PLUGIN_DIR / "packaging"
+    assert (pkg_dir / "requirements-standalone.txt").is_file()
+    build_script = (pkg_dir / "build_standalone.py").read_text(encoding="utf-8")
+    iss_script = (pkg_dir / "installer.iss").read_text(encoding="utf-8")
+    assert "--onedir" in build_script
+    assert "PrivilegesRequired=lowest" in iss_script
+    assert "AppMutex=LogonAWSStandaloneMutex" in iss_script
+    assert "/SILENT" not in iss_script or "OutputBaseFilename=LogonAWS-Setup-{#AppVersion}" in iss_script
+    assert "OutputBaseFilename=LogonAWS-Setup-{#AppVersion}" in iss_script
+
+    workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "build-standalone-windows:" in workflow
+    assert "if: needs.build.outputs.plugin_id == 'logon-aws'" in workflow
+    assert "runs-on: windows-latest" in workflow
+    assert "LogonAWS-Setup-${{ needs.build.outputs.plugin_version }}.exe" in workflow
