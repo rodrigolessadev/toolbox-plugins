@@ -1,16 +1,20 @@
 /* ============================================================
-   Logon AWS Plugin - Client Script (M3 + Auto-Save por Profile)
+   Logon AWS Plugin - Client Script (M3 + Cards por Profile)
    ============================================================ */
 
 const CUSTOM_PROFILE_VALUE = '__custom__';
 
 let appInitialized = false;
 let statusPollInterval = null;
-let tokenTimerInterval = null;
 let autoSaveBadgeTimeout = null;
-let tokenExpiresAt = null;
+let rdsAutoSaveBadgeTimeout = null;
 let awsProfilesCache = [];
 let profileConfigsCache = {};
+let rdsProfileOrder = [];
+let rdsGeneratedByProfile = {};
+let tokenTimersByProfile = {};
+let rdsSaveTimersByProfile = {};
+let lastSavedProfileRds = {};
 let lastSavedGlobals = { local_port: '', region: 'sa-east-1', last_profile: '' };
 let currentStatus = { connected: false, process_running: false, sso_running: false, state: "disconnected" };
 
@@ -34,6 +38,13 @@ async function initApp() {
     awsProfilesCache = Array.isArray(data.aws_profiles) ? data.aws_profiles : [];
     profileConfigsCache = (data.profile_configs && typeof data.profile_configs === 'object') ? data.profile_configs : {};
 
+    for (const [prof, cfg] of Object.entries(profileConfigsCache)) {
+      lastSavedProfileRds[prof] = {
+        rds_hostname: (cfg && cfg.rds_hostname) ? String(cfg.rds_hostname).trim() : '',
+        rds_port: Number((cfg && cfg.rds_port) || 5432),
+      };
+    }
+
     const settings = data.settings || {};
     const legacyConfig = data.config || {};
 
@@ -52,8 +63,8 @@ async function initApp() {
       last_profile: initialProfile,
     };
 
-    const resolvedProfile = populateProfileSelect(initialProfile);
-    applyProfileRdsFields(resolvedProfile);
+    populateProfileSelect(initialProfile);
+    renderRdsProfilesList();
     updateProfileRoleHint();
     updateDbeaverHint();
     updateDestHint();
@@ -71,6 +82,34 @@ async function initApp() {
   if (!statusPollInterval) {
     statusPollInterval = setInterval(pollStatus, 1500);
   }
+}
+
+function getMergedProfiles() {
+  const seen = new Set();
+  const merged = [];
+
+  for (const p of awsProfilesCache) {
+    if (!p || !p.name || seen.has(p.name)) continue;
+    seen.add(p.name);
+    merged.push({
+      name: p.name,
+      sso_role_name: p.sso_role_name || '',
+    });
+  }
+
+  for (const profName of Object.keys(profileConfigsCache).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))) {
+    if (!profName || seen.has(profName)) continue;
+    seen.add(profName);
+    merged.push({ name: profName, sso_role_name: '' });
+  }
+
+  const active = getActiveProfile();
+  if (active && !seen.has(active)) {
+    seen.add(active);
+    merged.push({ name: active, sso_role_name: '' });
+  }
+
+  return merged;
 }
 
 function populateProfileSelect(preferredProfile) {
@@ -141,20 +180,114 @@ function getActiveProfile() {
   return select.value.trim();
 }
 
-function applyProfileRdsFields(profileName) {
-  const hostInput = document.getElementById('rdsHostInput');
-  const portInput = document.getElementById('rdsPortInput');
-  if (!hostInput || !portInput) return;
+function renderRdsProfilesList() {
+  const container = document.getElementById('rdsProfilesList');
+  if (!container) return;
 
-  const clean = (profileName || '').trim();
-  const cfg = clean ? profileConfigsCache[clean] : null;
-  if (cfg) {
-    hostInput.value = cfg.rds_hostname || '';
-    portInput.value = cfg.rds_port || 5432;
-  } else {
-    hostInput.value = '';
-    portInput.value = 5432;
+  const profiles = getMergedProfiles();
+  rdsProfileOrder = profiles.map(p => p.name);
+
+  if (profiles.length === 0) {
+    container.innerHTML = `
+      <div class="rds-empty-state">
+        Nenhum profile encontrado em <code>~/.aws/config</code>. Informe um profile no campo acima ou clique em ↻ para recarregar.
+      </div>
+    `;
+    return;
   }
+
+  container.innerHTML = profiles.map((p, idx) => {
+    const cfg = profileConfigsCache[p.name] || {};
+    const hostVal = cfg.rds_hostname || '';
+    const portVal = cfg.rds_port || 5432;
+    const gen = rdsGeneratedByProfile[p.name] || null;
+    const roleBadge = p.sso_role_name
+      ? `<span class="rds-profile-role">${escapeHtml(p.sso_role_name)}</span>`
+      : '';
+    const credsDisplay = gen ? 'flex' : 'none';
+    const userVal = gen ? (gen.username || '') : '';
+    const tokenVal = gen ? (gen.token || '') : '';
+    const ssoBtnDisplay = (gen && gen.session_expired) ? 'inline-flex' : 'none';
+
+    return `
+      <div class="rds-profile-item" data-profile-index="${idx}">
+        <div class="rds-profile-header">
+          <div class="rds-profile-title">
+            <span class="rds-profile-name">${escapeHtml(p.name)}</span>
+            ${roleBadge}
+          </div>
+          <span id="rdsTimer_${idx}" class="token-badge" style="display: none;">⏱ 15:00</span>
+        </div>
+
+        <div class="rds-item-inputs">
+          <div class="form-group">
+            <label for="rdsHost_${idx}">Host RDS (<code>--hostname</code>)</label>
+            <input
+              type="text"
+              id="rdsHost_${idx}"
+              value="${escapeHtmlAttr(hostVal)}"
+              placeholder="ex: banco.xxxx.sa-east-1.rds.amazonaws.com"
+              autocomplete="off"
+              oninput="scheduleProfileRdsSave(${idx})"
+              onchange="flushProfileRdsSave(${idx})"
+              onblur="flushProfileRdsSave(${idx})"
+            >
+          </div>
+
+          <div class="form-group">
+            <label for="rdsPort_${idx}">Porta RDS</label>
+            <input
+              type="number"
+              id="rdsPort_${idx}"
+              value="${escapeHtmlAttr(String(portVal))}"
+              min="1"
+              max="65535"
+              placeholder="5432"
+              oninput="scheduleProfileRdsSave(${idx})"
+              onchange="flushProfileRdsSave(${idx})"
+              onblur="flushProfileRdsSave(${idx})"
+            >
+          </div>
+
+          <div class="rds-item-actions">
+            <button class="btn btn-tonal btn-compact" id="btnGenRds_${idx}" onclick="handleGenerateRdsForProfile(${idx})">
+              🔑 Gerar
+            </button>
+            <button class="btn btn-secondary btn-compact" id="btnSsoRds_${idx}" style="display: ${ssoBtnDisplay};" onclick="handleSsoForProfile(${idx})">
+              🌐 SSO
+            </button>
+          </div>
+        </div>
+
+        <div id="rdsCreds_${idx}" class="credentials-box" style="display: ${credsDisplay};">
+          <div class="form-group">
+            <label for="rdsUser_${idx}">Usuário (<code>UserId</code> STS)</label>
+            <div class="input-with-action">
+              <input type="text" id="rdsUser_${idx}" value="${escapeHtmlAttr(userVal)}" readonly>
+              <button class="btn btn-secondary btn-compact" onclick="copyFieldValue('rdsUser_${idx}', 'Usuário (${escapeHtmlAttr(p.name)}) copiado!')">📋 Copiar</button>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="rdsToken_${idx}">Senha Temporária (Token IAM — 15 min)</label>
+            <div class="input-with-action">
+              <input type="password" id="rdsToken_${idx}" value="${escapeHtmlAttr(tokenVal)}" readonly>
+              <button class="btn btn-secondary btn-icon-compact" id="btnEye_${idx}" onclick="toggleProfileTokenVisibility(${idx})" title="Mostrar/ocultar token">👁</button>
+              <button class="btn btn-secondary btn-compact" onclick="copyFieldValue('rdsToken_${idx}', 'Token RDS (${escapeHtmlAttr(p.name)}) copiado!')">📋 Copiar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // Reativa timers ativos caso a lista tenha sido re-renderizada
+  profiles.forEach((p, idx) => {
+    const gen = rdsGeneratedByProfile[p.name];
+    if (gen && gen.expires_at) {
+      startProfileTokenCountdown(p.name, idx, gen.expires_at);
+    }
+  });
 }
 
 function updateProfileRoleHint() {
@@ -185,17 +318,19 @@ function updateDestHint() {
   destHint.innerHTML = `📌 <strong>Destino Automático:</strong> <code>SSH Tunneling Instance</code> (Região: <code>${escapeHtml(region)}</code> | Porta Remota: <code>22</code>)`;
 }
 
-function flashAutoSaveBadge(message) {
-  const badge = document.getElementById('autoSaveBadge');
+function flashAutoSaveBadge(message, targetId) {
+  const badge = document.getElementById(targetId || 'autoSaveBadge');
   if (!badge) return;
   badge.textContent = message || '✓ Salvo';
   badge.classList.add('visible');
-  if (autoSaveBadgeTimeout) {
-    clearTimeout(autoSaveBadgeTimeout);
+
+  if (targetId === 'rdsAutoSaveBadge') {
+    if (rdsAutoSaveBadgeTimeout) clearTimeout(rdsAutoSaveBadgeTimeout);
+    rdsAutoSaveBadgeTimeout = setTimeout(() => badge.classList.remove('visible'), 1800);
+  } else {
+    if (autoSaveBadgeTimeout) clearTimeout(autoSaveBadgeTimeout);
+    autoSaveBadgeTimeout = setTimeout(() => badge.classList.remove('visible'), 1800);
   }
-  autoSaveBadgeTimeout = setTimeout(() => {
-    badge.classList.remove('visible');
-  }, 1800);
 }
 
 async function handleProfileSelectChange() {
@@ -212,9 +347,7 @@ async function handleProfileSelectChange() {
   }
 
   const profile = getActiveProfile();
-  applyProfileRdsFields(profile);
   updateProfileRoleHint();
-  clearRdsCredentialsDisplay();
 
   if (profile) {
     await saveGlobalSettingsPayload({ last_profile: profile }, true);
@@ -222,17 +355,16 @@ async function handleProfileSelectChange() {
 }
 
 function handleCustomProfileInput() {
-  const profile = getActiveProfile();
-  applyProfileRdsFields(profile);
   updateProfileRoleHint();
 }
 
 async function handleCustomProfileCommit() {
   const profile = getActiveProfile();
-  applyProfileRdsFields(profile);
   updateProfileRoleHint();
-  clearRdsCredentialsDisplay();
   if (profile) {
+    if (!rdsProfileOrder.includes(profile)) {
+      renderRdsProfilesList();
+    }
     await saveGlobalSettingsPayload({ last_profile: profile }, true);
   }
 }
@@ -248,7 +380,7 @@ async function saveGlobalSettingsPayload(partial, showBadge) {
         last_profile: res.settings.last_profile || '',
       };
       if (showBadge) {
-        flashAutoSaveBadge('✓ Salvo');
+        flashAutoSaveBadge('✓ Salvo', 'autoSaveBadge');
       }
     } else if (res && res.error) {
       showToast(res.error);
@@ -286,26 +418,67 @@ async function handleAutoSaveGlobalSettings() {
   }, true);
 }
 
-async function handleAutoSaveProfileRds() {
-  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_profile_rds_config) return;
+function readProfileRdsInputs(idx) {
+  const hostEl = document.getElementById(`rdsHost_${idx}`);
+  const portEl = document.getElementById(`rdsPort_${idx}`);
+  const rdsHostname = hostEl ? hostEl.value.trim() : '';
+  const portStr = portEl ? portEl.value.trim() : '';
+  const rdsPort = portStr ? parseInt(portStr, 10) : 5432;
+  return { rdsHostname, rdsPort };
+}
 
-  const profile = getActiveProfile();
+function scheduleProfileRdsSave(idx) {
+  const profile = rdsProfileOrder[idx];
   if (!profile) return;
 
-  const rdsHostname = document.getElementById('rdsHostInput').value.trim();
-  const rdsPortStr = document.getElementById('rdsPortInput').value.trim();
-  const rdsPort = rdsPortStr ? parseInt(rdsPortStr, 10) : 5432;
+  const { rdsHostname, rdsPort } = readProfileRdsInputs(idx);
+  if (!isNaN(rdsPort) && rdsPort >= 1 && rdsPort <= 65535) {
+    profileConfigsCache[profile] = {
+      aws_profile: profile,
+      rds_hostname: rdsHostname,
+      rds_port: rdsPort,
+    };
+  }
 
+  if (rdsSaveTimersByProfile[profile]) {
+    clearTimeout(rdsSaveTimersByProfile[profile]);
+  }
+  rdsSaveTimersByProfile[profile] = setTimeout(() => {
+    delete rdsSaveTimersByProfile[profile];
+    saveProfileRdsNow(profile, idx);
+  }, 450);
+}
+
+async function flushProfileRdsSave(idx) {
+  const profile = rdsProfileOrder[idx];
+  if (!profile) return;
+  if (rdsSaveTimersByProfile[profile]) {
+    clearTimeout(rdsSaveTimersByProfile[profile]);
+    delete rdsSaveTimersByProfile[profile];
+  }
+  await saveProfileRdsNow(profile, idx);
+}
+
+async function saveProfileRdsNow(profile, idx) {
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_profile_rds_config) return;
+  if (!profile) return;
+
+  const { rdsHostname, rdsPort } = readProfileRdsInputs(idx);
   if (isNaN(rdsPort) || rdsPort < 1 || rdsPort > 65535) {
-    showToast('Porta RDS deve estar entre 1 e 65535.');
+    showToast(`Porta RDS inválida para '${profile}' (1-65535).`);
     return;
   }
 
-  const prev = profileConfigsCache[profile];
-  if (prev && (prev.rds_hostname || '') === rdsHostname && Number(prev.rds_port || 5432) === rdsPort) {
+  profileConfigsCache[profile] = {
+    aws_profile: profile,
+    rds_hostname: rdsHostname,
+    rds_port: rdsPort,
+  };
+
+  const prev = lastSavedProfileRds[profile];
+  if (prev && prev.rds_hostname === rdsHostname && prev.rds_port === rdsPort) {
     return;
   }
-
   if (!rdsHostname && !prev) {
     return;
   }
@@ -319,16 +492,14 @@ async function handleAutoSaveProfileRds() {
     if (res && res.success) {
       if (res.profile_configs) {
         profileConfigsCache = res.profile_configs;
-      } else if (res.profile_config) {
-        profileConfigsCache[profile] = res.profile_config;
       }
-      lastSavedGlobals.last_profile = profile;
-      flashAutoSaveBadge('✓ Salvo');
+      lastSavedProfileRds[profile] = { rds_hostname: rdsHostname, rds_port: rdsPort };
+      flashAutoSaveBadge(`✓ Salvo (${profile})`, 'rdsAutoSaveBadge');
     } else if (res && res.error) {
       showToast(res.error);
     }
   } catch (e) {
-    console.error('Erro no auto-save do RDS por profile:', e);
+    console.error(`Erro no auto-save RDS (${profile}):`, e);
   }
 }
 
@@ -342,8 +513,8 @@ async function handleRefreshAwsProfiles() {
       if (res.profile_configs) {
         profileConfigsCache = res.profile_configs;
       }
-      const resolved = populateProfileSelect(current);
-      applyProfileRdsFields(resolved);
+      populateProfileSelect(current);
+      renderRdsProfilesList();
       updateProfileRoleHint();
       showToast(`${res.profiles.length} profile(s) encontrado(s) em ~/.aws/config.`);
     }
@@ -352,103 +523,111 @@ async function handleRefreshAwsProfiles() {
   }
 }
 
-async function handleGenerateRdsCredentials() {
+async function handleGenerateRdsForProfile(idx) {
   if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.generate_rds_credentials) return;
 
-  const profile = getActiveProfile();
-  const hostname = document.getElementById('rdsHostInput').value.trim();
-  const port = document.getElementById('rdsPortInput').value.trim() || 5432;
+  const profile = rdsProfileOrder[idx];
+  if (!profile) return;
+
+  const { rdsHostname, rdsPort } = readProfileRdsInputs(idx);
   const region = document.getElementById('regionInput').value.trim() || 'sa-east-1';
 
-  if (!profile) {
-    showToast('Por favor, selecione ou informe o profile AWS.');
-    return;
-  }
-  if (!hostname) {
-    showToast('Por favor, informe o Host RDS (--hostname).');
-    document.getElementById('rdsHostInput').focus();
+  if (!rdsHostname) {
+    showToast(`Informe o Host RDS para o profile '${profile}'.`);
+    const hostEl = document.getElementById(`rdsHost_${idx}`);
+    if (hostEl) hostEl.focus();
     return;
   }
 
-  await handleAutoSaveProfileRds();
+  await flushProfileRdsSave(idx);
 
-  const btn = document.getElementById('btnGenerateRds');
-  const btnQuickSso = document.getElementById('btnQuickSso');
+  const btn = document.getElementById(`btnGenRds_${idx}`);
+  const btnSso = document.getElementById(`btnSsoRds_${idx}`);
   if (btn) {
     btn.disabled = true;
-    btn.textContent = '⏳ Gerando credenciais...';
+    btn.textContent = '⏳ Gerando...';
   }
-  if (btnQuickSso) btnQuickSso.style.display = 'none';
+  if (btnSso) btnSso.style.display = 'none';
 
   try {
     const res = await window.pywebview.api.generate_rds_credentials({
       profile: profile,
-      hostname: hostname,
-      port: port,
+      hostname: rdsHostname,
+      port: rdsPort,
       region: region,
     });
 
     if (res && res.success) {
-      document.getElementById('rdsUserOutput').value = res.username || '';
-      const tokenInput = document.getElementById('rdsTokenOutput');
-      tokenInput.value = res.token || '';
-      tokenInput.type = 'password';
-      const toggleBtn = document.getElementById('btnToggleToken');
-      if (toggleBtn) toggleBtn.textContent = '👁';
+      rdsGeneratedByProfile[profile] = {
+        username: res.username || '',
+        token: res.token || '',
+        expires_at: res.expires_at,
+        session_expired: false,
+      };
 
-      document.getElementById('rdsCredentialsBox').style.display = 'flex';
-      startTokenCountdown(res.expires_at);
-      showToast('Credenciais temporárias RDS geradas (válidas por 15 min)!');
+      const userEl = document.getElementById(`rdsUser_${idx}`);
+      const tokenEl = document.getElementById(`rdsToken_${idx}`);
+      const eyeBtn = document.getElementById(`btnEye_${idx}`);
+      const credsBox = document.getElementById(`rdsCreds_${idx}`);
+
+      if (userEl) userEl.value = res.username || '';
+      if (tokenEl) {
+        tokenEl.value = res.token || '';
+        tokenEl.type = 'password';
+      }
+      if (eyeBtn) eyeBtn.textContent = '👁';
+      if (credsBox) credsBox.style.display = 'flex';
+
+      startProfileTokenCountdown(profile, idx, res.expires_at);
+      showToast(`Credenciais geradas para '${profile}' (válidas por 15 min)!`);
     } else {
       const errMsg = (res && res.error) ? res.error : 'Falha ao gerar credenciais RDS.';
       showToast(errMsg);
-      if (res && res.session_expired && btnQuickSso) {
-        btnQuickSso.style.display = 'inline-flex';
+      if (res && res.session_expired && btnSso) {
+        btnSso.style.display = 'inline-flex';
       }
     }
     setTimeout(pollStatus, 250);
   } catch (e) {
-    showToast(`Erro ao gerar credenciais RDS: ${e}`);
+    showToast(`Erro ao gerar credenciais (${profile}): ${e}`);
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = '🔑 Gerar / Renovar Credenciais RDS';
+      btn.textContent = '🔑 Gerar';
     }
   }
 }
 
-function clearRdsCredentialsDisplay() {
-  if (tokenTimerInterval) {
-    clearInterval(tokenTimerInterval);
-    tokenTimerInterval = null;
-  }
-  tokenExpiresAt = null;
-  const box = document.getElementById('rdsCredentialsBox');
-  const badge = document.getElementById('tokenTimerBadge');
-  const userOut = document.getElementById('rdsUserOutput');
-  const tokenOut = document.getElementById('rdsTokenOutput');
-  if (box) box.style.display = 'none';
-  if (badge) badge.style.display = 'none';
-  if (userOut) userOut.value = '';
-  if (tokenOut) tokenOut.value = '';
+async function handleSsoForProfile(idx) {
+  const profile = rdsProfileOrder[idx];
+  if (!profile) return;
+  await triggerSsoLogin(profile);
 }
 
-function startTokenCountdown(expiresAtEpoch) {
-  if (tokenTimerInterval) {
-    clearInterval(tokenTimerInterval);
-    tokenTimerInterval = null;
+function startProfileTokenCountdown(profile, idx, expiresAtEpoch) {
+  if (tokenTimersByProfile[profile]) {
+    clearInterval(tokenTimersByProfile[profile]);
+    delete tokenTimersByProfile[profile];
   }
-  tokenExpiresAt = Number(expiresAtEpoch) || (Date.now() / 1000 + 900);
-  updateTokenTimerBadge();
-  tokenTimerInterval = setInterval(updateTokenTimerBadge, 1000);
+  const expiresAt = Number(expiresAtEpoch) || (Date.now() / 1000 + 900);
+  updateProfileTokenBadge(profile, idx, expiresAt);
+  tokenTimersByProfile[profile] = setInterval(() => {
+    updateProfileTokenBadge(profile, idx, expiresAt);
+  }, 1000);
 }
 
-function updateTokenTimerBadge() {
-  const badge = document.getElementById('tokenTimerBadge');
-  if (!badge || !tokenExpiresAt) return;
+function updateProfileTokenBadge(profile, idx, expiresAt) {
+  const badge = document.getElementById(`rdsTimer_${idx}`);
+  if (!badge) {
+    if (tokenTimersByProfile[profile]) {
+      clearInterval(tokenTimersByProfile[profile]);
+      delete tokenTimersByProfile[profile];
+    }
+    return;
+  }
 
   badge.style.display = 'inline-flex';
-  const remaining = Math.max(0, Math.floor(tokenExpiresAt - (Date.now() / 1000)));
+  const remaining = Math.max(0, Math.floor(expiresAt - (Date.now() / 1000)));
   const mins = String(Math.floor(remaining / 60)).padStart(2, '0');
   const secs = String(remaining % 60).padStart(2, '0');
 
@@ -456,8 +635,10 @@ function updateTokenTimerBadge() {
   if (remaining === 0) {
     badge.classList.add('token-expired');
     badge.textContent = '⏱ 00:00 (Expirado)';
-    clearInterval(tokenTimerInterval);
-    tokenTimerInterval = null;
+    if (tokenTimersByProfile[profile]) {
+      clearInterval(tokenTimersByProfile[profile]);
+      delete tokenTimersByProfile[profile];
+    }
   } else if (remaining <= 120) {
     badge.classList.add('token-warning');
     badge.textContent = `⏱ ${mins}:${secs} (Renove em breve)`;
@@ -467,9 +648,9 @@ function updateTokenTimerBadge() {
   }
 }
 
-function toggleTokenVisibility() {
-  const input = document.getElementById('rdsTokenOutput');
-  const btn = document.getElementById('btnToggleToken');
+function toggleProfileTokenVisibility(idx) {
+  const input = document.getElementById(`rdsToken_${idx}`);
+  const btn = document.getElementById(`btnEye_${idx}`);
   if (!input) return;
   const isHidden = input.type === 'password';
   input.type = isHidden ? 'text' : 'password';
@@ -485,13 +666,26 @@ function copyFieldValue(elementId, toastMessage) {
   copyTextToClipboard(el.value, toastMessage);
 }
 
-function copyTextToClipboard(text, toastMessage) {
+async function copyTextToClipboard(text, toastMessage) {
+  let copied = false;
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).catch(() => {});
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch (e) {
+      copied = false;
+    }
   }
-  if (window.pywebview && window.pywebview.api && window.pywebview.api.copy_text) {
-    window.pywebview.api.copy_text(text);
+
+  if (!copied && window.pywebview && window.pywebview.api && window.pywebview.api.copy_text) {
+    try {
+      const res = await window.pywebview.api.copy_text(text);
+      copied = Boolean(res && res.success);
+    } catch (e) {
+      copied = false;
+    }
   }
+
   showToast(toastMessage || 'Copiado para a área de transferência!');
 }
 
@@ -610,9 +804,7 @@ async function handleConnect() {
   }
 }
 
-async function handleSsoLogin() {
-  const profile = getActiveProfile();
-
+async function triggerSsoLogin(profile) {
   if (!profile) {
     showToast('Por favor, selecione ou informe seu profile AWS.');
     return;
@@ -632,6 +824,10 @@ async function handleSsoLogin() {
   } catch (e) {
     showToast(`Erro ao iniciar SSO: ${e}`);
   }
+}
+
+async function handleSsoLogin() {
+  await triggerSsoLogin(getActiveProfile());
 }
 
 async function handleCancelSso() {
@@ -657,7 +853,7 @@ async function handleDisconnect() {
 async function handleCopyLogs() {
   const logs = await window.pywebview.api.get_logs();
   const text = logs.join('\n');
-  copyTextToClipboard(text, 'Logs copiados para a área de transferência!');
+  await copyTextToClipboard(text, 'Logs copiados para a área de transferência!');
 }
 
 async function handleClearLogs() {

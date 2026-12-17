@@ -26,16 +26,16 @@
   <!-- Conteúdo Principal -->
   <main class="main-container">
 
-    <!-- Card 1: Parâmetros de Conexão -->
+    <!-- Card 1: Parâmetros de Conexão (Túnel SSM) -->
     <div class="card">
       <div class="card-header-row">
-        <div class="card-title">⚙️ Parâmetros de Conexão</div>
+        <div class="card-title">⚙️ Parâmetros de Conexão (Túnel SSM)</div>
         <span id="autoSaveBadge" class="autosave-badge" aria-live="polite"></span>
       </div>
 
       <div class="grid-3">
         <div class="form-group">
-          <label for="profileSelect">Profile AWS (<code>--profile</code>)</label>
+          <label for="profileSelect">Profile AWS para Túnel (<code>--profile</code>)</label>
           <div class="input-with-action">
             <select id="profileSelect" onchange="handleProfileSelectChange()"></select>
             <button class="btn btn-secondary btn-icon-compact" id="btnRefreshProfiles" onclick="handleRefreshAwsProfiles()" title="Recarregar profiles de ~/.aws/config">↻</button>
@@ -74,52 +74,14 @@
       </div>
     </div>
 
-    <!-- Card 2: Credenciais Temporárias RDS (IAM Auth) -->
+    <!-- Card 2: Credenciais Temporárias RDS (IAM Auth) - 1 Bloco por Profile -->
     <div class="card">
       <div class="card-header-row">
         <div class="card-title">🔑 Credenciais Temporárias RDS (IAM Auth)</div>
-        <span id="tokenTimerBadge" class="token-badge" style="display: none;">⏱ 15:00</span>
+        <span id="rdsAutoSaveBadge" class="autosave-badge" aria-live="polite"></span>
       </div>
 
-      <div class="rds-inputs-grid">
-        <div class="form-group">
-          <label for="rdsHostInput">Host RDS (<code>--hostname</code>)</label>
-          <input type="text" id="rdsHostInput" placeholder="ex: hcm-esocial-db.xxxx.sa-east-1.rds.amazonaws.com" autocomplete="off" onchange="handleAutoSaveProfileRds()" onblur="handleAutoSaveProfileRds()">
-        </div>
-
-        <div class="form-group">
-          <label for="rdsPortInput">Porta RDS (<code>--port</code>)</label>
-          <input type="number" id="rdsPortInput" value="5432" min="1" max="65535" placeholder="5432" onchange="handleAutoSaveProfileRds()" onblur="handleAutoSaveProfileRds()">
-        </div>
-      </div>
-
-      <div class="rds-actions-row">
-        <button class="btn btn-tonal" id="btnGenerateRds" onclick="handleGenerateRdsCredentials()">
-          🔑 Gerar / Renovar Credenciais RDS
-        </button>
-        <button class="btn btn-secondary" id="btnQuickSso" style="display: none;" onclick="handleSsoLogin()">
-          🌐 Autenticar SSO
-        </button>
-      </div>
-
-      <div id="rdsCredentialsBox" class="credentials-box" style="display: none;">
-        <div class="form-group">
-          <label for="rdsUserOutput">Usuário de Acesso (<code>UserId</code> STS)</label>
-          <div class="input-with-action">
-            <input type="text" id="rdsUserOutput" readonly>
-            <button class="btn btn-secondary btn-compact" onclick="copyFieldValue('rdsUserOutput', 'Usuário copiado!')">📋 Copiar</button>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label for="rdsTokenOutput">Senha Temporária (Token IAM RDS — válido por 15 min)</label>
-          <div class="input-with-action">
-            <input type="password" id="rdsTokenOutput" readonly>
-            <button class="btn btn-secondary btn-icon-compact" id="btnToggleToken" onclick="toggleTokenVisibility()" title="Mostrar/ocultar token">👁</button>
-            <button class="btn btn-secondary btn-compact" onclick="copyFieldValue('rdsTokenOutput', 'Token RDS copiado!')">📋 Copiar</button>
-          </div>
-        </div>
-      </div>
+      <div id="rdsProfilesList" class="rds-profiles-list"></div>
 
       <div id="dbeaverSshHint" class="dbeaver-hint">
         💡 <strong>Tunnel SSH (DBeaver):</strong> Host/IP <code>localhost</code> | Porta <code id="dbeaverPortLabel">56789</code> | Usuário <code>ec2-user</code> | Auth <code>Public Key (.pem)</code>
