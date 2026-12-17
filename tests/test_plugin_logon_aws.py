@@ -456,6 +456,15 @@ def test_list_aws_profiles_missing_file(tmp_path: Path) -> None:
     assert domain.list_aws_profiles(tmp_path / "inexistente") == []
 
 
+def test_list_aws_profiles_permission_error_returns_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Valida retorno vazio seguro quando ~/.aws/config gera PermissionError."""
+    def _raise_perm(_self: Path) -> bool:
+        raise PermissionError("Acesso negado")
+
+    monkeypatch.setattr(Path, "is_file", _raise_perm)
+    assert domain.list_aws_profiles() == []
+
+
 def test_db_crud_central_sqlite_and_no_local_db(tmp_path: Path) -> None:
     """Valida CRUD de conexões no SQLite central isolado e ausência de .db na pasta do plugin."""
     central_db = tmp_path / "toolbox.db"
@@ -665,3 +674,148 @@ def test_api_connections_and_save_preferences_empty_port(tmp_path: Path, monkeyp
     deleted = api.delete_connection({"id": conn_id})
     assert deleted["success"] is True
     assert deleted["connections"] == []
+
+
+def test_db_global_settings_defaults_and_partial_updates(tmp_path: Path) -> None:
+    """Valida defaults, validações e atualizações parciais em plugin_logon_aws_settings."""
+    db = db_module.LogonAwsDatabase(tmp_path / "settings.db")
+    db.init_schema()
+
+    initial = db.get_global_settings()
+    assert initial == {"local_port": "", "region": "sa-east-1", "last_profile": ""}
+
+    res1 = db.save_global_settings(local_port=56789, region="sa-east-1", last_profile="esocial-db")
+    assert res1["success"] is True
+    assert res1["settings"] == {"local_port": 56789, "region": "sa-east-1", "last_profile": "esocial-db"}
+
+    # Atualização parcial apenas de last_profile preserva local_port e region
+    res2 = db.save_global_settings(last_profile="seniorx-db")
+    assert res2["success"] is True
+    assert res2["settings"] == {"local_port": 56789, "region": "sa-east-1", "last_profile": "seniorx-db"}
+
+    # Porta inválida rejeitada
+    err = db.save_global_settings(local_port=70000)
+    assert err["success"] is False
+    assert db.get_global_settings()["local_port"] == 56789
+
+
+def test_db_profile_rds_configs_upsert_and_retrieval(tmp_path: Path) -> None:
+    """Valida UPSERT e recuperação de Host/Porta RDS por profile em plugin_logon_aws_profiles."""
+    db = db_module.LogonAwsDatabase(tmp_path / "profiles.db")
+    db.init_schema()
+
+    saved1 = db.save_profile_config("esocial-db", "hcm-esocial-db.local", 5432)
+    assert saved1["success"] is True
+    assert saved1["profile_config"]["rds_hostname"] == "hcm-esocial-db.local"
+    assert saved1["profile_config"]["rds_port"] == 5432
+
+    saved2 = db.save_profile_config("seniorx-db", "hcm-seniorx-db.local", 5433)
+    assert saved2["success"] is True
+
+    # Atualiza existente via UPSERT
+    updated = db.save_profile_config("esocial-db", "novo-esocial.local", 5439)
+    assert updated["success"] is True
+    assert db.get_profile_config("esocial-db")["rds_hostname"] == "novo-esocial.local"
+    assert db.get_profile_config("esocial-db")["rds_port"] == 5439
+
+    all_cfgs = db.get_all_profile_configs()
+    assert set(all_cfgs.keys()) == {"esocial-db", "seniorx-db"}
+
+    # Validação de profile vazio e porta inválida
+    assert db.save_profile_config("", "host.local")["success"] is False
+    assert db.save_profile_config("esocial-db", "host.local", 0)["success"] is False
+
+
+def test_db_migrate_from_legacy_connections_and_config_json(tmp_path: Path) -> None:
+    """Valida migração idempotente de plugin_logon_aws_connections (#280) e config.json legado."""
+    # 1. Migração de plugin_logon_aws_connections -> settings + profiles
+    db1 = db_module.LogonAwsDatabase(tmp_path / "migrate_conn.db")
+    db1.init_schema()
+    db1.save_connection(
+        name="eSocial PROD",
+        aws_profile="esocial-db",
+        rds_hostname="hcm-esocial.local",
+        rds_port=5432,
+        local_port=56789,
+        region="sa-east-1",
+    )
+    db1.save_connection(
+        name="SeniorX PROD",
+        aws_profile="seniorx-db",
+        rds_hostname="hcm-seniorx.local",
+        rds_port=5433,
+        local_port=56789,
+        region="us-east-1",
+    )
+
+    migrated = db1.migrate_from_legacy_connections()
+    assert migrated == 2
+    assert db1.migrate_from_legacy_connections() == 0
+
+    settings = db1.get_global_settings()
+    assert settings["local_port"] == 56789
+    assert settings["region"] == "us-east-1"
+    assert settings["last_profile"] == "seniorx-db"
+
+    all_profiles = db1.get_all_profile_configs()
+    assert all_profiles["esocial-db"]["rds_hostname"] == "hcm-esocial.local"
+    assert all_profiles["seniorx-db"]["rds_port"] == 5433
+
+    # 2. Migração de config.json legado para settings
+    db2 = db_module.LogonAwsDatabase(tmp_path / "migrate_json.db")
+    db2.init_schema()
+    legacy_cfg = tmp_path / "config.json"
+    legacy_cfg.write_text(json.dumps({"profile": "seniorx-db-20", "local_port": 56789}), encoding="utf-8")
+    assert db2.migrate_legacy_config(legacy_cfg) is True
+    s2 = db2.get_global_settings()
+    assert s2["last_profile"] == "seniorx-db-20"
+    assert s2["local_port"] == 56789
+
+
+def test_api_auto_save_global_settings_and_profile_rds_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valida endpoints de auto-save da LogonAwsApi e ausência de .db na pasta do plugin."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("logon_aws_main_v3", PLUGIN_DIR / "main.py")
+    logon_main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(logon_main)
+    monkeypatch.setattr(logon_main.domain, "CONFIG_FILE", tmp_path / "api_cfg.json")
+
+    api = logon_main.LogonAwsApi(database=db_module.LogonAwsDatabase(tmp_path / "api_autosave.db"))
+
+    g_res = api.save_global_settings({"local_port": 56789, "region": "sa-east-1", "last_profile": "esocial-db"})
+    assert g_res["success"] is True
+    assert g_res["settings"]["local_port"] == 56789
+
+    p_res = api.save_profile_rds_config({
+        "aws_profile": "esocial-db",
+        "rds_hostname": "hcm-esocial.local",
+        "rds_port": 5432,
+    })
+    assert p_res["success"] is True
+    assert p_res["profile_configs"]["esocial-db"]["rds_hostname"] == "hcm-esocial.local"
+
+    got = api.get_profile_rds_config({"aws_profile": "esocial-db"})
+    assert got["success"] is True
+    assert got["profile_config"]["rds_hostname"] == "hcm-esocial.local"
+
+    # Troca para outro profile preserva porta global
+    g_res2 = api.save_global_settings({"last_profile": "seniorx-db"})
+    assert g_res2["settings"]["local_port"] == 56789
+
+    initial = api.get_initial_data()
+    assert initial["settings"]["local_port"] == 56789
+    assert initial["settings"]["last_profile"] == "seniorx-db"
+    assert "esocial-db" in initial["profile_configs"]
+    assert list(PLUGIN_DIR.glob("*.db")) == []
+
+
+def test_ui_html_removed_preset_bar_and_uses_profile_select() -> None:
+    """Valida que a barra manual de presets foi removida e substituída pelo seletor de profiles e auto-save."""
+    html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'id="profileSelect"' in html
+    assert 'id="customProfileInput"' in html
+    assert 'id="autoSaveBadge"' in html
+    assert 'id="connectionSelect"' not in html
+    assert 'id="presetNameInput"' not in html

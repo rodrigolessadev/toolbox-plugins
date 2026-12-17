@@ -22,6 +22,9 @@ except ImportError:
         _shared_db_utils = None
 
 
+_UNSET = object()
+
+
 def _resolve_central_db_path() -> Path:
     if _shared_db_utils is not None:
         return _shared_db_utils.get_central_db_path()
@@ -54,7 +57,7 @@ class LogonAwsDatabase:
             conn.close()
 
     def init_schema(self) -> None:
-        """Inicializa de forma idempotente a tabela e índices do plugin."""
+        """Inicializa de forma idempotente as tabelas e índices do plugin."""
         with self._connect() as conn:
             conn.execute(
                 """
@@ -76,6 +79,26 @@ class LogonAwsDatabase:
                 """
                 CREATE INDEX IF NOT EXISTS idx_logon_aws_connections_profile
                     ON plugin_logon_aws_connections (aws_profile)
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS plugin_logon_aws_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS plugin_logon_aws_profiles (
+                    aws_profile TEXT PRIMARY KEY,
+                    rds_hostname TEXT NOT NULL DEFAULT '',
+                    rds_port INTEGER NOT NULL DEFAULT 5432,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
                 """
             )
 
@@ -132,6 +155,27 @@ class LogonAwsDatabase:
             local_port = 56789
 
         with self._connect() as conn:
+            settings_count = conn.execute(
+                "SELECT COUNT(*) AS total FROM plugin_logon_aws_settings"
+            ).fetchone()
+            if settings_count and int(settings_count["total"]) == 0:
+                if profile:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO plugin_logon_aws_settings (key, value)
+                        VALUES ('last_profile', ?)
+                        """,
+                        (profile,),
+                    )
+                if raw_local_port not in ("", None):
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO plugin_logon_aws_settings (key, value)
+                        VALUES ('local_port', ?)
+                        """,
+                        (str(local_port),),
+                    )
+
             count_row = conn.execute(
                 "SELECT COUNT(*) AS total FROM plugin_logon_aws_connections"
             ).fetchone()
@@ -319,3 +363,213 @@ class LogonAwsDatabase:
                 (conn_id,),
             )
             return cur.rowcount > 0
+
+    def get_global_settings(self) -> Dict[str, Any]:
+        """Retorna configurações globais do plugin com defaults seguros."""
+        defaults: Dict[str, Any] = {
+            "local_port": "",
+            "region": "sa-east-1",
+            "last_profile": "",
+        }
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, value FROM plugin_logon_aws_settings"
+            ).fetchall()
+        for row in rows:
+            key = row["key"]
+            val = row["value"]
+            if key == "local_port":
+                if val not in ("", None):
+                    try:
+                        parsed = self._parse_port(val, default=None, label="porta local")
+                        defaults["local_port"] = parsed
+                    except ValueError:
+                        defaults["local_port"] = ""
+                else:
+                    defaults["local_port"] = ""
+            elif key == "region":
+                defaults["region"] = str(val or "").strip() or "sa-east-1"
+            elif key == "last_profile":
+                defaults["last_profile"] = str(val or "").strip()
+        return defaults
+
+    def save_global_settings(
+        self,
+        local_port: Any = _UNSET,
+        region: Any = _UNSET,
+        last_profile: Any = _UNSET,
+    ) -> Dict[str, Any]:
+        """Atualiza de forma parcial ou total as configurações globais do plugin."""
+        updates: List[tuple[str, str]] = []
+
+        if local_port is not _UNSET:
+            if local_port in ("", None):
+                updates.append(("local_port", ""))
+            else:
+                try:
+                    parsed_port = self._parse_port(local_port, default=None, label="porta local")
+                except ValueError as exc:
+                    return {"success": False, "error": str(exc)}
+                updates.append(("local_port", str(parsed_port)))
+
+        if region is not _UNSET:
+            clean_region = str(region or "").strip() or "sa-east-1"
+            updates.append(("region", clean_region))
+
+        if last_profile is not _UNSET:
+            clean_profile = str(last_profile or "").strip()
+            updates.append(("last_profile", clean_profile))
+
+        try:
+            if updates:
+                with self._connect() as conn:
+                    for key, value in updates:
+                        conn.execute(
+                            """
+                            INSERT INTO plugin_logon_aws_settings (key, value, updated_at)
+                            VALUES (?, ?, datetime('now'))
+                            ON CONFLICT(key) DO UPDATE SET
+                                value = excluded.value,
+                                updated_at = datetime('now')
+                            """,
+                            (key, value),
+                        )
+            return {"success": True, "settings": self.get_global_settings()}
+        except Exception as exc:
+            return {"success": False, "error": f"Erro ao salvar configurações globais: {exc}"}
+
+    @staticmethod
+    def _profile_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        return {
+            "aws_profile": row["aws_profile"],
+            "rds_hostname": row["rds_hostname"],
+            "rds_port": int(row["rds_port"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_all_profile_configs(self) -> Dict[str, Dict[str, Any]]:
+        """Retorna mapa {aws_profile: {'aws_profile', 'rds_hostname', 'rds_port', ...}}."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT aws_profile, rds_hostname, rds_port, created_at, updated_at
+                FROM plugin_logon_aws_profiles
+                ORDER BY LOWER(aws_profile) ASC
+                """
+            ).fetchall()
+            return {row["aws_profile"]: self._profile_row_to_dict(row) for row in rows}
+
+    def get_profile_config(self, aws_profile: str) -> Optional[Dict[str, Any]]:
+        """Retorna configuração RDS salva para o profile AWS informado."""
+        clean_profile = str(aws_profile or "").strip()
+        if not clean_profile:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT aws_profile, rds_hostname, rds_port, created_at, updated_at
+                FROM plugin_logon_aws_profiles
+                WHERE aws_profile = ?
+                """,
+                (clean_profile,),
+            ).fetchone()
+            return self._profile_row_to_dict(row) if row else None
+
+    def save_profile_config(
+        self,
+        aws_profile: str,
+        rds_hostname: str = "",
+        rds_port: Any = 5432,
+    ) -> Dict[str, Any]:
+        """Salva ou atualiza (UPSERT) Host RDS e Porta RDS vinculados a um profile AWS."""
+        clean_profile = str(aws_profile or "").strip()
+        clean_host = str(rds_hostname or "").strip()
+        if not clean_profile:
+            return {"success": False, "error": "Por favor, informe o profile AWS."}
+
+        try:
+            parsed_rds_port = self._parse_port(rds_port, default=5432, label="porta RDS")
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO plugin_logon_aws_profiles (
+                        aws_profile, rds_hostname, rds_port
+                    ) VALUES (?, ?, ?)
+                    ON CONFLICT(aws_profile) DO UPDATE SET
+                        rds_hostname = excluded.rds_hostname,
+                        rds_port = excluded.rds_port,
+                        updated_at = datetime('now')
+                    """,
+                    (clean_profile, clean_host, parsed_rds_port),
+                )
+                row = conn.execute(
+                    """
+                    SELECT aws_profile, rds_hostname, rds_port, created_at, updated_at
+                    FROM plugin_logon_aws_profiles
+                    WHERE aws_profile = ?
+                    """,
+                    (clean_profile,),
+                ).fetchone()
+            if not row:
+                return {"success": False, "error": "Falha ao recuperar configuração do profile."}
+            return {"success": True, "profile_config": self._profile_row_to_dict(row)}
+        except Exception as exc:
+            return {"success": False, "error": f"Erro ao salvar configuração RDS do profile: {exc}"}
+
+    def migrate_from_legacy_connections(self) -> int:
+        """Migra registros de plugin_logon_aws_connections (#280) para settings e profiles."""
+        migrated_profiles = 0
+        with self._connect() as conn:
+            legacy_rows = conn.execute(
+                """
+                SELECT aws_profile, rds_hostname, rds_port, local_port, region, is_last_used
+                FROM plugin_logon_aws_connections
+                ORDER BY is_last_used DESC, updated_at DESC, id DESC
+                """
+            ).fetchall()
+            if not legacy_rows:
+                return 0
+
+            profiles_count_row = conn.execute(
+                "SELECT COUNT(*) AS total FROM plugin_logon_aws_profiles"
+            ).fetchone()
+            if profiles_count_row and int(profiles_count_row["total"]) == 0:
+                for row in legacy_rows:
+                    prof = str(row["aws_profile"] or "").strip()
+                    if not prof:
+                        continue
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO plugin_logon_aws_profiles (
+                            aws_profile, rds_hostname, rds_port
+                        ) VALUES (?, ?, ?)
+                        """,
+                        (prof, str(row["rds_hostname"] or "").strip(), int(row["rds_port"] or 5432)),
+                    )
+                    if cur.rowcount > 0:
+                        migrated_profiles += 1
+
+            settings_count_row = conn.execute(
+                "SELECT COUNT(*) AS total FROM plugin_logon_aws_settings"
+            ).fetchone()
+            if settings_count_row and int(settings_count_row["total"]) == 0:
+                primary = legacy_rows[0]
+                seed_items = [
+                    ("local_port", str(primary["local_port"] or "")),
+                    ("region", str(primary["region"] or "").strip() or "sa-east-1"),
+                    ("last_profile", str(primary["aws_profile"] or "").strip()),
+                ]
+                for key, value in seed_items:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO plugin_logon_aws_settings (key, value)
+                        VALUES (?, ?)
+                        """,
+                        (key, value),
+                    )
+        return migrated_profiles

@@ -42,6 +42,7 @@ class LogonAwsApi(BasePluginApi):
         try:
             self.db.init_schema()
             self.db.migrate_legacy_config(domain.CONFIG_FILE)
+            self.db.migrate_from_legacy_connections()
         except Exception as exc:
             domain.tunnel_manager.append_log(f"Aviso ao inicializar banco central: {exc}")
 
@@ -49,7 +50,11 @@ class LogonAwsApi(BasePluginApi):
         config = domain.load_config()
         connections: list[dict] = []
         active_connection: Optional[dict] = None
+        settings: dict = {"local_port": "", "region": "sa-east-1", "last_profile": ""}
+        profile_configs: dict = {}
         try:
+            settings = self.db.get_global_settings()
+            profile_configs = self.db.get_all_profile_configs()
             connections = self.db.list_connections()
             active_connection = self.db.get_last_used()
         except Exception:
@@ -57,9 +62,9 @@ class LogonAwsApi(BasePluginApi):
             active_connection = None
 
         initial_port = (
-            active_connection.get("local_port")
-            if active_connection and active_connection.get("local_port")
-            else config.get("local_port", "")
+            settings.get("local_port")
+            or (active_connection.get("local_port") if active_connection and active_connection.get("local_port") else "")
+            or config.get("local_port", "")
         )
         status = domain.tunnel_manager.get_status(initial_port)
         return {
@@ -67,13 +72,61 @@ class LogonAwsApi(BasePluginApi):
             "status": status,
             "logs": domain.tunnel_manager.get_logs(),
             "aws_profiles": domain.list_aws_profiles(),
+            "settings": settings,
+            "profile_configs": profile_configs,
             "connections": connections,
             "active_connection": active_connection,
         }
 
     def list_aws_profiles(self) -> dict:
         profiles = domain.list_aws_profiles()
-        return {"success": True, "profiles": profiles}
+        try:
+            profile_configs = self.db.get_all_profile_configs()
+        except Exception:
+            profile_configs = {}
+        return {"success": True, "profiles": profiles, "profile_configs": profile_configs}
+
+    def save_global_settings(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        kwargs: dict[str, Any] = {}
+        if "local_port" in payload:
+            kwargs["local_port"] = payload.get("local_port")
+        if "region" in payload:
+            kwargs["region"] = payload.get("region")
+        if "last_profile" in payload:
+            kwargs["last_profile"] = payload.get("last_profile")
+        return self.db.save_global_settings(**kwargs)
+
+    def save_profile_rds_config(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        aws_profile = str(payload.get("aws_profile") or payload.get("profile") or "").strip()
+        rds_hostname = str(payload.get("rds_hostname") or payload.get("hostname") or "").strip()
+        rds_port = payload.get("rds_port", payload.get("port", 5432))
+
+        res = self.db.save_profile_config(
+            aws_profile=aws_profile,
+            rds_hostname=rds_hostname,
+            rds_port=rds_port,
+        )
+        if res.get("success"):
+            self.db.save_global_settings(last_profile=aws_profile)
+            res["profile_configs"] = self.db.get_all_profile_configs()
+        return res
+
+    def get_profile_rds_config(self, data: Optional[dict] = None) -> dict:
+        payload = data or {}
+        aws_profile = str(payload.get("aws_profile") or payload.get("profile") or "").strip()
+        if not aws_profile:
+            return {"success": False, "error": "Profile AWS não informado."}
+        cfg = self.db.get_profile_config(aws_profile)
+        return {
+            "success": True,
+            "profile_config": cfg or {
+                "aws_profile": aws_profile,
+                "rds_hostname": "",
+                "rds_port": 5432,
+            },
+        }
 
     def list_connections(self) -> dict:
         try:
@@ -136,11 +189,27 @@ class LogonAwsApi(BasePluginApi):
 
     def generate_rds_credentials(self, data: Optional[dict] = None) -> dict:
         payload = data or {}
+        profile = str(payload.get("profile", "")).strip()
+        hostname = str(payload.get("hostname", "")).strip()
+        port = payload.get("port", 5432)
+        region = str(payload.get("region", "sa-east-1")).strip() or "sa-east-1"
+
+        if profile and hostname:
+            try:
+                self.db.save_profile_config(
+                    aws_profile=profile,
+                    rds_hostname=hostname,
+                    rds_port=port,
+                )
+                self.db.save_global_settings(region=region, last_profile=profile)
+            except Exception:
+                pass
+
         return domain.tunnel_manager.generate_rds_credentials(
-            profile=payload.get("profile", ""),
-            hostname=payload.get("hostname", ""),
-            port=payload.get("port", 5432),
-            region=payload.get("region", "sa-east-1"),
+            profile=profile,
+            hostname=hostname,
+            port=port,
+            region=region,
             username=payload.get("username"),
         )
 
@@ -152,7 +221,15 @@ class LogonAwsApi(BasePluginApi):
     def one_click_connect(self, data: dict) -> dict:
         profile = data.get("profile", "").strip()
         local_port = data.get("local_port", "")
-        region = data.get("region", "sa-east-1")
+        region = str(data.get("region", "sa-east-1")).strip() or "sa-east-1"
+        if profile:
+            try:
+                kwargs: dict[str, Any] = {"region": region, "last_profile": profile}
+                if str(local_port).strip():
+                    kwargs["local_port"] = local_port
+                self.db.save_global_settings(**kwargs)
+            except Exception:
+                pass
         return domain.tunnel_manager.one_click_connect(
             profile=profile,
             local_port=local_port,
@@ -171,7 +248,15 @@ class LogonAwsApi(BasePluginApi):
     def connect_tunnel(self, data: dict) -> dict:
         profile = data.get("profile", "").strip()
         local_port = data.get("local_port", "")
-        region = data.get("region", "sa-east-1")
+        region = str(data.get("region", "sa-east-1")).strip() or "sa-east-1"
+        if profile:
+            try:
+                kwargs: dict[str, Any] = {"region": region, "last_profile": profile}
+                if str(local_port).strip():
+                    kwargs["local_port"] = local_port
+                self.db.save_global_settings(**kwargs)
+            except Exception:
+                pass
         return domain.tunnel_manager.start_tunnel(
             profile=profile,
             local_port=local_port,
@@ -246,8 +331,8 @@ def main() -> None:
         js_api=api,
         plugin_dir=PLUGIN_DIR,
         width=780,
-        height=840,
-        min_size=(700, 680),
+        height=790,
+        min_size=(700, 650),
     )
     if webview and window:
         # Define ícone inicial desconectado assim que a janela estiver pronta

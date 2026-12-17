@@ -77,12 +77,11 @@ def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.6) -> bo
 
 def list_aws_profiles(config_path: Optional[Path] = None) -> List[Dict[str, str]]:
     """Lê ~/.aws/config e retorna lista ordenada de profiles configurados."""
-    target_path = Path(config_path) if config_path else (Path.home() / ".aws" / "config")
-    if not target_path.is_file():
-        return []
-
-    parser = configparser.ConfigParser(interpolation=None)
     try:
+        target_path = Path(config_path) if config_path else (Path.home() / ".aws" / "config")
+        if not target_path.is_file():
+            return []
+        parser = configparser.ConfigParser(interpolation=None)
         parser.read(target_path, encoding="utf-8")
     except Exception:
         return []

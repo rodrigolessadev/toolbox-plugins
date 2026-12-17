@@ -192,16 +192,17 @@ body {
   gap: 12px;
 }
 
-.preset-bar {
-  display: grid;
-  grid-template-columns: 1.4fr 1.2fr auto;
-  gap: 10px;
-  align-items: end;
+.autosave-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--md-sys-color-success);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  white-space: nowrap;
 }
 
-.preset-actions {
-  display: flex;
-  gap: 6px;
+.autosave-badge.visible {
+  opacity: 1;
 }
 
 .input-with-action {
@@ -210,7 +211,8 @@ body {
   align-items: center;
 }
 
-.input-with-action input {
+.input-with-action input,
+.input-with-action select {
   flex: 1;
   min-width: 0;
 }
