@@ -819,3 +819,71 @@ def test_ui_html_removed_preset_bar_and_uses_profile_select() -> None:
     assert 'id="autoSaveBadge"' in html
     assert 'id="connectionSelect"' not in html
     assert 'id="presetNameInput"' not in html
+
+
+@patch("subprocess.run")
+def test_generate_rds_credentials_logs_profile_and_user_without_token(mock_run: MagicMock) -> None:
+    """Valida que os logs registram profile e UserId resolvido sem jamais expor o token secreto."""
+    secret_token = "SECRET_TOKEN_NEVER_LOG_284"
+    mock_run.side_effect = [
+        MagicMock(returncode=0, stdout="AROA284XYZ:usuario@senior.com.br\n", stderr=""),
+        MagicMock(returncode=0, stdout=f"{secret_token}\n", stderr=""),
+    ]
+    mgr = domain.AwsTunnelManager()
+    mgr.clear_logs()
+    res = mgr.generate_rds_credentials(
+        profile="seniorx-db-0",
+        hostname="hcm-seniorx-db-0.local",
+        port=5432,
+        region="sa-east-1",
+    )
+    assert res["success"] is True
+    logs_joined = "\n".join(mgr.get_logs())
+    assert "Profile: seniorx-db-0" in logs_joined
+    assert "AROA284XYZ:usuario@senior.com.br" in logs_joined
+    assert secret_token not in logs_joined
+
+
+def test_save_profile_rds_config_does_not_overwrite_tunnel_last_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valida que salvar hosts de múltiplos profiles RDS não sobrescreve o last_profile do túnel SSM."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("logon_aws_main_v4", PLUGIN_DIR / "main.py")
+    logon_main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(logon_main)
+    monkeypatch.setattr(logon_main.domain, "CONFIG_FILE", tmp_path / "api_cfg_v4.json")
+
+    api = logon_main.LogonAwsApi(database=db_module.LogonAwsDatabase(tmp_path / "api_v4.db"))
+    api.save_global_settings({"local_port": 44586, "region": "sa-east-1", "last_profile": "esocial-db"})
+
+    api.save_profile_rds_config({
+        "aws_profile": "seniorx-db-0",
+        "rds_hostname": "hcm-seniorx-db-0.local",
+        "rds_port": 5432,
+    })
+    api.save_profile_rds_config({
+        "aws_profile": "seniorx-db",
+        "rds_hostname": "hcm-seniorx-db.local",
+        "rds_port": 5432,
+    })
+
+    initial = api.get_initial_data()
+    assert initial["settings"]["last_profile"] == "esocial-db"
+    assert initial["profile_configs"]["seniorx-db-0"]["rds_hostname"] == "hcm-seniorx-db-0.local"
+    assert initial["profile_configs"]["seniorx-db"]["rds_hostname"] == "hcm-seniorx-db.local"
+
+
+def test_ui_rds_profiles_list_and_clipboard_fallback() -> None:
+    """Valida container de blocos RDS por profile e fallback condicional de UTF-8 no clipboard."""
+    html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+
+    assert 'id="rdsProfilesList"' in html
+    assert 'id="rdsAutoSaveBadge"' in html
+    assert 'id="rdsHostInput"' not in html
+
+    assert "tokenTimersByProfile" in js
+    assert "rdsSaveTimersByProfile" in js
+    assert "renderRdsProfilesList" in js
+    assert "if (!copied &&" in js

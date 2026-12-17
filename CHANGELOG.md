@@ -7,6 +7,13 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Não publicado]
 
+### ✨ Feature / 🐛 Bug Fix / 🎨 UI/UX
+- **Blocos Individuais de Credenciais RDS por Profile e Correção de Clipboard (`plugins/logon-aws`):**
+  - Substituído o formulário único de RDS por blocos individuais para cada profile AWS encontrado em `~/.aws/config` (e extras salvos), exibindo `Host RDS`, `Porta RDS`, botão `🔑 Gerar`, `Usuário`, `Senha Temporária` e timer regressivo de 15 minutos independentes por banco.
+  - Adicionado auto-save imediato com debounce + `change`/`blur` vinculado diretamente ao profile de cada bloco sem sobrescrever o `last_profile` do túnel SSM, evitando race conditions e impedindo mistura de host e profile de bancos diferentes.
+  - Incluídos `profile` e `UserId` no log sanitizado de geração de credenciais RDS (mantendo o sigilo absoluto do token).
+  - Corrigido o encoding UTF-8 ao copiar logs e credenciais no Windows fazendo `window.pywebview.api.copy_text` atuar apenas como fallback quando `navigator.clipboard.writeText` não estiver disponível ou falhar (#284).
+
 ### ✨ Feature / ♻️ Refactor / 🎨 UI/UX
 - **Fluxo Simplificado com Auto-Save por Profile AWS e Porta/Região Globais (`plugins/logon-aws`):**
   - Carregamento automático dos profiles de `~/.aws/config` diretamente no seletor **Profile AWS** em *Parâmetros de Conexão* ao abrir o plugin (com opção de entrada manual para profiles avulsos e botão de recarregar).

@@ -109,7 +109,6 @@ class LogonAwsApi(BasePluginApi):
             rds_port=rds_port,
         )
         if res.get("success"):
-            self.db.save_global_settings(last_profile=aws_profile)
             res["profile_configs"] = self.db.get_all_profile_configs()
         return res
 
@@ -201,7 +200,7 @@ class LogonAwsApi(BasePluginApi):
                     rds_hostname=hostname,
                     rds_port=port,
                 )
-                self.db.save_global_settings(region=region, last_profile=profile)
+                self.db.save_global_settings(region=region)
             except Exception:
                 pass
 
@@ -330,9 +329,9 @@ def main() -> None:
         entry_html=ui_index,
         js_api=api,
         plugin_dir=PLUGIN_DIR,
-        width=780,
-        height=790,
-        min_size=(700, 650),
+        width=820,
+        height=840,
+        min_size=(720, 680),
     )
     if webview and window:
         # Define ícone inicial desconectado assim que a janela estiver pronta

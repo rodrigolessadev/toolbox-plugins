@@ -731,7 +731,7 @@ class AwsTunnelManager:
         )
         if result.get("success"):
             self.append_log(
-                f"✔ Token IAM RDS gerado com sucesso para {result['hostname']}:{result['port']} (válido por 15 min)."
+                f"✔ Token IAM RDS gerado para {result['hostname']}:{result['port']} | Profile: {clean_profile} | Usuário: {result.get('username', '')} (válido por 15 min)."
             )
         else:
             self.append_log(f"✖ {result.get('error', 'Falha ao gerar credenciais RDS.')}")
