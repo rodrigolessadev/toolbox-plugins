@@ -7,6 +7,11 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Não publicado]
 
+### ✨ Feature / 🎨 UI/UX
+- **Apelido Amigável por Profile e Resumo Visual do Host RDS (`plugins/logon-aws`):**
+  - Adicionado campo opcional **Apelido** (`display_name`) em cada bloco de profile RDS com auto-save e migração idempotente `ALTER TABLE` na tabela `plugin_logon_aws_profiles` do SQLite Central (`toolbox.db`), exibindo o apelido como título principal do bloco e nos feedbacks de cópia/geração.
+  - Adicionado chip visual no cabeçalho de cada bloco destacando automaticamente o nome curto do banco extraído do endpoint RDS (prefixo antes do primeiro `.`), atualizado em tempo real durante a edição (#286).
+
 ### ✨ Feature / 🐛 Bug Fix / 🎨 UI/UX
 - **Blocos Individuais de Credenciais RDS por Profile e Correção de Clipboard (`plugins/logon-aws`):**
   - Substituído o formulário único de RDS por blocos individuais para cada profile AWS encontrado em `~/.aws/config` (e extras salvos), exibindo `Host RDS`, `Porta RDS`, botão `🔑 Gerar`, `Usuário`, `Senha Temporária` e timer regressivo de 15 minutos independentes por banco.
