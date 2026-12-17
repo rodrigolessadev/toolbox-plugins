@@ -96,11 +96,20 @@ class LogonAwsDatabase:
                     aws_profile TEXT PRIMARY KEY,
                     rds_hostname TEXT NOT NULL DEFAULT '',
                     rds_port INTEGER NOT NULL DEFAULT 5432,
+                    display_name TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
                 )
                 """
             )
+            profile_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(plugin_logon_aws_profiles)").fetchall()
+            }
+            if "display_name" not in profile_cols:
+                conn.execute(
+                    "ALTER TABLE plugin_logon_aws_profiles ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"
+                )
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
@@ -440,20 +449,22 @@ class LogonAwsDatabase:
 
     @staticmethod
     def _profile_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+        keys = row.keys()
         return {
             "aws_profile": row["aws_profile"],
             "rds_hostname": row["rds_hostname"],
             "rds_port": int(row["rds_port"]),
+            "display_name": row["display_name"] if "display_name" in keys else "",
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
 
     def get_all_profile_configs(self) -> Dict[str, Dict[str, Any]]:
-        """Retorna mapa {aws_profile: {'aws_profile', 'rds_hostname', 'rds_port', ...}}."""
+        """Retorna mapa {aws_profile: {'aws_profile', 'rds_hostname', 'rds_port', 'display_name', ...}}."""
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT aws_profile, rds_hostname, rds_port, created_at, updated_at
+                SELECT aws_profile, rds_hostname, rds_port, display_name, created_at, updated_at
                 FROM plugin_logon_aws_profiles
                 ORDER BY LOWER(aws_profile) ASC
                 """
@@ -468,7 +479,7 @@ class LogonAwsDatabase:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT aws_profile, rds_hostname, rds_port, created_at, updated_at
+                SELECT aws_profile, rds_hostname, rds_port, display_name, created_at, updated_at
                 FROM plugin_logon_aws_profiles
                 WHERE aws_profile = ?
                 """,
@@ -481,8 +492,9 @@ class LogonAwsDatabase:
         aws_profile: str,
         rds_hostname: str = "",
         rds_port: Any = 5432,
+        display_name: Any = _UNSET,
     ) -> Dict[str, Any]:
-        """Salva ou atualiza (UPSERT) Host RDS e Porta RDS vinculados a um profile AWS."""
+        """Salva ou atualiza (UPSERT) Host RDS, Porta RDS e Apelido vinculados a um profile AWS."""
         clean_profile = str(aws_profile or "").strip()
         clean_host = str(rds_hostname or "").strip()
         if not clean_profile:
@@ -495,21 +507,37 @@ class LogonAwsDatabase:
 
         try:
             with self._connect() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO plugin_logon_aws_profiles (
-                        aws_profile, rds_hostname, rds_port
-                    ) VALUES (?, ?, ?)
-                    ON CONFLICT(aws_profile) DO UPDATE SET
-                        rds_hostname = excluded.rds_hostname,
-                        rds_port = excluded.rds_port,
-                        updated_at = datetime('now')
-                    """,
-                    (clean_profile, clean_host, parsed_rds_port),
-                )
+                if display_name is _UNSET:
+                    conn.execute(
+                        """
+                        INSERT INTO plugin_logon_aws_profiles (
+                            aws_profile, rds_hostname, rds_port, display_name
+                        ) VALUES (?, ?, ?, '')
+                        ON CONFLICT(aws_profile) DO UPDATE SET
+                            rds_hostname = excluded.rds_hostname,
+                            rds_port = excluded.rds_port,
+                            updated_at = datetime('now')
+                        """,
+                        (clean_profile, clean_host, parsed_rds_port),
+                    )
+                else:
+                    clean_display_name = str(display_name or "").strip()
+                    conn.execute(
+                        """
+                        INSERT INTO plugin_logon_aws_profiles (
+                            aws_profile, rds_hostname, rds_port, display_name
+                        ) VALUES (?, ?, ?, ?)
+                        ON CONFLICT(aws_profile) DO UPDATE SET
+                            rds_hostname = excluded.rds_hostname,
+                            rds_port = excluded.rds_port,
+                            display_name = excluded.display_name,
+                            updated_at = datetime('now')
+                        """,
+                        (clean_profile, clean_host, parsed_rds_port, clean_display_name),
+                    )
                 row = conn.execute(
                     """
-                    SELECT aws_profile, rds_hostname, rds_port, created_at, updated_at
+                    SELECT aws_profile, rds_hostname, rds_port, display_name, created_at, updated_at
                     FROM plugin_logon_aws_profiles
                     WHERE aws_profile = ?
                     """,

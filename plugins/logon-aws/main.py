@@ -103,11 +103,17 @@ class LogonAwsApi(BasePluginApi):
         rds_hostname = str(payload.get("rds_hostname") or payload.get("hostname") or "").strip()
         rds_port = payload.get("rds_port", payload.get("port", 5432))
 
-        res = self.db.save_profile_config(
-            aws_profile=aws_profile,
-            rds_hostname=rds_hostname,
-            rds_port=rds_port,
-        )
+        save_kwargs: dict[str, Any] = {
+            "aws_profile": aws_profile,
+            "rds_hostname": rds_hostname,
+            "rds_port": rds_port,
+        }
+        if "display_name" in payload:
+            save_kwargs["display_name"] = payload.get("display_name")
+        elif "alias" in payload:
+            save_kwargs["display_name"] = payload.get("alias")
+
+        res = self.db.save_profile_config(**save_kwargs)
         if res.get("success"):
             res["profile_configs"] = self.db.get_all_profile_configs()
         return res
@@ -124,6 +130,7 @@ class LogonAwsApi(BasePluginApi):
                 "aws_profile": aws_profile,
                 "rds_hostname": "",
                 "rds_port": 5432,
+                "display_name": "",
             },
         }
 
@@ -195,11 +202,16 @@ class LogonAwsApi(BasePluginApi):
 
         if profile and hostname:
             try:
-                self.db.save_profile_config(
-                    aws_profile=profile,
-                    rds_hostname=hostname,
-                    rds_port=port,
-                )
+                save_kwargs: dict[str, Any] = {
+                    "aws_profile": profile,
+                    "rds_hostname": hostname,
+                    "rds_port": port,
+                }
+                if "display_name" in payload:
+                    save_kwargs["display_name"] = payload.get("display_name")
+                elif "alias" in payload:
+                    save_kwargs["display_name"] = payload.get("alias")
+                self.db.save_profile_config(**save_kwargs)
                 self.db.save_global_settings(region=region)
             except Exception:
                 pass

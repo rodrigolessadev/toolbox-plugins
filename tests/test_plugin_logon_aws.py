@@ -887,3 +887,81 @@ def test_ui_rds_profiles_list_and_clipboard_fallback() -> None:
     assert "rdsSaveTimersByProfile" in js
     assert "renderRdsProfilesList" in js
     assert "if (!copied &&" in js
+
+
+def test_db_migrate_adds_display_name_column_preserving_existing_rows(tmp_path: Path) -> None:
+    """Valida migração idempotente ALTER TABLE para coluna display_name preservando registros prévios."""
+    import sqlite3
+
+    db_path = tmp_path / "legacy_v16.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE plugin_logon_aws_profiles (
+            aws_profile TEXT PRIMARY KEY,
+            rds_hostname TEXT NOT NULL DEFAULT '',
+            rds_port INTEGER NOT NULL DEFAULT 5432,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO plugin_logon_aws_profiles (aws_profile, rds_hostname, rds_port) VALUES (?, ?, ?)",
+        ("esocial-db", "hcm-esocial-db.local", 5432),
+    )
+    conn.commit()
+    conn.close()
+
+    db = db_module.LogonAwsDatabase(db_path)
+    db.init_schema()
+    db.init_schema()  # deve ser idempotente
+
+    cfg = db.get_profile_config("esocial-db")
+    assert cfg is not None
+    assert cfg["rds_hostname"] == "hcm-esocial-db.local"
+    assert cfg["rds_port"] == 5432
+    assert cfg["display_name"] == ""
+
+
+def test_db_and_api_display_name_persistence_and_partial_preservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valida persistência de display_name e preservação quando chamadas omitem o apelido."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("logon_aws_main_v5", PLUGIN_DIR / "main.py")
+    logon_main = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(logon_main)
+    monkeypatch.setattr(logon_main.domain, "CONFIG_FILE", tmp_path / "api_cfg_v5.json")
+
+    db = db_module.LogonAwsDatabase(tmp_path / "api_v5.db")
+    api = logon_main.LogonAwsApi(database=db)
+
+    res = api.save_profile_rds_config({
+        "aws_profile": "seniorx-db-0",
+        "display_name": "SeniorX DB 0 (Réplica)",
+        "rds_hostname": "hcm-seniorx-db-0-rr.chj16mrd3hhq.sa-east-1.rds.amazonaws.com",
+        "rds_port": 5432,
+    })
+    assert res["success"] is True
+    assert res["profile_config"]["display_name"] == "SeniorX DB 0 (Réplica)"
+
+    # Atualização parcial sem display_name deve preservar o apelido salvo
+    res_partial = api.save_profile_rds_config({
+        "aws_profile": "seniorx-db-0",
+        "rds_hostname": "hcm-seniorx-db-0-rr.novo.sa-east-1.rds.amazonaws.com",
+        "rds_port": 5433,
+    })
+    assert res_partial["success"] is True
+    assert res_partial["profile_config"]["display_name"] == "SeniorX DB 0 (Réplica)"
+    assert res_partial["profile_config"]["rds_port"] == 5433
+
+
+def test_ui_app_js_supports_display_name_and_short_host_badge() -> None:
+    """Valida presença dos helpers e elementos de apelido e chip de host curto em ui/app.js."""
+    js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "extractShortRdsHost" in js
+    assert "rdsAlias_" in js
+    assert "rdsHostBadge_" in js
+    assert "rdsTitle_" in js
+    assert "updateProfileCardHeaderLive" in js
