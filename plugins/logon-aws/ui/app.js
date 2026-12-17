@@ -1,13 +1,17 @@
 /* ============================================================
-   Logon AWS Plugin - Client Script (M3 + One-Click + RDS IAM)
+   Logon AWS Plugin - Client Script (M3 + Auto-Save por Profile)
    ============================================================ */
+
+const CUSTOM_PROFILE_VALUE = '__custom__';
 
 let appInitialized = false;
 let statusPollInterval = null;
 let tokenTimerInterval = null;
+let autoSaveBadgeTimeout = null;
 let tokenExpiresAt = null;
 let awsProfilesCache = [];
-let connectionsCache = [];
+let profileConfigsCache = {};
+let lastSavedGlobals = { local_port: '', region: 'sa-east-1', last_profile: '' };
 let currentStatus = { connected: false, process_running: false, sso_running: false, state: "disconnected" };
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -27,25 +31,29 @@ async function initApp() {
 
   try {
     const data = await window.pywebview.api.get_initial_data();
-    if (data.aws_profiles) {
-      renderAwsProfiles(data.aws_profiles);
-    }
-    if (data.connections) {
-      connectionsCache = data.connections;
-      renderConnectionsDropdown(data.connections, data.active_connection ? data.active_connection.id : null);
-    }
+    awsProfilesCache = Array.isArray(data.aws_profiles) ? data.aws_profiles : [];
+    profileConfigsCache = (data.profile_configs && typeof data.profile_configs === 'object') ? data.profile_configs : {};
 
-    if (data.active_connection) {
-      applyConnectionToForm(data.active_connection);
-    } else if (data.config) {
-      if (data.config.profile) {
-        document.getElementById('profileInput').value = data.config.profile;
-      }
-      if (data.config.local_port) {
-        document.getElementById('localPortInput').value = data.config.local_port;
-      }
-    }
+    const settings = data.settings || {};
+    const legacyConfig = data.config || {};
 
+    const initialPort = (settings.local_port !== undefined && settings.local_port !== '')
+      ? String(settings.local_port)
+      : (legacyConfig.local_port ? String(legacyConfig.local_port) : '');
+    const initialRegion = (settings.region || 'sa-east-1').trim();
+    const initialProfile = (settings.last_profile || legacyConfig.profile || '').trim();
+
+    document.getElementById('localPortInput').value = initialPort;
+    document.getElementById('regionInput').value = initialRegion;
+
+    lastSavedGlobals = {
+      local_port: initialPort,
+      region: initialRegion,
+      last_profile: initialProfile,
+    };
+
+    const resolvedProfile = populateProfileSelect(initialProfile);
+    applyProfileRdsFields(resolvedProfile);
     updateProfileRoleHint();
     updateDbeaverHint();
     updateDestHint();
@@ -65,70 +73,97 @@ async function initApp() {
   }
 }
 
-function renderAwsProfiles(profiles) {
-  awsProfilesCache = Array.isArray(profiles) ? profiles : [];
-  const datalist = document.getElementById('awsProfilesList');
-  if (!datalist) return;
-  datalist.innerHTML = awsProfilesCache.map(p => {
-    const roleLabel = p.sso_role_name ? ` (${p.sso_role_name})` : '';
-    return `<option value="${escapeHtmlAttr(p.name)}" label="${escapeHtmlAttr(p.name + roleLabel)}"></option>`;
-  }).join('');
-}
+function populateProfileSelect(preferredProfile) {
+  const select = document.getElementById('profileSelect');
+  const customInput = document.getElementById('customProfileInput');
+  if (!select) return '';
 
-function renderConnectionsDropdown(connections, selectedId) {
-  connectionsCache = Array.isArray(connections) ? connections : [];
-  const select = document.getElementById('connectionSelect');
-  const btnDelete = document.getElementById('btnDeleteConnection');
-  if (!select) return;
+  const seen = new Set();
+  const options = [];
 
-  const optionsHtml = ['<option value="">-- Nova / Personalizada --</option>'];
-  for (const conn of connectionsCache) {
-    const selectedAttr = selectedId && Number(conn.id) === Number(selectedId) ? ' selected' : '';
-    const label = `${conn.name} (${conn.aws_profile})`;
-    optionsHtml.push(`<option value="${conn.id}"${selectedAttr}>${escapeHtml(label)}</option>`);
+  for (const p of awsProfilesCache) {
+    if (!p || !p.name || seen.has(p.name)) continue;
+    seen.add(p.name);
+    const label = p.sso_role_name ? `${p.name} — ${p.sso_role_name}` : p.name;
+    options.push({ value: p.name, label });
   }
+
+  for (const profName of Object.keys(profileConfigsCache).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))) {
+    if (!profName || seen.has(profName)) continue;
+    seen.add(profName);
+    options.push({ value: profName, label: profName });
+  }
+
+  const optionsHtml = options.map(opt =>
+    `<option value="${escapeHtmlAttr(opt.value)}">${escapeHtml(opt.label)}</option>`
+  );
+  optionsHtml.push(`<option value="${CUSTOM_PROFILE_VALUE}">+ Outro profile (digitar)...</option>`);
   select.innerHTML = optionsHtml.join('');
 
-  if (btnDelete) {
-    btnDelete.disabled = !select.value;
+  let targetProfile = (preferredProfile || '').trim();
+  if (!targetProfile && options.length > 0) {
+    targetProfile = options[0].value;
   }
+
+  if (targetProfile && seen.has(targetProfile)) {
+    select.value = targetProfile;
+    if (customInput) {
+      customInput.style.display = 'none';
+      customInput.value = '';
+    }
+    return targetProfile;
+  }
+
+  if (targetProfile) {
+    select.value = CUSTOM_PROFILE_VALUE;
+    if (customInput) {
+      customInput.style.display = 'block';
+      customInput.value = targetProfile;
+    }
+    return targetProfile;
+  }
+
+  select.value = CUSTOM_PROFILE_VALUE;
+  if (customInput) {
+    customInput.style.display = 'block';
+    customInput.value = '';
+  }
+  return '';
 }
 
-function applyConnectionToForm(conn) {
-  if (!conn) return;
-  const presetNameEl = document.getElementById('presetNameInput');
-  const profileEl = document.getElementById('profileInput');
-  const localPortEl = document.getElementById('localPortInput');
-  const regionEl = document.getElementById('regionInput');
-  const rdsHostEl = document.getElementById('rdsHostInput');
-  const rdsPortEl = document.getElementById('rdsPortInput');
+function getActiveProfile() {
+  const select = document.getElementById('profileSelect');
+  const customInput = document.getElementById('customProfileInput');
+  if (!select) return '';
+  if (select.value === CUSTOM_PROFILE_VALUE) {
+    return customInput ? customInput.value.trim() : '';
+  }
+  return select.value.trim();
+}
 
-  if (presetNameEl) presetNameEl.value = conn.name || '';
-  if (profileEl) profileEl.value = conn.aws_profile || '';
-  if (localPortEl) localPortEl.value = conn.local_port || '';
-  if (regionEl) regionEl.value = conn.region || 'sa-east-1';
-  if (rdsHostEl) rdsHostEl.value = conn.rds_hostname || '';
-  if (rdsPortEl) rdsPortEl.value = conn.rds_port || 5432;
+function applyProfileRdsFields(profileName) {
+  const hostInput = document.getElementById('rdsHostInput');
+  const portInput = document.getElementById('rdsPortInput');
+  if (!hostInput || !portInput) return;
 
-  updateProfileRoleHint();
-  updateDbeaverHint();
-  updateDestHint();
+  const clean = (profileName || '').trim();
+  const cfg = clean ? profileConfigsCache[clean] : null;
+  if (cfg) {
+    hostInput.value = cfg.rds_hostname || '';
+    portInput.value = cfg.rds_port || 5432;
+  } else {
+    hostInput.value = '';
+    portInput.value = 5432;
+  }
 }
 
 function updateProfileRoleHint() {
   const hint = document.getElementById('profileRoleHint');
-  const profileInput = document.getElementById('profileInput');
-  if (!hint || !profileInput) return;
-
-  const val = profileInput.value.trim();
-  const match = awsProfilesCache.find(p => p.name === val);
+  if (!hint) return;
+  const active = getActiveProfile();
+  const match = awsProfilesCache.find(p => p.name === active);
   if (match && match.sso_role_name) {
     hint.textContent = `Role SSO: ${match.sso_role_name}`;
-    const regionInput = document.getElementById('regionInput');
-    if (match.region && regionInput && !regionInput.value.trim()) {
-      regionInput.value = match.region;
-      updateDestHint();
-    }
   } else {
     hint.textContent = '';
   }
@@ -150,116 +185,165 @@ function updateDestHint() {
   destHint.innerHTML = `📌 <strong>Destino Automático:</strong> <code>SSH Tunneling Instance</code> (Região: <code>${escapeHtml(region)}</code> | Porta Remota: <code>22</code>)`;
 }
 
-async function handleSelectConnection() {
-  const select = document.getElementById('connectionSelect');
-  const btnDelete = document.getElementById('btnDeleteConnection');
+function flashAutoSaveBadge(message) {
+  const badge = document.getElementById('autoSaveBadge');
+  if (!badge) return;
+  badge.textContent = message || '✓ Salvo';
+  badge.classList.add('visible');
+  if (autoSaveBadgeTimeout) {
+    clearTimeout(autoSaveBadgeTimeout);
+  }
+  autoSaveBadgeTimeout = setTimeout(() => {
+    badge.classList.remove('visible');
+  }, 1800);
+}
+
+async function handleProfileSelectChange() {
+  const select = document.getElementById('profileSelect');
+  const customInput = document.getElementById('customProfileInput');
   if (!select) return;
 
-  const selectedId = select.value;
-  if (btnDelete) btnDelete.disabled = !selectedId;
-
-  if (!selectedId) {
-    document.getElementById('presetNameInput').value = '';
-    return;
-  }
-
-  const conn = connectionsCache.find(c => String(c.id) === String(selectedId));
-  if (conn) {
-    applyConnectionToForm(conn);
-    clearRdsCredentialsDisplay();
-  }
-
-  if (window.pywebview && window.pywebview.api && window.pywebview.api.select_connection) {
-    try {
-      await window.pywebview.api.select_connection({ id: Number(selectedId) });
-    } catch (e) {
-      console.error('Erro ao marcar conexão selecionada:', e);
+  const isCustom = select.value === CUSTOM_PROFILE_VALUE;
+  if (customInput) {
+    customInput.style.display = isCustom ? 'block' : 'none';
+    if (isCustom) {
+      customInput.focus();
     }
+  }
+
+  const profile = getActiveProfile();
+  applyProfileRdsFields(profile);
+  updateProfileRoleHint();
+  clearRdsCredentialsDisplay();
+
+  if (profile) {
+    await saveGlobalSettingsPayload({ last_profile: profile }, true);
   }
 }
 
-async function handleSaveConnection() {
-  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_connection) return;
+function handleCustomProfileInput() {
+  const profile = getActiveProfile();
+  applyProfileRdsFields(profile);
+  updateProfileRoleHint();
+}
 
-  const select = document.getElementById('connectionSelect');
-  const presetNameEl = document.getElementById('presetNameInput');
-  const profile = document.getElementById('profileInput').value.trim();
+async function handleCustomProfileCommit() {
+  const profile = getActiveProfile();
+  applyProfileRdsFields(profile);
+  updateProfileRoleHint();
+  clearRdsCredentialsDisplay();
+  if (profile) {
+    await saveGlobalSettingsPayload({ last_profile: profile }, true);
+  }
+}
+
+async function saveGlobalSettingsPayload(partial, showBadge) {
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_global_settings) return;
+  try {
+    const res = await window.pywebview.api.save_global_settings(partial);
+    if (res && res.success && res.settings) {
+      lastSavedGlobals = {
+        local_port: res.settings.local_port !== undefined && res.settings.local_port !== '' ? String(res.settings.local_port) : '',
+        region: res.settings.region || 'sa-east-1',
+        last_profile: res.settings.last_profile || '',
+      };
+      if (showBadge) {
+        flashAutoSaveBadge('✓ Salvo');
+      }
+    } else if (res && res.error) {
+      showToast(res.error);
+    }
+  } catch (e) {
+    console.error('Erro no auto-save de configurações globais:', e);
+  }
+}
+
+async function handleAutoSaveGlobalSettings() {
   const localPort = document.getElementById('localPortInput').value.trim();
   const region = document.getElementById('regionInput').value.trim() || 'sa-east-1';
-  const rdsHost = document.getElementById('rdsHostInput').value.trim();
-  const rdsPort = document.getElementById('rdsPortInput').value.trim() || 5432;
+  const lastProfile = getActiveProfile();
 
-  const name = (presetNameEl.value.trim() || profile);
-  if (!name) {
-    showToast('Informe um nome para o preset ou um profile AWS.');
-    presetNameEl.focus();
-    return;
-  }
-  if (!profile) {
-    showToast('Informe o profile AWS antes de salvar o preset.');
-    document.getElementById('profileInput').focus();
+  if (
+    localPort === lastSavedGlobals.local_port &&
+    region === lastSavedGlobals.region &&
+    lastProfile === lastSavedGlobals.last_profile
+  ) {
     return;
   }
 
-  const selectedId = select && select.value ? Number(select.value) : null;
-  const selectedConn = selectedId ? connectionsCache.find(c => Number(c.id) === selectedId) : null;
-  const updateExistingId = (selectedConn && selectedConn.name === name) ? selectedId : null;
-
-  try {
-    const res = await window.pywebview.api.save_connection({
-      id: updateExistingId,
-      name: name,
-      aws_profile: profile,
-      rds_hostname: rdsHost,
-      rds_port: rdsPort,
-      local_port: localPort || 56789,
-      region: region,
-    });
-    if (res.success) {
-      presetNameEl.value = res.connection.name;
-      if (res.connections) {
-        renderConnectionsDropdown(res.connections, res.connection.id);
-      }
-      showToast(`Preset '${res.connection.name}' salvo!`);
-    } else if (res.error) {
-      showToast(res.error);
+  if (localPort) {
+    const num = parseInt(localPort, 10);
+    if (isNaN(num) || num < 1 || num > 65535) {
+      showToast('Porta local deve estar entre 1 e 65535.');
+      return;
     }
-  } catch (e) {
-    showToast(`Erro ao salvar preset: ${e}`);
   }
+
+  await saveGlobalSettingsPayload({
+    local_port: localPort,
+    region: region,
+    last_profile: lastProfile,
+  }, true);
 }
 
-async function handleDeleteConnection() {
-  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.delete_connection) return;
-  const select = document.getElementById('connectionSelect');
-  if (!select || !select.value) return;
+async function handleAutoSaveProfileRds() {
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_profile_rds_config) return;
 
-  const connId = Number(select.value);
+  const profile = getActiveProfile();
+  if (!profile) return;
+
+  const rdsHostname = document.getElementById('rdsHostInput').value.trim();
+  const rdsPortStr = document.getElementById('rdsPortInput').value.trim();
+  const rdsPort = rdsPortStr ? parseInt(rdsPortStr, 10) : 5432;
+
+  if (isNaN(rdsPort) || rdsPort < 1 || rdsPort > 65535) {
+    showToast('Porta RDS deve estar entre 1 e 65535.');
+    return;
+  }
+
+  const prev = profileConfigsCache[profile];
+  if (prev && (prev.rds_hostname || '') === rdsHostname && Number(prev.rds_port || 5432) === rdsPort) {
+    return;
+  }
+
+  if (!rdsHostname && !prev) {
+    return;
+  }
+
   try {
-    const res = await window.pywebview.api.delete_connection({ id: connId });
-    if (res.success) {
-      const nextId = res.active_connection ? res.active_connection.id : null;
-      renderConnectionsDropdown(res.connections || [], nextId);
-      if (res.active_connection) {
-        applyConnectionToForm(res.active_connection);
-      } else {
-        document.getElementById('presetNameInput').value = '';
+    const res = await window.pywebview.api.save_profile_rds_config({
+      aws_profile: profile,
+      rds_hostname: rdsHostname,
+      rds_port: rdsPort,
+    });
+    if (res && res.success) {
+      if (res.profile_configs) {
+        profileConfigsCache = res.profile_configs;
+      } else if (res.profile_config) {
+        profileConfigsCache[profile] = res.profile_config;
       }
-      showToast('Preset removido.');
-    } else if (res.error) {
+      lastSavedGlobals.last_profile = profile;
+      flashAutoSaveBadge('✓ Salvo');
+    } else if (res && res.error) {
       showToast(res.error);
     }
   } catch (e) {
-    showToast(`Erro ao excluir preset: ${e}`);
+    console.error('Erro no auto-save do RDS por profile:', e);
   }
 }
 
 async function handleRefreshAwsProfiles() {
   if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.list_aws_profiles) return;
+  const current = getActiveProfile();
   try {
     const res = await window.pywebview.api.list_aws_profiles();
     if (res && res.profiles) {
-      renderAwsProfiles(res.profiles);
+      awsProfilesCache = res.profiles;
+      if (res.profile_configs) {
+        profileConfigsCache = res.profile_configs;
+      }
+      const resolved = populateProfileSelect(current);
+      applyProfileRdsFields(resolved);
       updateProfileRoleHint();
       showToast(`${res.profiles.length} profile(s) encontrado(s) em ~/.aws/config.`);
     }
@@ -268,32 +352,16 @@ async function handleRefreshAwsProfiles() {
   }
 }
 
-async function handleSavePreferences() {
-  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_preferences) return;
-  const profile = document.getElementById('profileInput').value.trim();
-  const localPortStr = document.getElementById('localPortInput').value.trim();
-  const localPort = localPortStr ? parseInt(localPortStr, 10) : "";
-  try {
-    await window.pywebview.api.save_preferences({
-      profile: profile,
-      local_port: localPort
-    });
-  } catch (e) {
-    console.error('Erro ao salvar preferências:', e);
-  }
-}
-
 async function handleGenerateRdsCredentials() {
   if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.generate_rds_credentials) return;
 
-  const profile = document.getElementById('profileInput').value.trim();
+  const profile = getActiveProfile();
   const hostname = document.getElementById('rdsHostInput').value.trim();
   const port = document.getElementById('rdsPortInput').value.trim() || 5432;
   const region = document.getElementById('regionInput').value.trim() || 'sa-east-1';
 
   if (!profile) {
-    showToast('Por favor, informe o profile AWS.');
-    document.getElementById('profileInput').focus();
+    showToast('Por favor, selecione ou informe o profile AWS.');
     return;
   }
   if (!hostname) {
@@ -301,6 +369,8 @@ async function handleGenerateRdsCredentials() {
     document.getElementById('rdsHostInput').focus();
     return;
   }
+
+  await handleAutoSaveProfileRds();
 
   const btn = document.getElementById('btnGenerateRds');
   const btnQuickSso = document.getElementById('btnQuickSso');
@@ -504,15 +574,13 @@ function renderLogs(logs) {
 }
 
 async function handleConnect() {
-  const profileInput = document.getElementById('profileInput');
-  const profile = profileInput.value.trim();
+  const profile = getActiveProfile();
   const localPortInput = document.getElementById('localPortInput');
   const localPort = localPortInput.value.trim();
   const region = document.getElementById('regionInput').value.trim() || 'sa-east-1';
 
   if (!profile) {
-    showToast('Por favor, informe seu profile AWS.');
-    profileInput.focus();
+    showToast('Por favor, selecione ou informe seu profile AWS.');
     return;
   }
 
@@ -521,6 +589,8 @@ async function handleConnect() {
     localPortInput.focus();
     return;
   }
+
+  await handleAutoSaveGlobalSettings();
 
   updateStatusUI({ connected: false, process_running: false, sso_running: false, state: 'checking_sts', port: localPort });
   showToast(`Verificando credenciais e conectando (${profile})...`);
@@ -541,12 +611,10 @@ async function handleConnect() {
 }
 
 async function handleSsoLogin() {
-  const profileInput = document.getElementById('profileInput');
-  const profile = profileInput.value.trim();
+  const profile = getActiveProfile();
 
   if (!profile) {
-    showToast('Por favor, informe seu profile AWS.');
-    profileInput.focus();
+    showToast('Por favor, selecione ou informe seu profile AWS.');
     return;
   }
 

@@ -7,6 +7,13 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Não publicado]
 
+### ✨ Feature / ♻️ Refactor / 🎨 UI/UX
+- **Fluxo Simplificado com Auto-Save por Profile AWS e Porta/Região Globais (`plugins/logon-aws`):**
+  - Carregamento automático dos profiles de `~/.aws/config` diretamente no seletor **Profile AWS** em *Parâmetros de Conexão* ao abrir o plugin (com opção de entrada manual para profiles avulsos e botão de recarregar).
+  - Persistência global de **Porta Local**, **Região AWS** e **último profile selecionado** na tabela `plugin_logon_aws_settings` do SQLite Central (`shared.db_utils.get_central_db_path()`, Abordagem B), preservando porta, região e túnel SSM ativo ao alternar entre profiles.
+  - Auto-carregamento e auto-save transparente de `Host RDS` e `Porta RDS` vinculados a cada profile na tabela `plugin_logon_aws_profiles`, eliminando a barra manual de presets e exibindo micro-feedback discreto (`✓ Salvo`) (#282).
+  - Migração automática e idempotente de registros pré-existentes de `plugin_logon_aws_connections` (#280) e `config.json` legado.
+
 ### ✨ Feature / 🔐 Segurança / 🎨 UI/UX
 - **Autenticação IAM no RDS e Múltiplos Perfis no Plugin Logon AWS (`plugins/logon-aws`):**
   - Implementada geração de credenciais temporárias IAM RDS (`UserId` via STS + `aws rds generate-db-auth-token` com validade de 15 minutos), cópia em 1 clique, alternância de visibilidade do token e contador regressivo de expiração na UI, garantindo que o token nunca seja persistido em disco nem registrado nos logs.

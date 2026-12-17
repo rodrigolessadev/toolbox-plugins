@@ -26,51 +26,32 @@
   <!-- Conteúdo Principal -->
   <main class="main-container">
 
-    <!-- Card 1: Configurações de Conexão & Presets -->
+    <!-- Card 1: Parâmetros de Conexão -->
     <div class="card">
-      <div class="card-title">⚙️ Parâmetros de Conexão & Presets</div>
-
-      <!-- Barra de Presets (SQLite Central) -->
-      <div class="preset-bar">
-        <div class="form-group">
-          <label for="connectionSelect">Conexão Salva (Preset)</label>
-          <select id="connectionSelect" onchange="handleSelectConnection()">
-            <option value="">-- Nova / Personalizada --</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label for="presetNameInput">Nome do Preset</label>
-          <input type="text" id="presetNameInput" placeholder="ex: eSocial PROD" autocomplete="off">
-        </div>
-        <div class="preset-actions">
-          <button class="btn btn-secondary btn-compact" id="btnSaveConnection" onclick="handleSaveConnection()" title="Salvar preset no banco central">
-            💾 Salvar
-          </button>
-          <button class="btn btn-secondary btn-compact" id="btnDeleteConnection" onclick="handleDeleteConnection()" disabled title="Excluir preset selecionado">
-            🗑
-          </button>
-        </div>
+      <div class="card-header-row">
+        <div class="card-title">⚙️ Parâmetros de Conexão</div>
+        <span id="autoSaveBadge" class="autosave-badge" aria-live="polite"></span>
       </div>
 
       <div class="grid-3">
         <div class="form-group">
-          <label for="profileInput">Profile AWS (<code>--profile</code>)</label>
+          <label for="profileSelect">Profile AWS (<code>--profile</code>)</label>
           <div class="input-with-action">
-            <input type="text" id="profileInput" list="awsProfilesList" placeholder="ex: esocial-db" autocomplete="off" oninput="updateProfileRoleHint()" onchange="handleSavePreferences()">
+            <select id="profileSelect" onchange="handleProfileSelectChange()"></select>
             <button class="btn btn-secondary btn-icon-compact" id="btnRefreshProfiles" onclick="handleRefreshAwsProfiles()" title="Recarregar profiles de ~/.aws/config">↻</button>
           </div>
-          <datalist id="awsProfilesList"></datalist>
+          <input type="text" id="customProfileInput" placeholder="ex: esocial-db" autocomplete="off" style="display: none; margin-top: 6px;" oninput="handleCustomProfileInput()" onchange="handleCustomProfileCommit()" onblur="handleCustomProfileCommit()">
           <span id="profileRoleHint" class="field-hint"></span>
         </div>
 
         <div class="form-group">
           <label for="localPortInput">Porta Local (<code>localPortNumber</code>)</label>
-          <input type="number" id="localPortInput" placeholder="ex: 56789" min="1" max="65535" oninput="updateDbeaverHint()" onchange="handleSavePreferences()">
+          <input type="number" id="localPortInput" placeholder="ex: 56789" min="1" max="65535" oninput="updateDbeaverHint()" onchange="handleAutoSaveGlobalSettings()" onblur="handleAutoSaveGlobalSettings()">
         </div>
 
         <div class="form-group">
           <label for="regionInput">Região AWS (<code>--region</code>)</label>
-          <input type="text" id="regionInput" value="sa-east-1" placeholder="sa-east-1" autocomplete="off" onchange="updateDestHint()">
+          <input type="text" id="regionInput" value="sa-east-1" placeholder="sa-east-1" autocomplete="off" oninput="updateDestHint()" onchange="handleAutoSaveGlobalSettings()" onblur="handleAutoSaveGlobalSettings()">
         </div>
       </div>
 
@@ -103,12 +84,12 @@
       <div class="rds-inputs-grid">
         <div class="form-group">
           <label for="rdsHostInput">Host RDS (<code>--hostname</code>)</label>
-          <input type="text" id="rdsHostInput" placeholder="ex: hcm-esocial-db.xxxx.sa-east-1.rds.amazonaws.com" autocomplete="off">
+          <input type="text" id="rdsHostInput" placeholder="ex: hcm-esocial-db.xxxx.sa-east-1.rds.amazonaws.com" autocomplete="off" onchange="handleAutoSaveProfileRds()" onblur="handleAutoSaveProfileRds()">
         </div>
 
         <div class="form-group">
           <label for="rdsPortInput">Porta RDS (<code>--port</code>)</label>
-          <input type="number" id="rdsPortInput" value="5432" min="1" max="65535" placeholder="5432">
+          <input type="number" id="rdsPortInput" value="5432" min="1" max="65535" placeholder="5432" onchange="handleAutoSaveProfileRds()" onblur="handleAutoSaveProfileRds()">
         </div>
       </div>
 
