@@ -26,6 +26,29 @@
   <!-- Conteúdo Principal -->
   <main class="main-container">
 
+    <!-- Banner de Atualização Standalone -->
+    <div id="updateBanner" class="system-banner system-banner-update" style="display: none;" role="status" aria-live="polite">
+      <div class="system-banner-content">
+        <strong>🚀 Nova versão disponível (<span id="updateVersionLabel"></span>)</strong>
+        <span id="updateSubtitle">Atualize o aplicativo standalone com um clique (seus perfis e configurações serão mantidos).</span>
+      </div>
+      <div class="system-banner-actions">
+        <button class="btn btn-primary btn-compact" id="btnInstallUpdate" onclick="handleInstallStandaloneUpdate()">Atualizar agora</button>
+        <button class="btn btn-secondary btn-compact" id="btnDismissUpdate" onclick="handleDismissUpdate()">Depois</button>
+      </div>
+    </div>
+
+    <!-- Banner Não-Bloqueante de Pré-requisitos CLI -->
+    <div id="prereqBanner" class="system-banner system-banner-warning" style="display: none;" role="alert">
+      <div class="system-banner-content">
+        <strong>⚠️ Pré-requisitos externos ausentes</strong>
+        <span id="prereqMessage">Verificando dependências externas...</span>
+      </div>
+      <div class="system-banner-actions">
+        <button class="btn btn-secondary btn-compact" id="btnRecheckPrereqs" onclick="handleRecheckPrerequisites()">↻ Reverificar</button>
+      </div>
+    </div>
+
     <!-- Card 1: Parâmetros de Conexão (Túnel SSM) -->
     <div class="card">
       <div class="card-header-row">

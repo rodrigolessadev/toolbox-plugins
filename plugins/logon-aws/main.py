@@ -7,7 +7,15 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-PLUGIN_DIR = Path(__file__).resolve().parent
+def _resolve_plugin_dir() -> Path:
+    """Resolve o diretório raiz do plugin em desenvolvimento ou empacotado (_MEIPASS)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and meipass:
+        return Path(meipass).resolve()
+    return Path(__file__).resolve().parent
+
+
+PLUGIN_DIR = _resolve_plugin_dir()
 if str(PLUGIN_DIR) not in sys.path:
     sys.path.insert(0, str(PLUGIN_DIR))
 PLUGINS_ROOT = PLUGIN_DIR.parent
@@ -32,12 +40,18 @@ db_spec = importlib.util.spec_from_file_location("logon_aws_db", db_path)
 db_module = importlib.util.module_from_spec(db_spec)
 db_spec.loader.exec_module(db_module)
 
+updater_path = PLUGIN_DIR / "updater.py"
+updater_spec = importlib.util.spec_from_file_location("logon_aws_updater", updater_path)
+updater = importlib.util.module_from_spec(updater_spec)
+updater_spec.loader.exec_module(updater)
+
 
 class LogonAwsApi(BasePluginApi):
     """API JS exposta para a interface webview do plugin."""
 
     def __init__(self, database: Optional[Any] = None) -> None:
         super().__init__()
+        self._window: Optional[Any] = None
         self.db = database or db_module.LogonAwsDatabase()
         try:
             self.db.init_schema()
@@ -45,6 +59,10 @@ class LogonAwsApi(BasePluginApi):
             self.db.migrate_from_legacy_connections()
         except Exception as exc:
             domain.tunnel_manager.append_log(f"Aviso ao inicializar banco central: {exc}")
+
+    def attach_window(self, window: Any) -> None:
+        """Registra a referência da janela principal para encerramento limpo em atualizações."""
+        self._window = window
 
     def get_initial_data(self) -> dict:
         config = domain.load_config()
@@ -76,7 +94,36 @@ class LogonAwsApi(BasePluginApi):
             "profile_configs": profile_configs,
             "connections": connections,
             "active_connection": active_connection,
+            "prerequisites": domain.check_cli_prerequisites(),
+            "standalone_mode": updater.is_standalone_mode(),
+            "app_version": updater.get_local_version(PLUGIN_DIR),
         }
+
+    def get_prerequisites_status(self) -> dict:
+        """Retorna status atualizado dos pré-requisitos externos (AWS CLI e Session Manager Plugin)."""
+        return {"success": True, **domain.check_cli_prerequisites()}
+
+    def check_standalone_update(self) -> dict:
+        """Consulta atualização disponível exclusivamente quando executando em modo standalone."""
+        return updater.check_for_updates(plugin_dir=PLUGIN_DIR)
+
+    def install_standalone_update(self, data: Optional[dict] = None) -> dict:
+        """Baixa e executa o instalador silencioso do Inno Setup encerrando a instância atual."""
+        payload = data or {}
+        download_url = str(payload.get("download_url", "")).strip()
+        version = str(payload.get("version", "")).strip()
+
+        def _close_before_update() -> None:
+            domain.tunnel_manager.stop_all()
+            if self._window is not None and hasattr(self._window, "destroy"):
+                import threading
+                threading.Timer(0.4, self._window.destroy).start()
+
+        return updater.download_and_apply_update(
+            download_url=download_url,
+            version=version,
+            on_before_exit=_close_before_update,
+        )
 
     def list_aws_profiles(self) -> dict:
         profiles = domain.list_aws_profiles()
@@ -314,6 +361,22 @@ if sys.platform == "win32":
 import atexit
 import signal
 
+_STANDALONE_MUTEX_HANDLE: Optional[Any] = None
+
+
+def _ensure_standalone_mutex() -> None:
+    """Registra o mutex nomeado no Windows para coordenação de upgrade do Inno Setup."""
+    global _STANDALONE_MUTEX_HANDLE
+    if sys.platform != "win32" or not updater.is_standalone_mode():
+        return
+    try:
+        import ctypes
+        _STANDALONE_MUTEX_HANDLE = ctypes.windll.kernel32.CreateMutexW(
+            None, False, updater.STANDALONE_MUTEX_NAME
+        )
+    except Exception:
+        pass
+
 
 def _setup_lifecycle_cleanup() -> None:
     """Registra rotinas de limpeza para encerramento de processos em atexit e sinais."""
@@ -332,10 +395,11 @@ def _setup_lifecycle_cleanup() -> None:
 
 
 def main() -> None:
+    _ensure_standalone_mutex()
     _setup_lifecycle_cleanup()
 
     api = LogonAwsApi()
-    ui_index = Path(__file__).parent / "ui" / "index.html"
+    ui_index = PLUGIN_DIR / "ui" / "index.html"
     window = create_plugin_window(
         title="Logon AWS & Port Forwarding",
         entry_html=ui_index,
@@ -345,6 +409,7 @@ def main() -> None:
         height=840,
         min_size=(720, 680),
     )
+    api.attach_window(window)
     if webview and window:
         # Define ícone inicial desconectado assim que a janela estiver pronta
         def on_shown():

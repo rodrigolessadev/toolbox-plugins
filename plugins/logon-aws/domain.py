@@ -7,6 +7,7 @@ import configparser
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,8 +17,21 @@ import webbrowser
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-CONFIG_FILE = Path(__file__).parent / "config.json"
-PLUGIN_DIR = Path(__file__).parent
+def is_frozen_mode() -> bool:
+    """Indica se o plugin está executando empacotado (PyInstaller frozen)."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def get_plugin_dir() -> Path:
+    """Resolve o diretório raiz do plugin em desenvolvimento ou empacotado (_MEIPASS)."""
+    meipass = getattr(sys, "_MEIPASS", None)
+    if is_frozen_mode() and meipass:
+        return Path(meipass).resolve()
+    return Path(__file__).resolve().parent
+
+
+PLUGIN_DIR = get_plugin_dir()
+CONFIG_FILE = PLUGIN_DIR / "config.json"
 ASSETS_DIR = PLUGIN_DIR / "ui" / "assets"
 ICON_CONNECTED_PATH = ASSETS_DIR / "icon-connected.ico"
 ICON_DISCONNECTED_PATH = ASSETS_DIR / "icon-disconnected.ico"
@@ -52,7 +66,9 @@ def load_config() -> Dict[str, Any]:
 
 
 def save_config(config: Dict[str, Any]) -> bool:
-    """Salva preferências do usuário no config.json."""
+    """Salva preferências do usuário no config.json (no-op seguro em modo frozen)."""
+    if is_frozen_mode():
+        return False
     try:
         data = {**load_config(), **config}
         CONFIG_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -73,6 +89,58 @@ def is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.6) -> bo
         return result == 0
     except Exception:
         return False
+
+
+def _find_cli_binary(command: str, windows_fallbacks: List[Path]) -> str:
+    """Localiza um binário CLI no PATH ou em caminhos padrão de instalação no Windows."""
+    resolved = shutil.which(command)
+    if resolved:
+        return str(resolved)
+    if sys.platform == "win32":
+        for candidate in windows_fallbacks:
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except Exception:
+                continue
+    return ""
+
+
+def check_cli_prerequisites() -> Dict[str, Any]:
+    """Verifica se os utilitários externos AWS CLI v2 e Session Manager Plugin estão disponíveis."""
+    aws_fallbacks = [
+        Path(r"C:\Program Files\Amazon\AWSCLIV2\aws.exe"),
+        Path(r"C:\Program Files (x86)\Amazon\AWSCLIV2\aws.exe"),
+    ]
+    ssm_fallbacks = [
+        Path(r"C:\Program Files\Amazon\SessionManagerPlugin\bin\session-manager-plugin.exe"),
+        Path(r"C:\Program Files (x86)\Amazon\SessionManagerPlugin\bin\session-manager-plugin.exe"),
+    ]
+    aws_path = _find_cli_binary("aws", aws_fallbacks)
+    ssm_path = _find_cli_binary("session-manager-plugin", ssm_fallbacks)
+
+    missing: List[str] = []
+    if not aws_path:
+        missing.append("AWS CLI v2")
+    if not ssm_path:
+        missing.append("AWS Session Manager Plugin")
+
+    return {
+        "aws_cli": {
+            "installed": bool(aws_path),
+            "path": aws_path,
+            "name": "AWS CLI v2",
+            "install_url": "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html",
+        },
+        "session_manager_plugin": {
+            "installed": bool(ssm_path),
+            "path": ssm_path,
+            "name": "AWS Session Manager Plugin",
+            "install_url": "https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html",
+        },
+        "missing": missing,
+        "all_ok": bool(aws_path and ssm_path),
+    }
 
 
 def list_aws_profiles(config_path: Optional[Path] = None) -> List[Dict[str, str]]:
