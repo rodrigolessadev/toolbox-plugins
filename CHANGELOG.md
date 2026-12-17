@@ -7,6 +7,13 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ## [Não publicado]
 
+### ✨ Feature / 🔐 Segurança / 🎨 UI/UX
+- **Autenticação IAM no RDS e Múltiplos Perfis no Plugin Logon AWS (`plugins/logon-aws`):**
+  - Implementada geração de credenciais temporárias IAM RDS (`UserId` via STS + `aws rds generate-db-auth-token` com validade de 15 minutos), cópia em 1 clique, alternância de visibilidade do token e contador regressivo de expiração na UI, garantindo que o token nunca seja persistido em disco nem registrado nos logs.
+  - Adicionada autodescoberta de profiles AWS a partir de `~/.aws/config` (ignorando seções `[sso-session ...]`) com exibição da `sso_role_name` associada.
+  - Implementada persistência de múltiplos presets de conexão RDS na tabela `plugin_logon_aws_connections` no SQLite Central do Toolbox (`shared.db_utils.get_central_db_path()`, Abordagem B) com migração automática única de `config.json` legado.
+  - Atualizados rótulos/placeholders (`esocial-db`, `56789`), adicionada dica de configuração de Tunnel SSH para DBeaver, `--output json` explícito em `check_sts_session` e preservação de porta vazia em `save_preferences` (#280).
+
 ### 🐛 Bug Fix / 🎨 UI/UX
 - **Correção de Carregamento de Markdown e Edição de Descrição no Plugin Tarefas (`plugins/tarefas`):**
   - Eliminado bloqueio de CORS em arquivos locais `file://` ao migrar o carregamento de `markdown-field.js` para script clássico em `plugins/tarefas/ui/index.html`.

@@ -26,29 +26,61 @@
   <!-- Conteúdo Principal -->
   <main class="main-container">
 
-    <!-- Card: Configurações de Conexão -->
+    <!-- Card 1: Configurações de Conexão & Presets -->
     <div class="card">
-      <div class="card-title">⚙️ Parâmetros de Conexão</div>
+      <div class="card-title">⚙️ Parâmetros de Conexão & Presets</div>
 
-      <div class="grid-2">
+      <!-- Barra de Presets (SQLite Central) -->
+      <div class="preset-bar">
         <div class="form-group">
-          <label for="profileInput">Usuário / Profile AWS (<code>--profile</code>)</label>
-          <input type="text" id="profileInput" placeholder="ex: seu.usuario" autocomplete="off" onchange="handleSavePreferences()">
+          <label for="connectionSelect">Conexão Salva (Preset)</label>
+          <select id="connectionSelect" onchange="handleSelectConnection()">
+            <option value="">-- Nova / Personalizada --</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="presetNameInput">Nome do Preset</label>
+          <input type="text" id="presetNameInput" placeholder="ex: eSocial PROD" autocomplete="off">
+        </div>
+        <div class="preset-actions">
+          <button class="btn btn-secondary btn-compact" id="btnSaveConnection" onclick="handleSaveConnection()" title="Salvar preset no banco central">
+            💾 Salvar
+          </button>
+          <button class="btn btn-secondary btn-compact" id="btnDeleteConnection" onclick="handleDeleteConnection()" disabled title="Excluir preset selecionado">
+            🗑
+          </button>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="form-group">
+          <label for="profileInput">Profile AWS (<code>--profile</code>)</label>
+          <div class="input-with-action">
+            <input type="text" id="profileInput" list="awsProfilesList" placeholder="ex: esocial-db" autocomplete="off" oninput="updateProfileRoleHint()" onchange="handleSavePreferences()">
+            <button class="btn btn-secondary btn-icon-compact" id="btnRefreshProfiles" onclick="handleRefreshAwsProfiles()" title="Recarregar profiles de ~/.aws/config">↻</button>
+          </div>
+          <datalist id="awsProfilesList"></datalist>
+          <span id="profileRoleHint" class="field-hint"></span>
         </div>
 
         <div class="form-group">
           <label for="localPortInput">Porta Local (<code>localPortNumber</code>)</label>
-          <input type="number" id="localPortInput" placeholder="ex: 42586" min="1" max="65535" onchange="handleSavePreferences()">
+          <input type="number" id="localPortInput" placeholder="ex: 56789" min="1" max="65535" oninput="updateDbeaverHint()" onchange="handleSavePreferences()">
+        </div>
+
+        <div class="form-group">
+          <label for="regionInput">Região AWS (<code>--region</code>)</label>
+          <input type="text" id="regionInput" value="sa-east-1" placeholder="sa-east-1" autocomplete="off" onchange="updateDestHint()">
         </div>
       </div>
 
-      <div style="background: var(--md-sys-color-surface-container-high); padding: 8px 12px; border-radius: var(--md-sys-shape-corner-sm); font-size: 11px; color: var(--md-sys-color-on-surface-variant); display: flex; justify-content: space-between; align-items: center;">
-        <span>📌 <strong>Destino Automático:</strong> <code>SSH Tunneling Instance</code> (Região: <code>sa-east-1</code> | Porta Remota: <code>22</code>)</span>
-        <span style="font-size: 10px; color: var(--md-sys-color-outline);" id="portCheckHint">Status atualizado a cada 2s</span>
+      <div class="info-banner">
+        <span id="destHint">📌 <strong>Destino Automático:</strong> <code>SSH Tunneling Instance</code> (Região: <code>sa-east-1</code> | Porta Remota: <code>22</code>)</span>
+        <span style="font-size: 10px; color: var(--md-sys-color-outline);" id="portCheckHint">Status atualizado a cada 1.5s</span>
       </div>
 
-      <!-- Barra de Ações -->
-      <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; flex-wrap: wrap;">
+      <!-- Barra de Ações do Túnel -->
+      <div class="action-bar">
         <button class="btn btn-secondary" id="btnCancelSso" style="display: none;" onclick="handleCancelSso()">
           ✖ Cancelar Login
         </button>
@@ -61,8 +93,60 @@
       </div>
     </div>
 
-    <!-- Card: Console de Logs & Saída -->
-    <div class="card" style="flex: 1;">
+    <!-- Card 2: Credenciais Temporárias RDS (IAM Auth) -->
+    <div class="card">
+      <div class="card-header-row">
+        <div class="card-title">🔑 Credenciais Temporárias RDS (IAM Auth)</div>
+        <span id="tokenTimerBadge" class="token-badge" style="display: none;">⏱ 15:00</span>
+      </div>
+
+      <div class="rds-inputs-grid">
+        <div class="form-group">
+          <label for="rdsHostInput">Host RDS (<code>--hostname</code>)</label>
+          <input type="text" id="rdsHostInput" placeholder="ex: hcm-esocial-db.xxxx.sa-east-1.rds.amazonaws.com" autocomplete="off">
+        </div>
+
+        <div class="form-group">
+          <label for="rdsPortInput">Porta RDS (<code>--port</code>)</label>
+          <input type="number" id="rdsPortInput" value="5432" min="1" max="65535" placeholder="5432">
+        </div>
+      </div>
+
+      <div class="rds-actions-row">
+        <button class="btn btn-tonal" id="btnGenerateRds" onclick="handleGenerateRdsCredentials()">
+          🔑 Gerar / Renovar Credenciais RDS
+        </button>
+        <button class="btn btn-secondary" id="btnQuickSso" style="display: none;" onclick="handleSsoLogin()">
+          🌐 Autenticar SSO
+        </button>
+      </div>
+
+      <div id="rdsCredentialsBox" class="credentials-box" style="display: none;">
+        <div class="form-group">
+          <label for="rdsUserOutput">Usuário de Acesso (<code>UserId</code> STS)</label>
+          <div class="input-with-action">
+            <input type="text" id="rdsUserOutput" readonly>
+            <button class="btn btn-secondary btn-compact" onclick="copyFieldValue('rdsUserOutput', 'Usuário copiado!')">📋 Copiar</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="rdsTokenOutput">Senha Temporária (Token IAM RDS — válido por 15 min)</label>
+          <div class="input-with-action">
+            <input type="password" id="rdsTokenOutput" readonly>
+            <button class="btn btn-secondary btn-icon-compact" id="btnToggleToken" onclick="toggleTokenVisibility()" title="Mostrar/ocultar token">👁</button>
+            <button class="btn btn-secondary btn-compact" onclick="copyFieldValue('rdsTokenOutput', 'Token RDS copiado!')">📋 Copiar</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="dbeaverSshHint" class="dbeaver-hint">
+        💡 <strong>Tunnel SSH (DBeaver):</strong> Host/IP <code>localhost</code> | Porta <code id="dbeaverPortLabel">56789</code> | Usuário <code>ec2-user</code> | Auth <code>Public Key (.pem)</code>
+      </div>
+    </div>
+
+    <!-- Card 3: Console de Logs & Saída -->
+    <div class="card" style="flex: 1; min-height: 150px;">
       <div style="display: flex; justify-content: space-between; align-items: center;">
         <div class="card-title">📜 Console & Histórico de Logs</div>
         <div style="display: flex; gap: 6px;">
