@@ -254,7 +254,7 @@
       "id": "logon-aws",
       "name": "Logon AWS & Port Forwarding",
       "description": "Logon AWS SSO no navegador padrão e túneis SSM com fluxo One-Click Connect e ícone dinâmico na barra de tarefas.",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "author": "Rodrigo Lessa",
       "language": "python",
       "tags": [
@@ -268,8 +268,8 @@
       "icon": "cloud-cog",
       "command": "logon-aws",
       "entry": "main.py",
-      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/logon-aws-1.6.0/logon-aws.zip",
-      "min_toolbox_version": "1.16.11",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/logon-aws-1.7.0/logon-aws.zip",
+      "min_toolbox_version": "1.35.00",
       "theme_version": "material-3",
       "updated_at": "2026-12-17"
     },

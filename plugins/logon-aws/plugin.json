@@ -1,10 +1,10 @@
 {
   "name": "Logon AWS & Port Forwarding",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Logon AWS SSO no navegador padrão e túneis SSM com fluxo One-Click Connect e ícone dinâmico na barra de tarefas.",
   "language": "python",
   "entry": "main.py",
   "icon": "cloud-cog",
-  "min_toolbox_version": "1.16.11",
+  "min_toolbox_version": "1.35.00",
   "theme_version": "material-3"
 }
