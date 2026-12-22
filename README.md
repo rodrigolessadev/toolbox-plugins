@@ -11,6 +11,7 @@ Repositório oficial de plugins para o [Toolbox](https://github.com/rodrigolessa
 | **Stract JSON** | `stract-json` | `scan-search` | Extrator e formatador de campos JSON |
 | **Tarefas** | `tarefas` | `check-square` | Gerenciador de tarefas com Markdown e anexos |
 | **Credenciais Temporárias** | `temp-secret` | `shield-check` | Credenciais temporárias criptografadas (AES-256-GCM + DPAPI) em pastas de evidências |
+| **Quick Chat** | `quick-chat` | `message-square-code` | Chat de comandos rápidos extensível (datas, CPF e texto) |
 | **Visualizador de Markdown** | `markdown-viewer` | `file-text` | Visualizador e editor de Markdown com abas e GFM |
 
 ---

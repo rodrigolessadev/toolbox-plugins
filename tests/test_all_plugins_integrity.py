@@ -13,6 +13,7 @@ OFFICIAL_LUCIDE_ICONS = {
     "markdown-viewer": "file-text",
     "tarefas": "check-square",
     "temp-secret": "shield-check",
+    "quick-chat": "message-square-code",
 }
 
 def test_catalog_exists_and_valid():

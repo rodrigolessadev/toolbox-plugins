@@ -133,6 +133,29 @@
       "min_toolbox_version": "1.22.3",
       "theme_version": "material-3",
       "updated_at": "2026-12-22"
+    },
+    {
+      "id": "quick-chat",
+      "name": "Quick Chat",
+      "version": "1.0.0",
+      "description": "Chat de comandos rápidos extensível: intervalo entre datas, gerador de CPF para testes e transformações de texto.",
+      "author": "Rodrigo Lessa",
+      "language": "python",
+      "tags": [
+        "chat",
+        "comandos",
+        "datas",
+        "cpf",
+        "texto",
+        "utilidade"
+      ],
+      "icon": "message-square-code",
+      "command": "quick-chat",
+      "entry": "main.py",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/quick-chat-1.0.0/quick-chat.zip",
+      "min_toolbox_version": "1.22.3",
+      "theme_version": "material-3",
+      "updated_at": "2026-12-22"
     }
   ]
 }

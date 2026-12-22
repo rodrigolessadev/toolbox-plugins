@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quick Chat v1.0.0 — Toolbox</title>
+  <link rel="stylesheet" href="toolbox-theme.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-icon" data-icon="message-square-code"></span>
+        <div>
+          <h1>Quick Chat</h1>
+          <p class="subtitle">Comandos rápidos extensíveis · histórico apenas em memória</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span class="badge">v1.0.0</span>
+        <button id="btnClearChat" class="btn btn-ghost" type="button" title="Limpar chat">
+          <span data-icon="trash-2"></span> Limpar
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="filter-box">
+          <span data-icon="search"></span>
+          <input id="commandFilter" type="text" placeholder="Filtrar comandos..." autocomplete="off">
+        </div>
+        <div id="commandList" class="command-list"></div>
+      </aside>
+
+      <main class="chat-panel">
+        <div id="chatFeed" class="chat-feed">
+          <div class="welcome-card">
+            <p class="welcome-title">Bem-vindo ao Quick Chat</p>
+            <p class="muted small">
+              Clique em um comando na barra lateral ou digite diretamente abaixo:
+            </p>
+            <div class="examples">
+              <code>CPF</code>
+              <code>15/03/2024 - 20/06/2026</code>
+              <code>MA &gt; texto</code>
+              <code>MI &gt; TEXTO</code>
+              <code>PRI &gt; joão da silva</code>
+            </div>
+          </div>
+        </div>
+
+        <div id="dateMaskBar" class="mask-bar hidden">
+          <div class="mask-header">
+            <span><span data-icon="calendar"></span> Intervalo de Datas (<code>DD/MM/AAAA - DD/MM/AAAA</code>)</span>
+            <button id="btnCloseMask" class="icon-btn small-icon" type="button" title="Fechar"><span data-icon="x"></span></button>
+          </div>
+          <div class="mask-inputs">
+            <input id="maskDateStart" type="text" maxlength="10" placeholder="DD/MM/AAAA" autocomplete="off">
+            <span class="muted">até</span>
+            <input id="maskDateEnd" type="text" maxlength="10" placeholder="DD/MM/AAAA" autocomplete="off">
+            <button id="btnSubmitMask" class="btn btn-primary" type="button">Calcular</button>
+          </div>
+        </div>
+
+        <form id="chatForm" class="composer">
+          <input
+            id="chatInput"
+            type="text"
+            placeholder="Digite um comando e pressione Enter..."
+            autocomplete="off"
+          >
+          <button id="btnSend" class="btn btn-primary" type="submit">
+            <span data-icon="send"></span> Enviar
+          </button>
+        </form>
+      </main>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+  </div>
+
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
