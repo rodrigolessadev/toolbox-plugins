@@ -21,11 +21,21 @@ plugins/*/packaging/*.spec
 .Issues/
 .Issues/*
 
-# Ambientes virtuais
+# Artefatos empacotados na raiz
+/*.zip
+
+# Ambientes virtuais e segredos
 .venv/
 venv/
 env/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+opencode.jsonc
 
 # AI & IDEs
 .agents/

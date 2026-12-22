@@ -5,6 +5,8 @@ on:
     tags:
       - '*-*.*.*'
 
+permissions: {}
+
 jobs:
   build:
     name: Zip & release plugin
@@ -16,98 +18,183 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Extrai "id" e "versao" do nome da tag.
-      # Aceita tanto "<id>-X.Y.Z" quanto "v<id>-X.Y.Z" (defensivo).
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+          cache: pip
+          cache-dependency-path: requirements.lock
+
+      # Extrai "id" e "versao" do nome da tag com proteção contra path traversal.
       - name: Parse tag (id, version)
         id: parse
         shell: bash
+        env:
+          RAW_TAG: ${{ github.ref_name }}
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          # tira prefixo 'v' se existir
-          TAG="${TAG#v}"
+          TAG="${RAW_TAG#v}"
           if [[ ! "$TAG" =~ ^([A-Za-z0-9._-]+)-([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            echo "Tag invalida: $TAG (esperado: <id>-X.Y.Z)" >&2
+            echo "Tag inválida: $TAG (esperado: <id>-X.Y.Z)" >&2
             exit 1
           fi
           PLUGIN_ID="${BASH_REMATCH[1]}"
           PLUGIN_VERSION="${BASH_REMATCH[2]}"
-          echo "plugin_id=$PLUGIN_ID"     >> "$GITHUB_OUTPUT"
+          if [[ "$PLUGIN_ID" == *".."* || "$PLUGIN_ID" == *"/"* || "$PLUGIN_ID" == *"\\"* || "$PLUGIN_ID" == "." ]]; then
+            echo "plugin_id inválido (path traversal bloqueado): $PLUGIN_ID" >&2
+            exit 1
+          fi
+          echo "plugin_id=$PLUGIN_ID" >> "$GITHUB_OUTPUT"
           echo "plugin_version=$PLUGIN_VERSION" >> "$GITHUB_OUTPUT"
           echo "Tag parseada: id=$PLUGIN_ID version=$PLUGIN_VERSION"
 
-      - name: Verify plugin folder exists
+      - name: Verify plugin folder, manifest and version parity
         shell: bash
+        env:
+          PLUGIN_ID: ${{ steps.parse.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ steps.parse.outputs.plugin_version }}
         run: |
-          ID="${{ steps.parse.outputs.plugin_id }}"
-          if [ ! -d "plugins/$ID" ]; then
-            echo "Pasta do plugin nao encontrada: plugins/$ID" >&2
-            exit 1
-          fi
-          if [ ! -f "plugins/$ID/plugin.json" ]; then
-            echo "plugin.json nao encontrado em plugins/$ID" >&2
-            exit 1
-          fi
-          # Verifica o entrypoint declarado em plugin.json (pode ser main.py, main.js, etc.)
-          ENTRY=$(python3 -c "import json; d=json.load(open('plugins/$ID/plugin.json', encoding='utf-8')); print(d.get('entry','main.py'))")
-          if [ ! -f "plugins/$ID/$ENTRY" ]; then
-            echo "Entrypoint '$ENTRY' nao encontrado em plugins/$ID" >&2
-            echo "(declarado em plugin.json -> entry)" >&2
-            exit 1
-          fi
-          echo "Verificacao OK: plugins/$ID/$ENTRY encontrado"
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
 
-      # Sincroniza o plugin.json versionado do commit da tag
-      # (a tag aponta para o commit do release; esta etapa garante
-      # que o version dentro do zip bate com a tag)
-      - name: Sync plugin.json version with tag
-        shell: bash
-        run: |
-          ID="${{ steps.parse.outputs.plugin_id }}"
-          VER="${{ steps.parse.outputs.plugin_version }}"
-          PJ="plugins/$ID/plugin.json"
-          python3 - "$PJ" "$VER" <<'PY'
-          import json, sys
-          pj, ver = sys.argv[1], sys.argv[2]
-          with open(pj, encoding="utf-8") as f:
-              data = json.load(f)
-          data["version"] = ver
-          with open(pj, "w", encoding="utf-8") as f:
-              json.dump(data, f, indent=2, ensure_ascii=False)
-              f.write("\n")
-          print(f"plugin.json version -> {ver}")
+          plugin_id = os.environ["PLUGIN_ID"]
+          expected_version = os.environ["PLUGIN_VERSION"]
+          plugin_dir = (Path("plugins") / plugin_id).resolve()
+          plugins_root = Path("plugins").resolve()
+          if plugins_root not in plugin_dir.parents:
+              sys.exit(f"ERRO: caminho fora de plugins/: {plugin_dir}")
+          if not plugin_dir.is_dir():
+              sys.exit(f"ERRO: pasta do plugin não encontrada: {plugin_dir}")
+
+          manifest_path = plugin_dir / "plugin.json"
+          if not manifest_path.is_file():
+              sys.exit(f"ERRO: plugin.json não encontrado em {plugin_dir}")
+
+          data = json.loads(manifest_path.read_text(encoding="utf-8"))
+          for required in ("name", "version"):
+              if not str(data.get(required, "")).strip():
+                  sys.exit(f"ERRO: campo obrigatório '{required}' ausente em {manifest_path}")
+
+          actual_version = str(data["version"]).strip()
+          if actual_version != expected_version:
+              sys.exit(
+                  f"ERRO: divergência de versão! plugin.json={actual_version} != tag={expected_version}. "
+                  "Alinhe o plugin.json antes de criar a tag."
+              )
+
+          entry = str(data.get("entry") or "main.py")
+          entry_path = (plugin_dir / entry).resolve()
+          if plugin_dir not in entry_path.parents or not entry_path.is_file():
+              sys.exit(f"ERRO: entrypoint '{entry}' inválido ou não encontrado em {plugin_dir}")
+
+          print(f"Manifesto validado OK: {plugin_id} v{actual_version} (entry={entry})")
           PY
 
-      # Empacota os arquivos do plugin com layout de raiz:
-      # ao descompactar, plugin.json e main.py ficam direto na raiz (sem subpasta).
-      # Exclui __pycache__ e arquivos .pyc gerados localmente.
-      - name: Build plugin zip (root layout)
+      - name: Install test dependencies
         shell: bash
         run: |
-          ID="${{ steps.parse.outputs.plugin_id }}"
-          TMP="$(mktemp -d)"
-          # copia os arquivos do plugin para um diretorio temporario
-          cp -r "plugins/$ID/." "$TMP/"
-          # copia modulo compartilhado se existir
-          if [ -d "plugins/shared" ] && [ "$ID" != "shared" ]; then
-            cp -r "plugins/shared" "$TMP/shared"
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.lock
+
+      - name: Run plugin tests (if present)
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ steps.parse.outputs.plugin_id }}
+        run: |
+          PLUGIN_UNDERSCORE="${PLUGIN_ID//-/_}"
+          TEST_TARGETS=()
+          for candidate in \
+            "tests/test_${PLUGIN_UNDERSCORE}.py" \
+            "tests/test_plugin_${PLUGIN_UNDERSCORE}.py" \
+            "plugins/${PLUGIN_ID}/tests" \
+            "plugins/${PLUGIN_ID}/test_domain.py"; do
+            if [ -e "$candidate" ]; then
+              TEST_TARGETS+=("$candidate")
+            fi
+          done
+          if [ "${#TEST_TARGETS[@]}" -eq 0 ]; then
+            echo "Nenhum teste específico encontrado para ${PLUGIN_ID}; executando integridade global."
+            TEST_TARGETS=("tests/test_all_plugins_integrity.py")
           fi
-          # remove artefatos locais que nao devem ir no zip
-          rm -rf "$TMP/packaging" 2>/dev/null || true
-          find "$TMP" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
-          find "$TMP" -name "*.pyc" -delete 2>/dev/null || true
-          find "$TMP" -name "*.pyo" -delete 2>/dev/null || true
-          # gera o zip sem subpasta: conteudo fica direto na raiz do zip
-          (cd "$TMP" && zip -r "$ID.zip" . --exclude "*.zip" >/dev/null)
-          mkdir -p dist
-          mv "$TMP/$ID.zip" "dist/$ID.zip"
-          echo "ZIP gerado: dist/$ID.zip"
-          echo "Conteudo do ZIP:"
-          unzip -l "dist/$ID.zip"
+          echo "Executando testes: ${TEST_TARGETS[*]}"
+          pytest -m "not windows_only" -v "${TEST_TARGETS[@]}"
+
+      - name: Build and verify plugin zip (root layout)
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ steps.parse.outputs.plugin_id }}
+        run: |
+          python3 - <<'PY'
+          import os, sys, zipfile
+          from pathlib import Path
+
+          plugin_id = os.environ["PLUGIN_ID"]
+          plugin_dir = Path("plugins") / plugin_id
+          shared_dir = Path("plugins") / "shared"
+          dist_dir = Path("dist")
+          dist_dir.mkdir(parents=True, exist_ok=True)
+          out_zip = dist_dir / f"{plugin_id}.zip"
+
+          EXCLUDED_DIRS = {
+              "__pycache__", ".pytest_cache", ".git", ".venv", "venv", "env",
+              "node_modules", "packaging", "tests", "log", "graphify-out",
+              ".agents", ".claude", ".codebuddy", ".cursor", ".gemini", ".kiro", ".qoder",
+          }
+          EXCLUDED_FILES = {
+              "config.json", "claude.md", "gemini.md", "agents.md",
+              "codebuddy.md", "qoder.md", ".cursorrules", ".windsurfrules",
+              ".mcp.json", "opencode.jsonc",
+          }
+          EXCLUDED_SUFFIXES = (
+              ".pyc", ".pyo", ".zip", ".log", ".tmp",
+              ".db", ".sqlite", ".sqlite3", ".sqlite-wal", ".sqlite-shm",
+              ".pem", ".key", ".p12", ".pfx", ".local.json",
+          )
+
+          def is_excluded(rel: Path) -> bool:
+              parts = [p.lower() for p in rel.parts]
+              if any(p in EXCLUDED_DIRS for p in parts[:-1]):
+                  return True
+              name = parts[-1]
+              if name in EXCLUDED_FILES:
+                  return True
+              if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
+                  return True
+              if name.startswith("test_") and name.endswith(".py"):
+                  return True
+              if any(name.endswith(s) for s in EXCLUDED_SUFFIXES):
+                  return True
+              return False
+
+          with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+              for fp in sorted(plugin_dir.rglob("*")):
+                  if fp.is_file():
+                      rel = fp.relative_to(plugin_dir)
+                      if not is_excluded(rel):
+                          zf.write(fp, rel.as_posix())
+              if shared_dir.is_dir() and plugin_id != "shared":
+                  for fp in sorted(shared_dir.rglob("*")):
+                      if fp.is_file():
+                          rel = Path("shared") / fp.relative_to(shared_dir)
+                          if not is_excluded(rel):
+                              zf.write(fp, rel.as_posix())
+
+          # Guarda pós-empacotamento
+          with zipfile.ZipFile(out_zip, "r") as zf:
+              names = zf.namelist()
+              bad = [n for n in names if is_excluded(Path(n))]
+              if bad:
+                  out_zip.unlink(missing_ok=True)
+                  sys.exit(f"ERRO DE SEGURANÇA: arquivos proibidos detectados no zip: {bad}")
+              print(f"ZIP gerado e validado ({len(names)} arquivos): {out_zip}")
+              for n in names:
+                  print(f"  - {n}")
+          PY
 
       - name: Upload zip as Release asset
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
           name: ${{ steps.parse.outputs.plugin_id }} v${{ steps.parse.outputs.plugin_version }}
@@ -127,12 +214,12 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version-file: ".python-version"
 
       - name: Install standalone packaging dependencies
         shell: pwsh
@@ -140,10 +227,15 @@ jobs:
 
       - name: Build PyInstaller onedir bundle
         shell: pwsh
-        run: python plugins/logon-aws/packaging/build_standalone.py --version ${{ needs.build.outputs.plugin_version }}
+        env:
+          PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+        run: python plugins/logon-aws/packaging/build_standalone.py --version $env:PLUGIN_VERSION
 
       - name: Compile Inno Setup installer
         shell: pwsh
+        env:
+          PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+          INNO_SETUP_VERSION: "6.7.1"
         run: |
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) {
@@ -154,19 +246,19 @@ jobs:
             $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           }
           if (-not $iscc) {
-            choco install innosetup -y --no-progress
+            choco install innosetup --version=$env:INNO_SETUP_VERSION -y --no-progress
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
           if (-not (Test-Path $iscc)) {
             throw "ISCC.exe não encontrado após tentativa de instalação do Inno Setup."
           }
-          & $iscc "/DAppVersion=${{ needs.build.outputs.plugin_version }}" "plugins/logon-aws/packaging/installer.iss"
+          & $iscc "/DAppVersion=$env:PLUGIN_VERSION" "plugins/logon-aws/packaging/installer.iss"
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
 
       - name: Upload standalone Windows installer to Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
           files: |
