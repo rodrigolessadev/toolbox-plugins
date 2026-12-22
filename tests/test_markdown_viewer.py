@@ -285,7 +285,7 @@ def test_markdown_viewer_local_assets_and_gfm_rendering():
     # Executa teste com Node.js usando o marked_parser.js para garantir que não cai no fallback de texto puro
     node_test_script = f"""
     const path = require('path');
-    const parser = require('{parser_file}');
+    const parser = require('{parser_file.as_posix()}');
     const sample = '# Capitulo 1\\n\\nTexto explicativo com **negrito** e `código inline`.\\n\\n## Secao 1.1\\n\\n- [x] Item Concluido\\n- [ ] Item Pendente\\n\\n```javascript\\nconst a = 1;\\n```\\n\\n| Col 1 | Col 2 |\\n|---|---|\\n| A | B |';
     const result = parser.parseMarkdown(sample, {{ highlight: true }});
 
@@ -321,7 +321,7 @@ def test_markdown_viewer_nested_ordered_and_unordered_lists():
     assert vendor_js.exists()
 
     script = f"""
-    const {{ parseMarkdown }} = require('{vendor_js}');
+    const {{ parseMarkdown }} = require('{vendor_js.as_posix()}');
 
     // 1. Listas ordenadas aninhadas
     const sampleOrdered = '1. Teste\\n    1. Teste1\\n        1. Teste2\\n2. Volta ao Nivel 1';

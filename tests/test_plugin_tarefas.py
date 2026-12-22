@@ -772,7 +772,7 @@ def test_tarefas_markdown_rendering_and_local_assets():
     node_test_script = f"""
     const fs = require('fs');
     const vm = require('vm');
-    const code = fs.readFileSync('{js_file}', 'utf8');
+    const code = fs.readFileSync('{js_file.as_posix()}', 'utf8');
     const window = {{}};
     const sandbox = {{ window, console, setTimeout, clearTimeout }};
     vm.createContext(sandbox);
@@ -1191,7 +1191,7 @@ def test_tarefas_issue_265_nested_lists_parsing():
     assert md_js.exists()
 
     script = f"""
-    const {{ parseMarkdown }} = require('{md_js}');
+    const {{ parseMarkdown }} = require('{md_js.as_posix()}');
 
     // 1. Listas ordenadas aninhadas
     const sampleOrdered = '1. Teste\\n    1. Teste1\\n        1. Teste2\\n2. Volta ao Nivel 1';
