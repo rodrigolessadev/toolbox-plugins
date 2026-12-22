@@ -1175,3 +1175,46 @@ def test_standalone_packaging_ui_and_release_workflow_structure() -> None:
     assert "if: needs.build.outputs.plugin_id == 'logon-aws'" in workflow
     assert "runs-on: windows-latest" in workflow
     assert "LogonAWS-Setup-${{ needs.build.outputs.plugin_version }}.exe" in workflow
+
+
+def test_taskbar_icon_deduplication_and_retry_and_disconnect() -> None:
+    """Valida cache _last_taskbar_icon_connected no polling, retry quando retorna False e force no disconnect."""
+    mgr = domain.AwsTunnelManager()
+
+    # 1. Falha inicial (False) NÃO trava o cache -> próximo poll tenta novamente
+    with patch.object(domain, "set_window_taskbar_icon", side_effect=[False, True, True]) as mock_icon:
+        mgr.get_status(42586)
+        assert mgr._last_taskbar_icon_connected is None
+        mgr.get_status(42586)
+        assert mgr._last_taskbar_icon_connected is False
+        # Mesmo estado e última atualização bem-sucedida -> não chama novamente
+        mgr.get_status(42586)
+        assert mock_icon.call_count == 2
+
+    # 2. Transição False -> True -> False dispara apenas nas mudanças
+    mock_proc = MagicMock()
+    mock_proc.poll.return_value = None
+    mgr.process = mock_proc
+    with (
+        patch.object(domain, "is_port_open", return_value=True),
+        patch.object(domain, "set_window_taskbar_icon", return_value=True) as mock_icon,
+    ):
+        mgr.get_status(42586)
+        mgr.get_status(42586)
+        assert mock_icon.call_count == 1
+        assert mock_icon.call_args.args == (True,)
+        assert mgr._last_taskbar_icon_connected is True
+
+    # 3. stop_tunnel e stop_all forçam atualização para False
+    with (
+        patch.object(domain, "terminate_process_tree"),
+        patch.object(domain, "set_window_taskbar_icon", return_value=True) as mock_icon,
+    ):
+        mgr.stop_tunnel()
+        assert mgr._last_taskbar_icon_connected is False
+        mock_icon.assert_called_with(False)
+
+        mock_icon.reset_mock()
+        mgr.stop_all()
+        mock_icon.assert_called_once_with(False)
+        assert mgr._last_taskbar_icon_connected is False

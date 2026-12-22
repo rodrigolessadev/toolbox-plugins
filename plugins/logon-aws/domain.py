@@ -433,7 +433,17 @@ class AwsTunnelManager:
         self.active_profile: str = ""
         self.active_port: int = 42586
         self.current_state: str = "idle"  # idle, checking_sts, authenticating_sso, starting_tunnel, connected
+        self._last_taskbar_icon_connected: Optional[bool] = None
         self._lock = threading.RLock()
+
+    def _sync_taskbar_icon(self, is_connected: bool, force: bool = False) -> None:
+        """Sincroniza o ícone da barra de tarefas evitando chamadas redundantes no polling."""
+        with self._lock:
+            if not force and self._last_taskbar_icon_connected == is_connected:
+                return
+        if set_window_taskbar_icon(is_connected):
+            with self._lock:
+                self._last_taskbar_icon_connected = is_connected
 
     def append_log(self, text: str) -> None:
         """Adiciona linha ao histórico de logs com timestamp."""
@@ -632,8 +642,8 @@ class AwsTunnelManager:
                     if self.process == p:
                         self.process = None
                         self.current_state = "idle"
-                set_window_taskbar_icon(False)
-                threading.Timer(0.2, lambda: set_window_taskbar_icon(False)).start()
+                self._sync_taskbar_icon(False, force=True)
+                threading.Timer(0.2, lambda: self._sync_taskbar_icon(False, force=True)).start()
 
         threading.Thread(target=_reader_worker, args=(proc,), daemon=True).start()
         return {"success": True, "message": f"Túnel iniciado na porta {local_port}.", "instance_id": instance_id}
@@ -712,7 +722,7 @@ class AwsTunnelManager:
         with self._lock:
             if not self.process:
                 self.append_log("Nenhum processo de túnel em execução.")
-                set_window_taskbar_icon(False)
+                self._sync_taskbar_icon(False, force=True)
                 return {"success": True, "message": "Nenhum túnel ativo."}
 
             try:
@@ -721,13 +731,13 @@ class AwsTunnelManager:
                 self.process = None
                 self.current_state = "idle"
                 self.append_log("✔ Túnel desconectado com sucesso.")
-                set_window_taskbar_icon(False)
+                self._sync_taskbar_icon(False, force=True)
                 return {"success": True, "message": "Túnel desconectado."}
             except Exception as e:
                 self.append_log(f"Erro ao interromper túnel: {e}")
                 self.process = None
                 self.current_state = "idle"
-                set_window_taskbar_icon(False)
+                self._sync_taskbar_icon(False, force=True)
                 return {"success": False, "error": str(e)}
 
     def stop_all(self) -> None:
@@ -740,7 +750,7 @@ class AwsTunnelManager:
                 terminate_process_tree(self.sso_process)
                 self.sso_process = None
             self.current_state = "idle"
-        set_window_taskbar_icon(False)
+        self._sync_taskbar_icon(False, force=True)
 
     def get_status(self, custom_port: Any = None) -> Dict[str, Any]:
         """Retorna o estado detalhado da conexão e dos subprocessos, sincronizando o ícone da barra de tarefas."""
@@ -764,7 +774,7 @@ class AwsTunnelManager:
             state = "disconnected"
 
         is_connected = has_tunnel and port_active
-        set_window_taskbar_icon(is_connected)
+        self._sync_taskbar_icon(is_connected)
 
         return {
             "connected": is_connected,
