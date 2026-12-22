@@ -303,7 +303,7 @@ def test_markdown_viewer_local_assets_and_gfm_rendering():
     }}
     console.log('OK');
     """
-    res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True)
+    res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, f"Erro ao executar marked_parser no bundle: {res.stderr}"
     assert "OK" in res.stdout
 
@@ -354,7 +354,7 @@ def test_markdown_viewer_nested_ordered_and_unordered_lists():
 
     console.log('SUCCESS_NESTED_LISTS');
     """
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, f"Erro nos testes de parsing de lista aninhada:\n{res.stderr}"
     assert "SUCCESS_NESTED_LISTS" in res.stdout
 
