@@ -14,7 +14,7 @@ if str(PLUGINS_ROOT) not in sys.path:
     sys.path.insert(0, str(PLUGINS_ROOT))
 
 import domain
-from shared.web_utils import BasePluginApi, create_plugin_window, set_window_taskbar_icon
+from shared.web_utils import BasePluginApi, create_plugin_window
 
 try:
     import webview
@@ -33,16 +33,9 @@ class QuickChatApi(BasePluginApi):
 
 
 def main() -> None:
-    if sys.platform == "win32":
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("toolbox.plugin.quickchat")
-        except Exception:
-            pass
-
     api = QuickChatApi()
     ui_index = PLUGIN_DIR / "ui" / "index.html"
-    window = create_plugin_window(
+    create_plugin_window(
         title="Quick Chat",
         entry_html=ui_index,
         js_api=api,
@@ -51,14 +44,6 @@ def main() -> None:
         height=680,
         min_size=(740, 560),
     )
-
-    if webview and window:
-        def on_shown() -> None:
-            icon_path = PLUGIN_DIR / "ui" / "assets" / "message-square-code.ico"
-            if icon_path.is_file():
-                set_window_taskbar_icon(icon_path)
-
-        window.events.shown += on_shown
 
     if webview:
         webview.start(debug=False)
