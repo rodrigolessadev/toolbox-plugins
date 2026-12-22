@@ -114,7 +114,7 @@
     {
       "id": "temp-secret",
       "name": "Credenciais Temporárias",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Armazena credenciais temporárias criptografadas (AES-256-GCM + Windows DPAPI) dentro das pastas de evidências.",
       "author": "Rodrigo Lessa",
       "language": "python",
@@ -129,7 +129,7 @@
       "icon": "shield-check",
       "command": "temp-secret",
       "entry": "main.py",
-      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/temp-secret-1.0.0/temp-secret.zip",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/temp-secret-1.0.1/temp-secret.zip",
       "min_toolbox_version": "1.22.3",
       "theme_version": "material-3",
       "updated_at": "2026-12-22"
