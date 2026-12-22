@@ -10,6 +10,7 @@ Repositório oficial de plugins para o [Toolbox](https://github.com/rodrigolessa
 | **Logon AWS & Port Forwarding** | `logon-aws` | `cloud-cog` | Logon AWS SSO no navegador padrão e túneis SSM |
 | **Stract JSON** | `stract-json` | `scan-search` | Extrator e formatador de campos JSON |
 | **Tarefas** | `tarefas` | `check-square` | Gerenciador de tarefas com Markdown e anexos |
+| **Credenciais Temporárias** | `temp-secret` | `shield-check` | Credenciais temporárias criptografadas (AES-256-GCM + DPAPI) em pastas de evidências |
 | **Visualizador de Markdown** | `markdown-viewer` | `file-text` | Visualizador e editor de Markdown com abas e GFM |
 
 ---

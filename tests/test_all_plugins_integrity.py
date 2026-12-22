@@ -12,6 +12,7 @@ OFFICIAL_LUCIDE_ICONS = {
     "logon-aws": "cloud-cog",
     "markdown-viewer": "file-text",
     "tarefas": "check-square",
+    "temp-secret": "shield-check",
 }
 
 def test_catalog_exists_and_valid():
