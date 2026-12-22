@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Credenciais Temporárias v1.0.0 — Toolbox</title>
+  <link rel="stylesheet" href="toolbox-theme.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-icon" data-icon="shield-check"></span>
+        <div>
+          <h1>Credenciais Temporárias</h1>
+          <p class="subtitle">AES-256-GCM + Windows DPAPI · descriptografia apenas em memória</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="versionBadge" class="badge">v1.0.0</span>
+        <button id="btnOpenSettings" class="btn btn-ghost" type="button" title="Preferências">
+          <span data-icon="settings"></span> Config
+        </button>
+      </div>
+    </header>
+
+    <div id="platformBanner" class="banner banner-error hidden" role="alert">
+      <span data-icon="alert-triangle"></span>
+      <span id="platformBannerText"></span>
+    </div>
+
+    <div class="banner banner-info">
+      <span data-icon="info"></span>
+      <span>
+        Adicione <code>secret.enc</code> aos arquivos de ignore de agentes (ex.: <code>.gitignore</code> / <code>.cursorignore</code>)
+        e evite colar senhas em texto puro em logs ou prints. Abrir um arquivo <strong>não altera o mtime</strong> da pasta.
+      </span>
+    </div>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <span>Pastas recentes</span>
+          <button id="btnRefreshFolders" class="icon-btn" type="button" title="Atualizar lista">
+            <span data-icon="refresh"></span>
+          </button>
+        </div>
+        <div id="recentFoldersList" class="folder-list">
+          <p class="muted small">Configure um diretório raiz em Config para listar subpastas recentes.</p>
+        </div>
+      </aside>
+
+      <main class="main-panel">
+        <section class="card">
+          <div class="folder-bar">
+            <input
+              id="folderInput"
+              type="text"
+              placeholder="Cole o caminho da pasta de evidências ou clique em Selecionar..."
+              autocomplete="off"
+            >
+            <button id="btnBrowseFolder" class="btn btn-secondary" type="button">
+              <span data-icon="folder-open"></span> Selecionar
+            </button>
+            <button id="btnInspectFolder" class="btn btn-primary" type="button">
+              <span data-icon="search"></span> Abrir
+            </button>
+          </div>
+          <div class="status-row">
+            <span id="folderStatusBadge" class="status-pill status-neutral">Nenhuma pasta selecionada</span>
+            <span id="clipboardStatus" class="clipboard-timer hidden"></span>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="mode-bar">
+            <div class="mode-tabs" role="tablist">
+              <button class="mode-tab active" data-mode="structured" type="button">Estruturado</button>
+              <button class="mode-tab" data-mode="free_text" type="button">Texto livre</button>
+            </div>
+            <button id="btnToggleAllSecrets" class="btn btn-ghost small-btn" type="button">
+              <span data-icon="eye"></span> Revelar tudo
+            </button>
+          </div>
+
+          <div id="structuredPanel" class="fields-grid">
+            <label class="field">
+              <span>Cliente</span>
+              <div class="input-group">
+                <input id="fieldCliente" type="password" data-secret="true" autocomplete="off">
+                <button class="icon-btn btn-reveal" data-target="fieldCliente" type="button" title="Revelar/Ocultar"><span data-icon="eye"></span></button>
+                <button class="icon-btn btn-copy" data-target="fieldCliente" type="button" title="Copiar"><span data-icon="copy"></span></button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Ambiente</span>
+              <div class="input-group">
+                <input id="fieldAmbiente" type="password" data-secret="true" autocomplete="off">
+                <button class="icon-btn btn-reveal" data-target="fieldAmbiente" type="button" title="Revelar/Ocultar"><span data-icon="eye"></span></button>
+                <button class="icon-btn btn-copy" data-target="fieldAmbiente" type="button" title="Copiar"><span data-icon="copy"></span></button>
+              </div>
+            </label>
+            <label class="field full">
+              <span>URL</span>
+              <div class="input-group">
+                <input id="fieldUrl" type="password" data-secret="true" autocomplete="off">
+                <button class="icon-btn btn-reveal" data-target="fieldUrl" type="button" title="Revelar/Ocultar"><span data-icon="eye"></span></button>
+                <button class="icon-btn btn-copy" data-target="fieldUrl" type="button" title="Copiar"><span data-icon="copy"></span></button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Usuário</span>
+              <div class="input-group">
+                <input id="fieldUsuario" type="password" data-secret="true" autocomplete="off">
+                <button class="icon-btn btn-reveal" data-target="fieldUsuario" type="button" title="Revelar/Ocultar"><span data-icon="eye"></span></button>
+                <button class="icon-btn btn-copy" data-target="fieldUsuario" type="button" title="Copiar"><span data-icon="copy"></span></button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Senha</span>
+              <div class="input-group">
+                <input id="fieldSenha" type="password" data-secret="true" autocomplete="off">
+                <button class="icon-btn btn-reveal" data-target="fieldSenha" type="button" title="Revelar/Ocultar"><span data-icon="eye"></span></button>
+                <button class="icon-btn btn-copy" data-target="fieldSenha" type="button" title="Copiar"><span data-icon="copy"></span></button>
+              </div>
+            </label>
+            <label class="field full">
+              <span>Notas</span>
+              <div class="input-group textarea-group">
+                <textarea id="fieldNotas" class="masked-area" rows="3" data-secret="true" autocomplete="off"></textarea>
+                <div class="side-buttons">
+                  <button class="icon-btn btn-reveal" data-target="fieldNotas" type="button" title="Revelar/Ocultar"><span data-icon="eye"></span></button>
+                  <button class="icon-btn btn-copy" data-target="fieldNotas" type="button" title="Copiar"><span data-icon="copy"></span></button>
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div id="freeTextPanel" class="hidden">
+            <label class="field full">
+              <span>Conteúdo livre (mascarado por padrão)</span>
+              <div class="input-group textarea-group">
+                <textarea id="fieldRawText" class="masked-area" rows="8" data-secret="true" autocomplete="off" placeholder="Cole credenciais em qualquer formato..."></textarea>
+                <div class="side-buttons">
+                  <button class="icon-btn btn-reveal" data-target="fieldRawText" type="button" title="Revelar/Ocultar"><span data-icon="eye"></span></button>
+                  <button class="icon-btn btn-copy" data-target="fieldRawText" type="button" title="Copiar"><span data-icon="copy"></span></button>
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div class="actions-bar">
+            <button id="btnDeleteSecret" class="btn btn-danger" type="button" disabled>
+              <span data-icon="trash-2"></span> Apagar agora
+            </button>
+            <div class="actions-right">
+              <button id="btnClearForm" class="btn btn-ghost" type="button">Limpar tela</button>
+              <button id="btnSaveSecret" class="btn btn-primary" type="button">
+                <span data-icon="lock"></span> Salvar secret.enc
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2>Preferências (SQLite Central)</h2>
+          <button id="btnCloseSettings" class="icon-btn" type="button"><span data-icon="x"></span></button>
+        </div>
+        <label class="field full">
+          <span>Diretório raiz padrão de evidências</span>
+          <input id="cfgRootDir" type="text" placeholder="Ex.: C:\Evidencias" autocomplete="off">
+        </label>
+        <label class="field full">
+          <span>Tempo para limpeza do clipboard (5 a 300s)</span>
+          <input id="cfgClipboardTtl" type="number" min="5" max="300" value="20">
+        </label>
+        <p class="muted small">Nenhum segredo é gravado no banco central — apenas estas duas preferências.</p>
+        <div class="modal-footer">
+          <button id="btnCancelSettings" class="btn btn-ghost" type="button">Cancelar</button>
+          <button id="btnSaveSettings" class="btn btn-primary" type="button">Salvar</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="confirmTitle">Confirmar ação</h2>
+        </div>
+        <p id="confirmMessage" class="muted"></p>
+        <div class="modal-footer">
+          <button id="btnConfirmCancel" class="btn btn-ghost" type="button">Cancelar</button>
+          <button id="btnConfirmOk" class="btn btn-danger" type="button">Confirmar</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+  </div>
+
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
