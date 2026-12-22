@@ -120,3 +120,44 @@ def test_execute_command_empty_and_unknown() -> None:
     assert unknown["success"] is False
     assert unknown["command_id"] == "unknown"
     assert "CPF" in unknown["error"]
+
+
+def test_taskbar_icon_asset_and_main_delegates_to_web_utils() -> None:
+    """Garante message-square-code.ico multi-resolução válido e ausência de setup duplicado em main.py."""
+    import struct
+
+    plugins_root = str(ROOT / "plugins")
+    if plugins_root not in sys.path:
+        sys.path.insert(0, plugins_root)
+    from shared.web_utils import resolve_plugin_icon
+
+    icon_path = PLUGIN_DIR / "ui" / "assets" / "message-square-code.ico"
+    assert icon_path.is_file(), "message-square-code.ico deve existir em plugins/quick-chat/ui/assets/"
+    data = icon_path.read_bytes()
+    assert len(data) > 0
+
+    reserved, ico_type, count = struct.unpack_from("<HHH", data, 0)
+    assert reserved == 0
+    assert ico_type == 1
+    assert count >= 4
+
+    sizes: set[int] = set()
+    for i in range(count):
+        w, h, _cc, _res, _planes, _bpp, size, offset = struct.unpack_from("<BBBBHHII", data, 6 + i * 16)
+        width = w or 256
+        height = h or 256
+        assert width == height
+        assert size > 0
+        assert offset + size <= len(data)
+        payload = data[offset:offset + 4]
+        is_png = payload == b"\x89PNG"
+        is_bmp = struct.unpack_from("<I", data, offset)[0] == 40
+        assert is_png or is_bmp, f"Formato inesperado para entrada {width}x{height}"
+        sizes.add(width)
+
+    assert {16, 32, 48, 256}.issubset(sizes)
+    assert resolve_plugin_icon(PLUGIN_DIR, "message-square-code") == icon_path
+
+    main_src = (PLUGIN_DIR / "main.py").read_text(encoding="utf-8")
+    assert "SetCurrentProcessExplicitAppUserModelID" not in main_src
+    assert "set_window_taskbar_icon" not in main_src
