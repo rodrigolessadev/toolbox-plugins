@@ -385,19 +385,22 @@ def test_markdown_viewer_list_css_hierarchy():
     assert "square" in vendor_css
 
 
-def test_markdown_viewer_version_sync_1_6_7():
+def test_markdown_viewer_version_sync():
     """
-    Valida o bump de versão do markdown-viewer para v1.6.7 em plugin.json, package.json e index.html.
+    Valida a sincronização dinâmica de versão do markdown-viewer entre plugin.json, package.json, index.html e catalog.json.
     """
-    import json
     p_dir = ROOT / "plugins" / "markdown-viewer"
     plugin_data = json.loads((p_dir / "plugin.json").read_text(encoding="utf-8"))
     package_data = json.loads((p_dir / "package.json").read_text(encoding="utf-8"))
     html_content = (p_dir / "ui" / "index.html").read_text(encoding="utf-8")
+    catalog_data = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
+    cat_entry = next(p for p in catalog_data["plugins"] if p["id"] == "markdown-viewer")
 
-    assert plugin_data["version"] == "1.6.7"
-    assert package_data["version"] == "1.6.7"
-    assert "v1.6.7" in html_content
+    version = plugin_data["version"]
+    assert version
+    assert package_data["version"] == version
+    assert cat_entry["version"] == version
+    assert f"v{version}" in html_content
 
 
 def _run_node(script: str) -> dict:
