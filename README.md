@@ -75,3 +75,11 @@ pytest -m "not windows_only" -v
 # 4. Execução global completa (com auto-skip limpo de testes de plataforma):
 pytest -v
 ```
+
+### Auditoria de Conformidade
+
+A auditoria oficial de conformidade dos plugins é mantida exclusivamente no repositório `toolbox-automation` (fonte canônica única):
+
+```bash
+python toolbox-automation/scripts/tb_auto.py audit-plugins
+```
