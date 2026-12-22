@@ -772,7 +772,7 @@ def test_tarefas_markdown_rendering_and_local_assets():
     node_test_script = f"""
     const fs = require('fs');
     const vm = require('vm');
-    const code = fs.readFileSync('{js_file}', 'utf8');
+    const code = fs.readFileSync('{js_file.as_posix()}', 'utf8');
     const window = {{}};
     const sandbox = {{ window, console, setTimeout, clearTimeout }};
     vm.createContext(sandbox);
@@ -791,7 +791,7 @@ def test_tarefas_markdown_rendering_and_local_assets():
     }}
     console.log('OK');
     """
-    result = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True)
+    result = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, f"Erro ao executar parseMarkdown no bundle: {result.stderr}"
     assert "OK" in result.stdout
 
@@ -1191,7 +1191,7 @@ def test_tarefas_issue_265_nested_lists_parsing():
     assert md_js.exists()
 
     script = f"""
-    const {{ parseMarkdown }} = require('{md_js}');
+    const {{ parseMarkdown }} = require('{md_js.as_posix()}');
 
     // 1. Listas ordenadas aninhadas
     const sampleOrdered = '1. Teste\\n    1. Teste1\\n        1. Teste2\\n2. Volta ao Nivel 1';
@@ -1223,7 +1223,7 @@ def test_tarefas_issue_265_nested_lists_parsing():
 
     console.log('SUCCESS_TAREFAS_NESTED_LISTS');
     """
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, f"Erro nos testes de parsing de listas aninhadas no Tarefas:\n{res.stderr}"
     assert "SUCCESS_TAREFAS_NESTED_LISTS" in res.stdout
 

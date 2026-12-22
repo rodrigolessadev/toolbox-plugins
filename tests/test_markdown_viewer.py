@@ -285,7 +285,7 @@ def test_markdown_viewer_local_assets_and_gfm_rendering():
     # Executa teste com Node.js usando o marked_parser.js para garantir que não cai no fallback de texto puro
     node_test_script = f"""
     const path = require('path');
-    const parser = require('{parser_file}');
+    const parser = require('{parser_file.as_posix()}');
     const sample = '# Capitulo 1\\n\\nTexto explicativo com **negrito** e `código inline`.\\n\\n## Secao 1.1\\n\\n- [x] Item Concluido\\n- [ ] Item Pendente\\n\\n```javascript\\nconst a = 1;\\n```\\n\\n| Col 1 | Col 2 |\\n|---|---|\\n| A | B |';
     const result = parser.parseMarkdown(sample, {{ highlight: true }});
 
@@ -303,7 +303,7 @@ def test_markdown_viewer_local_assets_and_gfm_rendering():
     }}
     console.log('OK');
     """
-    res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True)
+    res = subprocess.run(["node", "-e", node_test_script], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, f"Erro ao executar marked_parser no bundle: {res.stderr}"
     assert "OK" in res.stdout
 
@@ -321,7 +321,7 @@ def test_markdown_viewer_nested_ordered_and_unordered_lists():
     assert vendor_js.exists()
 
     script = f"""
-    const {{ parseMarkdown }} = require('{vendor_js}');
+    const {{ parseMarkdown }} = require('{vendor_js.as_posix()}');
 
     // 1. Listas ordenadas aninhadas
     const sampleOrdered = '1. Teste\\n    1. Teste1\\n        1. Teste2\\n2. Volta ao Nivel 1';
@@ -354,7 +354,7 @@ def test_markdown_viewer_nested_ordered_and_unordered_lists():
 
     console.log('SUCCESS_NESTED_LISTS');
     """
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, f"Erro nos testes de parsing de lista aninhada:\n{res.stderr}"
     assert "SUCCESS_NESTED_LISTS" in res.stdout
 
@@ -385,19 +385,22 @@ def test_markdown_viewer_list_css_hierarchy():
     assert "square" in vendor_css
 
 
-def test_markdown_viewer_version_sync_1_6_7():
+def test_markdown_viewer_version_sync():
     """
-    Valida o bump de versão do markdown-viewer para v1.6.7 em plugin.json, package.json e index.html.
+    Valida a sincronização dinâmica de versão do markdown-viewer entre plugin.json, package.json, index.html e catalog.json.
     """
-    import json
     p_dir = ROOT / "plugins" / "markdown-viewer"
     plugin_data = json.loads((p_dir / "plugin.json").read_text(encoding="utf-8"))
     package_data = json.loads((p_dir / "package.json").read_text(encoding="utf-8"))
     html_content = (p_dir / "ui" / "index.html").read_text(encoding="utf-8")
+    catalog_data = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
+    cat_entry = next(p for p in catalog_data["plugins"] if p["id"] == "markdown-viewer")
 
-    assert plugin_data["version"] == "1.6.7"
-    assert package_data["version"] == "1.6.7"
-    assert "v1.6.7" in html_content
+    version = plugin_data["version"]
+    assert version
+    assert package_data["version"] == version
+    assert cat_entry["version"] == version
+    assert f"v{version}" in html_content
 
 
 def _run_node(script: str) -> dict:
