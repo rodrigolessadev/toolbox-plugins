@@ -1,0 +1,56 @@
+# VCS & build/env
+.git/
+.venv/
+env/
+venv/
+node_modules/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+packages/
+
+# Outputs, archives & databases
+graphify-out/
+*.zip
+*.log
+*.tmp
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# AI tool configs (avoid indexing meta-instructions or duplicated skills)
+.agents/
+.claude/
+.codebuddy/
+.cursor/
+.gemini/
+.kiro/
+.qoder/
+.code-review-graph/
+.vscode/
+.Issues/
+.issues/
+CLAUDE.md
+GEMINI.md
+AGENTS.md
+CODEBUDDY.md
+QODER.md
+.cursorrules
+.windsurfrules
+.mcp.json
+opencode.jsonc
+
+# Secrets & local configs
+.env
+.env*
+**/config.json
+*.local.json
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials/
