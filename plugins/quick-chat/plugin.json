@@ -1,6 +1,6 @@
 {
   "name": "Quick Chat",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Chat de comandos rápidos extensível: intervalo entre datas, gerador de CPF para testes e transformações de texto.",
   "language": "python",
   "entry": "main.py",
