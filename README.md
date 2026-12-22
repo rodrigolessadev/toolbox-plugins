@@ -6,17 +6,11 @@ Repositório oficial de plugins para o [Toolbox](https://github.com/rodrigolessa
 
 | Plugin | ID | Ícone Lucide | Descrição |
 | :--- | :--- | :--- | :--- |
-| **Analysis Orchestrator** | `analysis-orchestrator` | `workflow` | Orquestrador e analisador de divergências contratuais |
-| **Calculadora de Jornadas** | `calc-jornadas` | `clock-3` | Calculadora de jornadas de trabalho e intervalos |
 | **Converter Data** | `converter-data` | `calendar-sync` | Conversor de data para serial Excel e formatos ISO |
-| **Gerador de AFD** | `gerador-afd` | `file-clock` | Gerador de Arquivo Fonte de Dados (AFD) |
-| **Gerador de JSON** | `gerador-json` | `file-json` | Gerador de mock data JSON parametrizável |
-| **Gerador de Marcações SQL** | `gerador-marcacoes` | `database` | Gerador de INSERTs SQL (R070ACC) |
-| **HAR Kibana Planner** | `har-kibana-planner` | `search-code` | Analisador de tráfego HAR e logs Kibana |
-| **Novo Ticket** | `novo-ticket` | `ticket` | Criação e abertura de tickets com filtro temporal de logs |
+| **Logon AWS & Port Forwarding** | `logon-aws` | `cloud-cog` | Logon AWS SSO no navegador padrão e túneis SSM |
 | **Stract JSON** | `stract-json` | `scan-search` | Extrator e formatador de campos JSON |
-| **Stract Log** | `stract-log` | `file-search` | Filtro de blocos de log por nível/parâmetro/recorrência |
-| **Validador de CPF** | `cpf` | `badge-check` | Validador e gerador de CPF com máscara e formatação |
+| **Tarefas** | `tarefas` | `check-square` | Gerenciador de tarefas com Markdown e anexos |
+| **Visualizador de Markdown** | `markdown-viewer` | `file-text` | Visualizador e editor de Markdown com abas e GFM |
 
 ---
 
