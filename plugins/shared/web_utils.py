@@ -171,10 +171,77 @@ class BasePluginApi:
         return ""
 
 
+_ICON_CACHE: Dict[Tuple[str, int, int], int] = {}
+
+
+def _configure_user32_win32_types(user32: Any, ctypes_mod: Any, wintypes_mod: Any) -> Any:
+    """Configura argtypes/restype compatíveis com Windows 64-bit (evita truncamento de HICON/HWND)."""
+    wnd_enum_proc = ctypes_mod.WINFUNCTYPE(wintypes_mod.BOOL, wintypes_mod.HWND, wintypes_mod.LPARAM)
+
+    user32.LoadImageW.argtypes = [
+        wintypes_mod.HINSTANCE,
+        wintypes_mod.LPCWSTR,
+        wintypes_mod.UINT,
+        ctypes_mod.c_int,
+        ctypes_mod.c_int,
+        wintypes_mod.UINT,
+    ]
+    user32.LoadImageW.restype = wintypes_mod.HANDLE
+
+    user32.SendMessageW.argtypes = [
+        wintypes_mod.HWND,
+        wintypes_mod.UINT,
+        wintypes_mod.WPARAM,
+        wintypes_mod.LPARAM,
+    ]
+    user32.SendMessageW.restype = ctypes_mod.c_ssize_t
+
+    user32.SetWindowPos.argtypes = [
+        wintypes_mod.HWND,
+        wintypes_mod.HWND,
+        ctypes_mod.c_int,
+        ctypes_mod.c_int,
+        ctypes_mod.c_int,
+        ctypes_mod.c_int,
+        wintypes_mod.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes_mod.BOOL
+
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes_mod.HWND,
+        ctypes_mod.POINTER(wintypes_mod.DWORD),
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes_mod.DWORD
+
+    user32.IsWindowVisible.argtypes = [wintypes_mod.HWND]
+    user32.IsWindowVisible.restype = wintypes_mod.BOOL
+
+    user32.EnumWindows.argtypes = [wnd_enum_proc, wintypes_mod.LPARAM]
+    user32.EnumWindows.restype = wintypes_mod.BOOL
+
+    return wnd_enum_proc
+
+
+def _load_icon_cached(user32: Any, target_icon: Path, width: int, height: int) -> int:
+    """Carrega HICON via LoadImageW com cache em módulo para evitar vazamento de handles GDI/USER."""
+    IMAGE_ICON = 1
+    LR_LOADFROMFILE = 0x00000010
+    key = (str(target_icon), width, height)
+    cached = _ICON_CACHE.get(key)
+    if cached:
+        return cached
+    handle = user32.LoadImageW(None, str(target_icon), IMAGE_ICON, width, height, LR_LOADFROMFILE)
+    int_handle = int(handle) if handle else 0
+    if int_handle:
+        _ICON_CACHE[key] = int_handle
+    return int_handle
+
+
 def set_window_taskbar_icon(icon_path: Optional[Path | str] = None, hwnd: Optional[int] = None) -> bool:
     """
     Atualiza o ícone da janela e da barra de tarefas no Windows (WM_SETICON).
-    Executado de forma segura e idempotente em sistemas Win32.
+    Executado de forma segura e idempotente em sistemas Win32, com cache de HICON
+    e tipagem ctypes compatível com x64.
     """
     if sys.platform != "win32":
         return False
@@ -191,8 +258,8 @@ def set_window_taskbar_icon(icon_path: Optional[Path | str] = None, hwnd: Option
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
-        IMAGE_ICON = 1
-        LR_LOADFROMFILE = 0x00000010
+        WNDENUMPROC = _configure_user32_win32_types(user32, ctypes, wintypes)
+
         WM_SETICON = 0x0080
         ICON_SMALL = 0
         ICON_BIG = 1
@@ -204,28 +271,14 @@ def set_window_taskbar_icon(icon_path: Optional[Path | str] = None, hwnd: Option
         SWP_FRAMECHANGED = 0x0020
         SWP_FLAGS = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
 
-        h_icon_big = user32.LoadImageW(
-            None,
-            str(target_icon),
-            IMAGE_ICON,
-            32,
-            32,
-            LR_LOADFROMFILE,
-        )
-        h_icon_small = user32.LoadImageW(
-            None,
-            str(target_icon),
-            IMAGE_ICON,
-            16,
-            16,
-            LR_LOADFROMFILE,
-        )
+        h_icon_big = _load_icon_cached(user32, target_icon, 32, 32)
+        h_icon_small = _load_icon_cached(user32, target_icon, 16, 16)
 
         if not h_icon_big and not h_icon_small:
             return False
 
         if hwnd:
-            target_hwnds = [hwnd]
+            target_hwnds = [int(hwnd)]
         else:
             current_pid = os.getpid()
             target_hwnds = []
@@ -235,10 +288,9 @@ def set_window_taskbar_icon(icon_path: Optional[Path | str] = None, hwnd: Option
                 user32.GetWindowThreadProcessId(handle, ctypes.byref(lpdw_pid))
                 if lpdw_pid.value == current_pid:
                     if user32.IsWindowVisible(handle):
-                        target_hwnds.append(handle)
+                        target_hwnds.append(int(handle))
                 return True
 
-            WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
             user32.EnumWindows(WNDENUMPROC(_enum_windows_cb), 0)
 
         success = False

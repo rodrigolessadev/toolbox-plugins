@@ -157,3 +157,55 @@ def test_set_window_taskbar_icon_defensive_execution(tmp_path: Path):
     if sys.platform != "win32":
         assert set_window_taskbar_icon(real_ico) is False
 
+
+def test_set_window_taskbar_icon_cache_and_x64_types(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Valida cache _ICON_CACHE (reuso de HICON) e tipagem ctypes x64 em todas as 6 funções Win32."""
+    import ctypes
+    from types import SimpleNamespace
+    import shared.web_utils as web_utils
+
+    real_ico = tmp_path / "cached_icon.ico"
+    real_ico.write_bytes(b"\x00\x00\x01\x00\x01\x00")
+    web_utils._ICON_CACHE.clear()
+
+    # Simula handles 64-bit (> 0xFFFFFFFF) para garantir ausência de truncamento
+    big_handle = 0x1_0000_0032
+    small_handle = 0x1_0000_0016
+    hwnd_64 = 0x2_0000_1234
+
+    mock_user32 = MagicMock()
+    mock_user32.LoadImageW.side_effect = [big_handle, small_handle]
+    mock_windll = SimpleNamespace(user32=mock_user32)
+    fake_winfunctype = MagicMock(return_value=lambda cb: cb)
+
+    monkeypatch.setattr(web_utils.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "windll", mock_windll, raising=False)
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", fake_winfunctype, raising=False)
+
+    assert web_utils.set_window_taskbar_icon(real_ico, hwnd=hwnd_64) is True
+    assert web_utils.set_window_taskbar_icon(real_ico, hwnd=hwnd_64) is True
+
+    # LoadImageW chamado apenas 1x por dimensão (32x32 e 16x16) graças ao _ICON_CACHE
+    assert mock_user32.LoadImageW.call_count == 2
+    assert len(web_utils._ICON_CACHE) == 2
+
+    # Handles 64-bit preservados integralmente no SendMessageW
+    send_calls = [c.args for c in mock_user32.SendMessageW.call_args_list]
+    assert (hwnd_64, 0x0080, 1, big_handle) in send_calls
+    assert (hwnd_64, 0x0080, 0, small_handle) in send_calls
+
+    # Confirma configuração explícita de argtypes/restype nas 6 funções Win32
+    for fn_name in (
+        "LoadImageW",
+        "SendMessageW",
+        "SetWindowPos",
+        "GetWindowThreadProcessId",
+        "IsWindowVisible",
+        "EnumWindows",
+    ):
+        fn = getattr(mock_user32, fn_name)
+        assert isinstance(fn.argtypes, list) and len(fn.argtypes) >= 1
+        assert fn.restype is not None
+
+    web_utils._ICON_CACHE.clear()
+
