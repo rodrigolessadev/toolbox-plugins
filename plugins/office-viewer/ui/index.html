@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Visualizador de Documentos — Toolbox</title>
+  <link rel="stylesheet" href="toolbox-theme.css?v=1.0.0">
+  <link rel="stylesheet" href="style.css?v=1.0.0">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Toolbar -->
+    <header class="top-toolbar">
+      <div class="toolbar-group toolbar-left">
+        <div class="app-brand">
+          <span class="brand-icon" data-icon="file-spreadsheet"></span>
+          <span class="app-brand-title">Documentos</span>
+          <span id="pluginVersionBadge" class="badge badge-accent">v1.0.0</span>
+        </div>
+        <div class="toolbar-divider"></div>
+        <button type="button" id="btnOpenFile" class="btn btn-primary btn-sm" title="Abrir arquivos (Ctrl+O)">
+          <span data-icon="folder-open"></span>
+          <span>Abrir</span>
+        </button>
+        <span class="readonly-pill" title="Este visualizador nunca modifica o arquivo original">
+          <span data-icon="lock"></span>
+          <span>Somente leitura</span>
+        </span>
+      </div>
+
+      <div class="toolbar-center">
+        <span id="activeDocTitle" class="active-doc-title">Nenhum arquivo aberto</span>
+      </div>
+
+      <div class="toolbar-group toolbar-right">
+        <button type="button" id="btnThemeToggle" class="btn btn-secondary btn-sm icon-only-btn" title="Alternar Tema Claro / Escuro" aria-label="Alternar tema">
+          <span id="themeIcon" data-icon="sun"></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Tab Bar -->
+    <nav id="tabBar" class="tab-bar" role="tablist" aria-label="Arquivos abertos"></nav>
+
+    <!-- Live Watch Banner -->
+    <div id="liveWatchBanner" class="status-banner banner-info hidden" role="status">
+      <span data-icon="info"></span>
+      <span id="liveWatchText">O arquivo foi alterado externamente no disco.</span>
+      <div class="banner-actions">
+        <button type="button" id="btnReloadFile" class="btn btn-primary btn-xs">
+          <span data-icon="refresh-cw"></span>
+          <span>Recarregar</span>
+        </button>
+        <button type="button" id="btnDismissWatch" class="btn btn-ghost btn-xs icon-only-btn" aria-label="Dispensar aviso">
+          <span data-icon="x"></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Legacy .doc Banner -->
+    <div id="legacyDocBanner" class="status-banner banner-warning hidden" role="alert">
+      <span data-icon="alert-triangle"></span>
+      <span>Modo compatibilidade (.doc legado): formatação e tabelas podem não aparecer.</span>
+    </div>
+
+    <!-- Spreadsheet Toolbar -->
+    <div id="sheetToolbar" class="sub-toolbar hidden">
+      <div class="sub-toolbar-left">
+        <label id="csvEncodingWrap" class="control-inline hidden" title="Codificação de caracteres do CSV">
+          <span class="control-label">Encoding</span>
+          <select id="csvEncodingSelect" class="select-sm">
+            <option value="auto">Auto (UTF-8 / CP1252)</option>
+            <option value="utf-8-sig">UTF-8 (BOM)</option>
+            <option value="utf-8">UTF-8</option>
+            <option value="cp1252">Windows-1252</option>
+            <option value="latin-1">Latin-1</option>
+          </select>
+        </label>
+
+        <div class="search-box">
+          <span class="search-icon" data-icon="search"></span>
+          <input type="search" id="sheetSearchInput" placeholder="Buscar na planilha (Ctrl+F)..." autocomplete="off">
+        </div>
+      </div>
+
+      <div class="sub-toolbar-right">
+        <button type="button" id="btnCopyMarkdown" class="btn btn-secondary btn-sm" title="Copiar visão atual como tabela Markdown (GFM)">
+          <span data-icon="copy"></span>
+          <span>Copiar como Markdown</span>
+        </button>
+        <button type="button" id="btnExportCsv" class="btn btn-secondary btn-sm" title="Exportar planilha ativa como CSV UTF-8">
+          <span data-icon="download"></span>
+          <span>Exportar CSV</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Document Toolbar -->
+    <div id="docToolbar" class="sub-toolbar hidden">
+      <div class="sub-toolbar-left">
+        <div class="search-box">
+          <span class="search-icon" data-icon="search"></span>
+          <input type="search" id="docSearchInput" placeholder="Buscar no documento (Ctrl+F)..." autocomplete="off">
+        </div>
+        <span id="docSearchCount" class="meta-text"></span>
+        <div id="docSearchNav" class="inline-nav hidden">
+          <button type="button" id="btnDocFindPrev" class="btn btn-ghost btn-xs icon-only-btn" title="Ocorrência anterior (Shift+Enter)" aria-label="Anterior">
+            <span data-icon="chevron-left"></span>
+          </button>
+          <button type="button" id="btnDocFindNext" class="btn btn-ghost btn-xs icon-only-btn" title="Próxima ocorrência (Enter)" aria-label="Próxima">
+            <span data-icon="chevron-right"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sub-toolbar-right">
+        <div class="zoom-controls" aria-label="Zoom do documento">
+          <button type="button" id="btnZoomOut" class="btn btn-secondary btn-xs icon-only-btn" title="Diminuir zoom" aria-label="Diminuir zoom">
+            <span data-icon="minus"></span>
+          </button>
+          <button type="button" id="btnZoomReset" class="btn btn-ghost btn-xs zoom-label" title="Redefinir zoom para 100%">100%</button>
+          <button type="button" id="btnZoomIn" class="btn btn-secondary btn-xs icon-only-btn" title="Aumentar zoom" aria-label="Aumentar zoom">
+            <span data-icon="plus"></span>
+          </button>
+        </div>
+        <span id="docMetaSummary" class="meta-text"></span>
+      </div>
+    </div>
+
+    <!-- Main Workspace -->
+    <main id="workspace" class="workspace">
+      <!-- Empty State -->
+      <section id="emptyState" class="empty-state">
+        <div class="empty-card">
+          <div class="empty-icon" data-icon="file-spreadsheet"></div>
+          <h1>Visualizador de Documentos</h1>
+          <p>Abra ou arraste arquivos para leitura rápida, segura e 100% offline.</p>
+          <button type="button" id="btnEmptyOpen" class="btn btn-primary">
+            <span data-icon="folder-open"></span>
+            <span>Selecionar Arquivo(s)</span>
+          </button>
+          <div class="format-pills" aria-label="Formatos suportados">
+            <span class="format-pill">.csv</span>
+            <span class="format-pill">.xls</span>
+            <span class="format-pill">.xlsx</span>
+            <span class="format-pill">.docx</span>
+            <span class="format-pill">.doc</span>
+          </div>
+          <p class="empty-footnote">
+            <span data-icon="lock"></span>
+            Modo estritamente somente leitura — arquivos originais nunca são alterados e macros não são executadas.
+          </p>
+        </div>
+      </section>
+
+      <!-- Spreadsheet View -->
+      <section id="sheetView" class="sheet-view hidden">
+        <div id="tableScrollContainer" class="table-scroll-container">
+          <table id="sheetTable" class="data-table">
+            <thead id="sheetThead"></thead>
+            <tbody id="sheetTbody"></tbody>
+          </table>
+          <div id="sheetEmptyFilter" class="sheet-empty-filter hidden">
+            Nenhuma linha corresponde ao filtro atual.
+          </div>
+        </div>
+
+        <footer class="sheet-footer">
+          <div id="sheetTabsBar" class="sheet-tabs-bar" role="tablist" aria-label="Abas da planilha"></div>
+          <div class="sheet-meta-bar">
+            <span id="sheetMetaInfo" class="meta-text">—</span>
+            <div class="pagination-controls">
+              <button type="button" id="btnPagePrev" class="btn btn-secondary btn-xs" aria-label="Página anterior">
+                <span data-icon="chevron-left"></span>
+              </button>
+              <span id="pageIndicator" class="meta-text">1 / 1</span>
+              <button type="button" id="btnPageNext" class="btn btn-secondary btn-xs" aria-label="Próxima página">
+                <span data-icon="chevron-right"></span>
+              </button>
+            </div>
+          </div>
+        </footer>
+      </section>
+
+      <!-- Document View (.docx / .doc) -->
+      <section id="docView" class="doc-view hidden">
+        <div class="doc-scroll-container">
+          <article id="docPaper" class="doc-paper">
+            <div id="docContent" class="doc-content"></div>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <!-- Drag & Drop Overlay -->
+    <div id="dropOverlay" class="drop-overlay hidden" aria-hidden="true">
+      <div class="drop-overlay-box">
+        <span data-icon="upload"></span>
+        <p>Solte para abrir em modo somente leitura</p>
+        <small>.csv, .xls, .xlsx, .docx, .doc</small>
+      </div>
+    </div>
+
+    <!-- Large File Confirmation Modal -->
+    <div id="confirmModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span class="modal-warn-icon" data-icon="alert-triangle"></span>
+          <h2 id="confirmModalTitle">Arquivo acima do limite recomendado</h2>
+        </div>
+        <p id="confirmModalMessage" class="modal-body"></p>
+        <div class="modal-actions">
+          <button type="button" id="btnConfirmCancel" class="btn btn-secondary btn-sm">Cancelar</button>
+          <button type="button" id="btnConfirmProceed" class="btn btn-primary btn-sm">Abrir mesmo assim</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+  </div>
+
+  <!-- Local Offline Vendor Bundles -->
+  <script src="vendor/xlsx.full.min.js"></script>
+  <script src="vendor/mammoth.browser.min.js"></script>
+
+  <!-- Shared Icons & Plugin Logic -->
+  <script src="icons.js?v=1.0.0"></script>
+  <script src="app.js?v=1.0.0"></script>
+</body>
+</html>
