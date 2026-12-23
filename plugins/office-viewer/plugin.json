@@ -5,6 +5,6 @@
   "language": "python",
   "entry": "main.py",
   "icon": "file-spreadsheet",
-  "min_toolbox_version": "1.22.3",
+  "min_toolbox_version": "1.37.0",
   "theme_version": "material-3"
 }

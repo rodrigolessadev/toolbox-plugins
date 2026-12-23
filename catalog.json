@@ -179,7 +179,7 @@
       "command": "office-viewer",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/office-viewer-1.0.0/office-viewer.zip",
-      "min_toolbox_version": "1.22.3",
+      "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
       "updated_at": "2026-12-23"
     }
