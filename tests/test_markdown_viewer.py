@@ -1551,9 +1551,344 @@ def test_editor_theme_import_export_and_color_sanitization():
     assert 'id="importedThemeError"' in html
 
 
+def test_cbds_paste_async_and_error_handling():
+    """Issue #331: Ctrl+V CBDS agenda inserção via setTimeout(0) e captura erros sem silêncio."""
+    js = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync(APP_JS_PATH, 'utf8');
+    const scheduled = [];
+    const errors = [];
+    let inserted = null;
+    const mockTa = {
+      value: 'inicio fim',
+      selectionStart: 7,
+      selectionEnd: 7,
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      appendChild() {},
+      focus() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    };
+    const mockToast = {
+      textContent: '',
+      innerHTML: '',
+      className: '',
+      classList: { add() {}, remove() {}, toggle() {} },
+      appendChild() {},
+    };
+    const ctx = {
+      window: {},
+      document: {
+        addEventListener() {},
+        getElementById(id) {
+          if (id === 'editorTextarea') return mockTa;
+          if (id === 'toast') return mockToast;
+          return null;
+        },
+        createElement() { return { type: '', className: '', textContent: '', onclick: null, addEventListener() {}, appendChild() {} }; },
+        querySelectorAll() { return []; },
+        execCommand(cmd, ui, val) {
+          if (cmd === 'insertText') { inserted = { start: mockTa.selectionStart, end: mockTa.selectionEnd, val }; return true; }
+          return false;
+        },
+        body: { appendChild() {} },
+        documentElement: { setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      },
+      localStorage: { getItem() { return null; }, setItem() {} },
+      navigator: {},
+      console: { warn() {}, error: (...a) => errors.push(a.join(' ')) },
+      setTimeout: (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length; },
+      clearTimeout() {},
+      setInterval,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(src, ctx);
+
+    const cbdsSample = 'COD   NOME\n===   ====\n001   Teste';
+    let prevented = false;
+    const handled = ctx.window.handleEditorPaste({
+      clipboardData: { getData: () => cbdsSample },
+      preventDefault: () => { prevented = true; },
+    });
+    const insertedBeforeAsync = inserted;
+    const scheduledCount = scheduled.length;
+    const scheduledDelay = scheduled[0] ? scheduled[0].ms : -1;
+    // Executa callback agendado
+    if (scheduled[0]) scheduled[0].fn();
+    const insertedAfterAsync = inserted;
+
+    // Simula exceção no clipboardData -> não deve lançar, deve logar erro e notificar
+    const handledErr = ctx.window.handleEditorPaste({
+      clipboardData: { getData: () => { throw new Error('boom'); } },
+      preventDefault() {},
+    });
+
+    console.log(JSON.stringify({
+      handled,
+      prevented,
+      insertedBeforeAsync,
+      scheduledCount,
+      scheduledDelay,
+      insertedAfterAsync,
+      handledErr,
+      errorCount: errors.length,
+    }));
+    """.replace("APP_JS_PATH", json.dumps((ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()))
+
+    out = _run_node(js)
+    assert out["handled"] is True
+    assert out["prevented"] is True
+    assert out["insertedBeforeAsync"] is None
+    assert out["scheduledCount"] == 1
+    assert out["scheduledDelay"] == 0
+    assert out["insertedAfterAsync"] is not None
+    assert out["insertedAfterAsync"]["start"] == 7
+    assert "| COD" in out["insertedAfterAsync"]["val"]
+    assert out["handledErr"] is False
+    assert out["errorCount"] >= 1
 
 
+def test_bold_italic_strike_and_context_menus():
+    """Issue #333: B/I/S com toggle, Ctrl+B/Ctrl+I, menus de contexto M3 e ícones válidos."""
+    import re
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+
+    for snippet in (
+        'data-insert-action="bold"',
+        'data-insert-action="italic"',
+        'data-insert-action="strike"',
+        'id="tabContextMenu"',
+        'id="editorContextMenu"',
+        'id="previewContextMenu"',
+        'id="ctxFormatTableItem"',
+        'id="previewCtxFormatSection"',
+    ):
+        assert snippet in html, f"Elemento ausente em index.html: {snippet}"
+
+    icons_js = (ROOT / "plugins" / "shared" / "ui" / "icons.js").read_text(encoding="utf-8")
+    defined = {a or b for a, b in re.findall(r'^\s*(?:"([a-z0-9-]+)"|([a-z0-9-]+))\s*:', icons_js, flags=re.MULTILINE)}
+    # Valida exclusivamente os novos menus e barra flutuante (não altera ícones legados de #tabContextMenu)
+    new_sections = html[html.index('id="editorContextMenu"'):html.index('<!-- Modal de Confirmação')]
+    used = set(re.findall(r'data-icon="([^"]+)"', new_sections))
+    missing = used - defined
+    assert not missing, f"Ícones ausentes em icons.js: {sorted(missing)}"
+
+    js = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync(APP_JS_PATH, 'utf8');
+    const mockTa = {
+      value: 'ola mundo',
+      selectionStart: 4,
+      selectionEnd: 9,
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      appendChild() {},
+      focus() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    };
+    const ctx = {
+      window: { innerWidth: 800, innerHeight: 600 },
+      document: {
+        addEventListener() {},
+        getElementById(id) { return id === 'editorTextarea' ? mockTa : null; },
+        createElement() { return { type: '', className: '', textContent: '', addEventListener() {} }; },
+        querySelectorAll() { return []; },
+        execCommand(cmd, ui, val) {
+          if (cmd === 'insertText') {
+            mockTa.value = mockTa.value.slice(0, mockTa.selectionStart) + val + mockTa.value.slice(mockTa.selectionEnd);
+            mockTa.selectionEnd = mockTa.selectionStart + val.length;
+            return true;
+          }
+          return false;
+        },
+        body: { appendChild() {} },
+        documentElement: { setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      },
+      localStorage: { getItem() { return null; }, setItem() {} },
+      navigator: {},
+      console,
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval,
+    };
+    ctx.window = ctx;
+    ctx.innerWidth = 800;
+    ctx.innerHeight = 600;
+    vm.runInNewContext(src, ctx);
+
+    // 1. Ctrl+B envolve e depois faz toggle removendo **
+    let prevB = false;
+    ctx.window.handleEditorKeyDown({ key: 'b', ctrlKey: true, shiftKey: false, altKey: false, preventDefault: () => { prevB = true; } });
+    const afterBold = mockTa.value;
+    mockTa.selectionStart = 4;
+    mockTa.selectionEnd = 13;
+    ctx.window.handleEditorKeyDown({ key: 'b', ctrlKey: true, shiftKey: false, altKey: false, preventDefault() {} });
+    const afterUnbold = mockTa.value;
+
+    // 2. Ctrl+I envolve com * e Strike com ~~
+    mockTa.value = 'texto';
+    mockTa.selectionStart = 0; mockTa.selectionEnd = 5;
+    ctx.window.handleEditorKeyDown({ key: 'i', ctrlKey: true, shiftKey: false, altKey: false, preventDefault() {} });
+    const afterItalic = mockTa.value;
+
+    mockTa.value = 'risco';
+    mockTa.selectionStart = 0; mockTa.selectionEnd = 5;
+    ctx.window.applyEditorInsert(ctx.window.EDITOR_INSERT_SPECS.strike);
+    const afterStrike = mockTa.value;
+
+    // 3. *italic* não remove **bold** indevidamente
+    mockTa.value = '**forte**';
+    mockTa.selectionStart = 2; mockTa.selectionEnd = 7;
+    ctx.window.applyEditorInsert(ctx.window.EDITOR_INSERT_SPECS.italic);
+    const afterBoldThenItalic = mockTa.value;
+
+    // 4. positionContextMenu aplica clamp dentro da viewport
+    const fakeMenu = {
+      style: {},
+      getBoundingClientRect: () => ({ width: 220, height: 260 }),
+    };
+    ctx.window.positionContextMenu(fakeMenu, 790, 590);
+
+    console.log(JSON.stringify({
+      prevB,
+      afterBold,
+      afterUnbold,
+      afterItalic,
+      afterStrike,
+      afterBoldThenItalic,
+      clampedLeft: fakeMenu.style.left,
+      clampedTop: fakeMenu.style.top,
+    }));
+    """.replace("APP_JS_PATH", json.dumps((ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()))
+
+    out = _run_node(js)
+    assert out["prevB"] is True
+    assert out["afterBold"] == "ola **mundo**"
+    assert out["afterUnbold"] == "ola mundo"
+    assert out["afterItalic"] == "*texto*"
+    assert out["afterStrike"] == "~~risco~~"
+    assert out["afterBoldThenItalic"] == "***forte***"
+    assert out["clampedLeft"] == "572px"
+    assert out["clampedTop"] == "332px"
 
 
+def test_reader_selection_toolbar_and_disambiguation():
+    """Issue #334: barra flutuante no modo Leitor e desambiguação segura ignorando code blocks."""
+    html = (ROOT / "plugins" / "markdown-viewer" / "ui" / "index.html").read_text(encoding="utf-8")
+    for snippet in (
+        'id="readerSelectionToolbar"',
+        'data-reader-format="bold"',
+        'data-reader-format="italic"',
+        'data-reader-format="strike"',
+        'data-reader-format="inline-code"',
+        'data-reader-format="link"',
+        'data-reader-format="jump-editor"',
+    ):
+        assert snippet in html
 
+    js = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync(APP_JS_PATH, 'utf8');
+    const mockTa = {
+      value: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      appendChild() {},
+      focus() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    };
+    const mockToast = { textContent: '', innerHTML: '', className: '', classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} };
+    const ctx = {
+      window: {},
+      document: {
+        addEventListener() {},
+        getElementById(id) {
+          if (id === 'editorTextarea') return mockTa;
+          if (id === 'toast') return mockToast;
+          return null;
+        },
+        createElement() { return { type: '', className: '', textContent: '', addEventListener() {} }; },
+        querySelectorAll() { return []; },
+        execCommand(cmd, ui, val) {
+          if (cmd === 'insertText') {
+            mockTa.value = mockTa.value.slice(0, mockTa.selectionStart) + val + mockTa.value.slice(mockTa.selectionEnd);
+            return true;
+          }
+          return false;
+        },
+        body: { appendChild() {} },
+        documentElement: { setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      },
+      localStorage: { getItem() { return null; }, setItem() {} },
+      navigator: {},
+      console,
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(src, ctx);
+
+    const md = [
+      'A primeira palavra chave aparece aqui.',
+      'A segunda palavra chave aparece depois.',
+      '```js',
+      'const unica = "segredo";',
+      '```',
+      '~~~text',
+      'bloco tilde token',
+      '~~~',
+      'Fora do bloco temos token uma vez.',
+    ].join('\n');
+
+    const find = ctx.window.findUniqueMarkdownSpan;
+    const ambig = find(md, 'chave', '', '');
+    const disambig = find(md, 'chave', 'segunda palavra ', ' aparece depois.');
+    const inBacktickFence = find(md, 'segredo', '', '');
+    const inTildeOutside = find(md, 'token', '', '');
+    const emptyRes = find(md, '   ', '', '');
+    const notFound = find(md, 'inexistente', '', '');
+
+    // Aplicação real via applyFormatFromPreviewSelection
+    mockTa.value = md;
+    const appliedOk = ctx.window.applyFormatFromPreviewSelection('bold', {
+      selectedText: 'chave',
+      beforeContext: 'segunda palavra ',
+      afterContext: ' aparece depois.',
+    });
+    const afterApply = mockTa.value;
+
+    const appliedAmbig = ctx.window.applyFormatFromPreviewSelection('bold', {
+      selectedText: 'chave',
+      beforeContext: '',
+      afterContext: '',
+    });
+
+    console.log(JSON.stringify({
+      ambig, disambig, inBacktickFence, inTildeOutside, emptyRes, notFound,
+      appliedOk, afterApply, appliedAmbig, toastMsg: mockToast.textContent,
+    }));
+    """.replace("APP_JS_PATH", json.dumps((ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()))
+
+    out = _run_node(js)
+    assert out["ambig"] == {"found": False, "reason": "ambiguous"}
+    assert out["disambig"]["found"] is True
+    assert out["inBacktickFence"] == {"found": False, "reason": "not_found"}
+    assert out["inTildeOutside"]["found"] is True  # ignora ~~~ e acha a única fora
+    assert out["emptyRes"] == {"found": False, "reason": "empty"}
+    assert out["notFound"] == {"found": False, "reason": "not_found"}
+    assert out["appliedOk"]["applied"] is True
+    assert "A primeira palavra chave aparece aqui." in out["afterApply"]
+    assert "A segunda palavra **chave** aparece depois." in out["afterApply"]
+    assert out["appliedAmbig"]["applied"] is False
+    assert out["appliedAmbig"]["reason"] == "ambiguous"
 

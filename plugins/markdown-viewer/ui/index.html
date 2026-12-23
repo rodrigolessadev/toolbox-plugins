@@ -100,6 +100,103 @@
       </div>
     </div>
 
+    <!-- Menu de Contexto do Editor (CodeMirror 6 / textarea) -->
+    <div id="editorContextMenu" class="tab-context-menu editor-context-menu" role="menu" style="display: none;">
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('cut')">
+        <span class="context-menu-glyph" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg></span> <span>Recortar</span>
+        <span class="context-menu-shortcut">Ctrl+X</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('copy')">
+        <span data-icon="copy"></span> <span>Copiar</span>
+        <span class="context-menu-shortcut">Ctrl+C</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('paste')">
+        <span data-icon="edit-3"></span> <span>Colar</span>
+        <span class="context-menu-shortcut">Ctrl+V</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('paste-cbds')">
+        <span data-icon="table"></span> <span>Colar como CBDS</span>
+      </div>
+      <div class="context-menu-divider"></div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('bold')">
+        <span class="context-menu-glyph"><strong>B</strong></span> <span>Negrito</span>
+        <span class="context-menu-shortcut">Ctrl+B</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('italic')">
+        <span class="context-menu-glyph"><em>I</em></span> <span>Itálico</span>
+        <span class="context-menu-shortcut">Ctrl+I</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('strike')">
+        <span class="context-menu-glyph"><s>S</s></span> <span>Tachado</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('inline-code')">
+        <span data-icon="code"></span> <span>Código inline</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('link')">
+        <span data-icon="link"></span> <span>Link</span>
+      </div>
+      <div class="context-menu-divider"></div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('sql-block')">
+        <span data-icon="terminal"></span> <span>Bloco SQL</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('table')">
+        <span data-icon="table"></span> <span>Tabela</span>
+      </div>
+      <div class="context-menu-item" id="ctxFormatTableItem" role="menuitem" onclick="handleEditorContextAction('format-table')">
+        <span data-icon="table"></span> <span>Formatar Tabela GFM</span>
+      </div>
+      <div class="context-menu-divider"></div>
+      <div class="context-menu-item" role="menuitem" onclick="handleEditorContextAction('find')">
+        <span data-icon="search"></span> <span>Localizar</span>
+        <span class="context-menu-shortcut">Ctrl+F</span>
+      </div>
+    </div>
+
+    <!-- Menu de Contexto do Preview (Leitor e Dividido) -->
+    <div id="previewContextMenu" class="tab-context-menu preview-context-menu" role="menu" style="display: none;">
+      <div class="context-menu-item" role="menuitem" onclick="handlePreviewContextAction('copy')">
+        <span data-icon="copy"></span> <span>Copiar</span>
+        <span class="context-menu-shortcut">Ctrl+C</span>
+      </div>
+      <div class="context-menu-item" role="menuitem" onclick="handlePreviewContextAction('jump-editor')">
+        <span data-icon="code"></span> <span>Ir para o Editor</span>
+      </div>
+      <div id="previewCtxFormatSection">
+        <div class="context-menu-divider"></div>
+        <div class="context-menu-item" role="menuitem" onclick="handlePreviewContextAction('bold')">
+          <span class="context-menu-glyph"><strong>B</strong></span> <span>Negrito</span>
+        </div>
+        <div class="context-menu-item" role="menuitem" onclick="handlePreviewContextAction('italic')">
+          <span class="context-menu-glyph"><em>I</em></span> <span>Itálico</span>
+        </div>
+        <div class="context-menu-item" role="menuitem" onclick="handlePreviewContextAction('strike')">
+          <span class="context-menu-glyph"><s>S</s></span> <span>Tachado</span>
+        </div>
+        <div class="context-menu-item" role="menuitem" onclick="handlePreviewContextAction('inline-code')">
+          <span data-icon="code"></span> <span>Código inline</span>
+        </div>
+        <div class="context-menu-item" role="menuitem" onclick="handlePreviewContextAction('link')">
+          <span data-icon="link"></span> <span>Link</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Barra Flutuante de Formatação Direta no Modo Leitor -->
+    <div id="readerSelectionToolbar" class="reader-selection-toolbar" role="toolbar" aria-label="Formatar seleção no modo Leitor" style="display: none;">
+      <button type="button" class="reader-fmt-btn" data-reader-format="bold" title="Negrito (**texto**)" aria-label="Negrito"><strong>B</strong></button>
+      <button type="button" class="reader-fmt-btn" data-reader-format="italic" title="Itálico (*texto*)" aria-label="Itálico"><em>I</em></button>
+      <button type="button" class="reader-fmt-btn" data-reader-format="strike" title="Tachado (~~texto~~)" aria-label="Tachado"><s>S</s></button>
+      <button type="button" class="reader-fmt-btn" data-reader-format="inline-code" title="Código inline (`texto`)" aria-label="Código inline"><code>&lt;&gt;</code></button>
+      <button type="button" class="reader-fmt-btn" data-reader-format="link" title="Link ([texto](url))" aria-label="Inserir Link">
+        <span data-icon="link"></span>
+      </button>
+      <span class="reader-fmt-sep" aria-hidden="true"></span>
+      <button type="button" class="reader-fmt-btn reader-fmt-btn-text" data-reader-format="jump-editor" title="Alternar para o modo Dividido no trecho selecionado">
+        <span data-icon="code"></span>
+        <span>Editor</span>
+      </button>
+    </div>
+
     <!-- Modal de Confirmação de Fechamento com Alterações Pendentes -->
     <div id="modalCloseConfirm" class="modal-overlay" style="display: none;">
       <div class="modal-card">
@@ -189,6 +286,12 @@
             <button type="button" class="editor-toolbar-btn" data-insert-action="h1" title="Título H1">H1</button>
             <button type="button" class="editor-toolbar-btn" data-insert-action="h2" title="Título H2">H2</button>
             <button type="button" class="editor-toolbar-btn" data-insert-action="h3" title="Título H3">H3</button>
+          </div>
+          <span class="editor-toolbar-sep" aria-hidden="true"></span>
+          <div class="editor-toolbar-group" role="group" aria-label="Formatação Inline">
+            <button type="button" class="editor-toolbar-btn editor-toolbar-btn-format" id="btnFormatBold" data-insert-action="bold" title="Negrito (Ctrl+B)" aria-label="Negrito"><strong>B</strong></button>
+            <button type="button" class="editor-toolbar-btn editor-toolbar-btn-format" id="btnFormatItalic" data-insert-action="italic" title="Itálico (Ctrl+I)" aria-label="Itálico"><em>I</em></button>
+            <button type="button" class="editor-toolbar-btn editor-toolbar-btn-format" id="btnFormatStrike" data-insert-action="strike" title="Tachado (~~texto~~)" aria-label="Tachado"><s>S</s></button>
           </div>
           <span class="editor-toolbar-sep" aria-hidden="true"></span>
           <div class="editor-toolbar-group" role="group" aria-label="Listas">
