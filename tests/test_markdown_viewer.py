@@ -1191,6 +1191,184 @@ def test_codemirror6_bundle_dracula_wrap_modes_and_explorer_ui():
     assert '[data-editor-theme="dracula"]' in css
 
 
+def test_cbds_modal_sample_detection_options_async_and_paste_guard():
+    """Valida #320: looksLikeCbdsSample, keepSql/keepFooter, chunks async, cancelamento, guarda de tamanho e UI."""
+    body_js = r"""
+    const longVal = 'Z'.repeat(160);
+    const col1Hdr = 'id'.padEnd(10);
+    const col2Hdr = 'descricao'.padEnd(257);
+    const col3Hdr = 'obs';
+    const ruler = '='.repeat(8) + '  ' + '='.repeat(108) + ' '.repeat(149) + '===';
+    const sampleCbds = [
+      'select * from teste_modal',
+      col1Hdr + col2Hdr + col3Hdr,
+      ruler,
+      '1'.padEnd(10) + longVal.padEnd(257) + '(NULO)',
+      '2'.padEnd(10) + 'ok'.padEnd(257) + 'ok',
+      '2 linha(s) processada(s)',
+    ].join('\n');
+
+    const bigLines = ['select * from big', 'a   b', '==  =='];
+    for (let i = 0; i < 510; i++) bigLines.push(String(i).padEnd(4) + 'val');
+    const bigCbds = bigLines.join('\n');
+
+    const setext = 'Meu Título\n==========\n\nTexto comum.';
+    const plain = 'apenas texto normal sem tabela';
+
+    const noSqlNoFooter = window.convertCbdsToMarkdownTable(sampleCbds, { keepSql: false, keepFooter: false });
+
+    const runAsync = async () => {
+      const progressEvents = [];
+      const asyncRes = await window.convertCbdsToMarkdownTableAsync(sampleCbds, {
+        keepSql: true,
+        keepFooter: true,
+        chunkSize: 1,
+        onProgress: (ev) => progressEvents.push(ev),
+        isCancelled: () => false,
+      });
+
+      let calls = 0;
+      const cancelledRes = await window.convertCbdsToMarkdownTableAsync(sampleCbds, {
+        chunkSize: 1,
+        isCancelled: () => (++calls > 1),
+      });
+
+      console.log(JSON.stringify({
+        isCbdsPos: window.looksLikeCbdsSample(sampleCbds),
+        isCbdsSetext: window.looksLikeCbdsSample(setext),
+        isCbdsPlain: window.looksLikeCbdsSample(plain),
+        maxChars: window.CBDS_AUTO_PASTE_MAX_CHARS,
+        maxLines: window.CBDS_AUTO_PASTE_MAX_LINES,
+        noSqlNoFooter,
+        asyncRes,
+        progressCount: progressEvents.length,
+        cancelled: cancelledRes.cancelled,
+        bigLinesLen: bigLines.length,
+      }));
+    };
+    runAsync();
+    """
+    out = _run_app_js_vm(body_js)
+    assert out["isCbdsPos"] is True
+    assert out["isCbdsSetext"] is False
+    assert out["isCbdsPlain"] is False
+    assert out["maxChars"] == 1_500_000
+    assert out["maxLines"] == 500
+
+    assert "```sql" not in out["noSqlNoFooter"]["text"]
+    assert "linha(s) processada(s)" not in out["noSqlNoFooter"]["text"]
+    assert "Z" * 160 in out["noSqlNoFooter"]["text"]
+
+    assert out["asyncRes"]["changed"] is True
+    assert out["asyncRes"]["cancelled"] is False
+    assert "Z" * 160 in out["asyncRes"]["text"]
+    assert "```sql" in out["asyncRes"]["text"]
+    assert "*2 linha(s) processada(s)*" in out["asyncRes"]["text"]
+    assert out["progressCount"] >= 3
+    assert out["cancelled"] is True
+
+    # Valida guarda de tamanho e bloco cercado no handleEditorPaste
+    paste_js = r"""
+    let toasts = [];
+    const mockEl = {
+      value: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      appendChild() {},
+    };
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync(APP_JS_PATH, 'utf8');
+    const ctx = {
+      window: {},
+      document: {
+        addEventListener() {},
+        getElementById(id) { return id === 'editorTextarea' || id === 'toast' ? mockEl : null; },
+        createElement() { return { type: '', className: '', textContent: '', addEventListener() {} }; },
+        querySelectorAll() { return []; },
+        body: { appendChild() {} },
+        documentElement: { setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      },
+      localStorage: { getItem() { return null; }, setItem() {} },
+      navigator: {},
+      console,
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(src, ctx);
+    const origToast = ctx.window.showToast;
+    ctx.window.showToast = (m, a) => toasts.push({ m, hasAction: Boolean(a) });
+
+    // 1. Acima do limite de linhas -> bloqueia e oferece ação
+    const lines = ['select * from big', 'a   b', '==  =='];
+    for (let i = 0; i < 505; i++) lines.push(i + '   x');
+    const bigText = lines.join('\n');
+    let preventedBig = false;
+    const handledBig = ctx.window.handleEditorPaste({
+      clipboardData: { getData: () => bigText },
+      preventDefault: () => { preventedBig = true; },
+    });
+
+    // 2. Dentro de bloco cercado -> ignora e avisa
+    mockEl.value = '```text\n';
+    mockEl.selectionStart = mockEl.selectionEnd = mockEl.value.length;
+    const smallCbds = 'a   b\n==  ==\n1   2';
+    let preventedFence = false;
+    const handledFence = ctx.window.handleEditorPaste({
+      clipboardData: { getData: () => smallCbds },
+      preventDefault: () => { preventedFence = true; },
+    });
+
+    console.log(JSON.stringify({ handledBig, preventedBig, handledFence, preventedFence, toasts }));
+    """.replace("APP_JS_PATH", json.dumps((ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()))
+    # Substituir captura do toast interno de showToast via mockEl.textContent se necessário
+    paste_out = _run_node(paste_js)
+    assert paste_out["handledBig"] is True
+    assert paste_out["preventedBig"] is True
+    assert paste_out["handledFence"] is False
+    assert paste_out["preventedFence"] is False
+
+    # Valida elementos HTML, CSS e cache-busting ?v=1.9.0
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    for el_id in (
+        'id="btnOpenCbdsModal"',
+        'id="modalCbdsConverter"',
+        'id="cbdsRawInput"',
+        'id="btnCbdsPasteClipboard"',
+        'id="cbdsKeepSql"',
+        'id="cbdsKeepFooter"',
+        'id="cbdsProgressWrap"',
+        'id="cbdsProgressFill"',
+        'id="cbdsProgressLabel"',
+        'id="cbdsModalError"',
+        'id="btnCbdsProcess"',
+        'id="btnCbdsCancel"',
+        'id="btnCbdsClose"',
+    ):
+        assert el_id in html
+    assert "?v=1.8.1" not in html
+    assert "app.js?v=1.9.0" in html
+    assert "codemirror.bundle.js?v=1.9.0" in html
+    assert ".cbds-modal-card" in css
+    assert ".cbds-progress-fill" in css
+    assert ".toast-action-btn" in css
+
+    # Valida cbds.txt real (se presente no workspace) continua dentro do limite de auto-paste
+    cbds_sample = ROOT.parent / ".issues" / "toolbox-plugins" / "concluido" / "cbds.txt"
+    if cbds_sample.is_file():
+        raw_cbds = cbds_sample.read_text(encoding="utf-8")
+        assert len(raw_cbds) <= 1_500_000
+        assert len(raw_cbds.splitlines()) <= 500
+
+
+
 
 
 

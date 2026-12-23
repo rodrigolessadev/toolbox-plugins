@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Visualizador de Markdown — Toolbox</title>
-  <link rel="stylesheet" href="toolbox-theme.css?v=1.8.1">
+  <link rel="stylesheet" href="toolbox-theme.css?v=1.9.0">
   <link rel="stylesheet" href="vendor/markdown-field.css" onerror="this.onerror=null;this.href='../../shared/ui/markdown/markdown-field.css';">
-  <link rel="stylesheet" href="style.css?v=1.8.1">
+  <link rel="stylesheet" href="style.css?v=1.9.0">
 </head>
 <body>
   <div class="app-wrapper">
@@ -16,7 +16,7 @@
         <div class="app-brand" style="display: inline-flex; align-items: center; gap: 6px; margin-right: 6px;">
           <span data-icon="file-text" style="color: var(--accent);"></span>
           <span class="app-brand-title" style="font-weight: 700; font-size: 13px; color: var(--fg);">Markdown</span>
-          <span id="pluginVersionBadge" class="badge badge-accent" style="font-size: 11px;">v1.8.1</span>
+          <span id="pluginVersionBadge" class="badge badge-accent" style="font-size: 11px;">v1.9.0</span>
         </div>
         <div style="width: 1px; height: 16px; background: var(--border-subtle); margin: 0 4px;"></div>
         <button type="button" class="btn btn-secondary btn-sm" onclick="handleNewFile()" title="Novo Documento (Ctrl+N)">
@@ -251,6 +251,10 @@
               <span data-icon="terminal"></span>
               <span>SQL</span>
             </button>
+            <button type="button" class="editor-toolbar-btn editor-toolbar-btn-accent" id="btnOpenCbdsModal" onclick="openCbdsModal()" title="Converter retorno bruto do CBDS para tabela Markdown">
+              <span data-icon="table"></span>
+              <span>CBDS</span>
+            </button>
             <div class="editor-dropdown" id="codeBlockDropdown">
               <button type="button" class="editor-toolbar-btn editor-dropdown-trigger" id="btnCodeBlockDropdown" aria-haspopup="true" aria-expanded="false" title="Inserir Bloco de Código por Linguagem (Ctrl+Shift+K)">
                 <span data-icon="code-2"></span>
@@ -317,6 +321,50 @@
       </div>
     </div>
 
+    <!-- Modal Conversor CBDS -->
+    <div id="modalCbdsConverter" class="modal-overlay" style="display: none;">
+      <div class="modal-card cbds-modal-card">
+        <div class="modal-header">
+          <div class="modal-title">
+            <span data-icon="table"></span>
+            <span>Converter Retorno CBDS</span>
+          </div>
+          <button type="button" class="btn-close-icon" onclick="closeCbdsModal()" aria-label="Fechar">✕</button>
+        </div>
+        <div class="modal-body cbds-modal-body">
+          <div class="cbds-actions-top">
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCbdsPasteClipboard" onclick="handleCbdsPasteFromClipboard()">
+              <span data-icon="copy"></span> Colar da Área de Transferência
+            </button>
+            <span class="cbds-hint">A tabela será inserida na posição atual do cursor.</span>
+          </div>
+          <textarea id="cbdsRawInput" class="cbds-textarea" placeholder="Cole aqui o retorno bruto do CBDS (com régua ====)..."></textarea>
+          <div class="cbds-options-row">
+            <label class="cbds-checkbox">
+              <input type="checkbox" id="cbdsKeepSql" checked>
+              <span>Manter query SQL (<code>```sql</code>)</span>
+            </label>
+            <label class="cbds-checkbox">
+              <input type="checkbox" id="cbdsKeepFooter" checked>
+              <span>Manter rodapé (<code>N linha(s) processada(s)</code>)</span>
+            </label>
+          </div>
+          <div id="cbdsProgressWrap" class="cbds-progress-wrap hidden">
+            <div class="cbds-progress-bar">
+              <div id="cbdsProgressFill" class="cbds-progress-fill" style="width: 0%;"></div>
+            </div>
+            <div id="cbdsProgressLabel" class="cbds-progress-label">Preparando...</div>
+          </div>
+          <div id="cbdsModalError" class="cbds-error-box hidden" role="alert"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm hidden" id="btnCbdsCancel" onclick="handleCbdsCancel()">Cancelar</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCbdsClose" onclick="closeCbdsModal()">Fechar</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnCbdsProcess" onclick="handleCbdsProcess()">Processar</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Bottom Status Bar -->
     <footer class="status-bar">
       <div class="status-left">
@@ -334,11 +382,11 @@
     </footer>
   </div>
 
-  <script src="icons.js?v=1.8.1"></script>
+  <script src="icons.js?v=1.9.0"></script>
   <script src="vendor/markdown-field.js" onerror="this.onerror=null;this.src='../../shared/ui/markdown/markdown-field.js';"></script>
-  <script src="vendor/marked_parser.js?v=1.8.1"></script>
-  <script src="vendor/codemirror.bundle.js?v=1.8.1"></script>
-  <script src="editor-lists.js?v=1.8.1"></script>
-  <script src="app.js?v=1.8.1"></script>
+  <script src="vendor/marked_parser.js?v=1.9.0"></script>
+  <script src="vendor/codemirror.bundle.js?v=1.9.0"></script>
+  <script src="editor-lists.js?v=1.9.0"></script>
+  <script src="app.js?v=1.9.0"></script>
 </body>
 </html>
