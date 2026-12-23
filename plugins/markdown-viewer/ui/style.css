@@ -1652,3 +1652,108 @@ p code, li code {
   white-space: nowrap;
 }
 
+/* Checkboxes interativos no modo Leitor/Dividido (#338) */
+#previewContent input.tb-checkbox,
+#previewContent input.tb-task-checkbox {
+  cursor: pointer;
+  accent-color: var(--success, #22c55e);
+  width: 15px;
+  height: 15px;
+  vertical-align: middle;
+}
+
+#previewContent input.tb-checkbox:checked,
+#previewContent input.tb-task-checkbox:checked {
+  accent-color: var(--success, #22c55e);
+}
+
+/* Cores semânticas nos Avisos / Callouts do modo Leitor (#338) */
+[data-theme="dark"] #previewContent blockquote.tb-callout-error,
+[data-theme="dark"] #previewContent .tb-alert-caution,
+[data-theme="dark"] #previewContent .alert-caution {
+  border-left: 4px solid #ef4444;
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.14);
+}
+[data-theme="dark"] #previewContent blockquote.tb-callout-error > p:first-child > strong:first-child,
+[data-theme="dark"] #previewContent blockquote.tb-callout-error > strong:first-child,
+[data-theme="dark"] #previewContent .tb-alert-caution .tb-alert-title,
+[data-theme="dark"] #previewContent .alert-caution .alert-title {
+  color: #f87171;
+}
+
+[data-theme="dark"] #previewContent blockquote.tb-callout-warning,
+[data-theme="dark"] #previewContent .tb-alert-warning,
+[data-theme="dark"] #previewContent .alert-warning {
+  border-left: 4px solid #eab308;
+  border-color: #eab308;
+  background: rgba(234, 179, 8, 0.14);
+}
+[data-theme="dark"] #previewContent blockquote.tb-callout-warning > p:first-child > strong:first-child,
+[data-theme="dark"] #previewContent blockquote.tb-callout-warning > strong:first-child,
+[data-theme="dark"] #previewContent .tb-alert-warning .tb-alert-title,
+[data-theme="dark"] #previewContent .alert-warning .alert-title {
+  color: #facc15;
+}
+
+[data-theme="dark"] #previewContent blockquote.tb-callout-success,
+[data-theme="dark"] #previewContent .tb-alert-tip,
+[data-theme="dark"] #previewContent .alert-tip {
+  border-left: 4px solid #22c55e;
+  border-color: #22c55e;
+  background: rgba(34, 197, 94, 0.14);
+}
+[data-theme="dark"] #previewContent blockquote.tb-callout-success > p:first-child > strong:first-child,
+[data-theme="dark"] #previewContent blockquote.tb-callout-success > strong:first-child,
+[data-theme="dark"] #previewContent .tb-alert-tip .tb-alert-title,
+[data-theme="dark"] #previewContent .alert-tip .alert-title {
+  color: #4ade80;
+}
+
+[data-theme="light"] #previewContent blockquote.tb-callout-error,
+[data-theme="light"] #previewContent .tb-alert-caution,
+[data-theme="light"] #previewContent .alert-caution {
+  border-left: 4px solid #dc2626;
+  border-color: #dc2626;
+  background: rgba(239, 68, 68, 0.09);
+}
+[data-theme="light"] #previewContent blockquote.tb-callout-error > p:first-child > strong:first-child,
+[data-theme="light"] #previewContent blockquote.tb-callout-error > strong:first-child,
+[data-theme="light"] #previewContent .tb-alert-caution .tb-alert-title,
+[data-theme="light"] #previewContent .alert-caution .alert-title {
+  color: #b91c1c;
+}
+
+[data-theme="light"] #previewContent blockquote.tb-callout-warning,
+[data-theme="light"] #previewContent .tb-alert-warning,
+[data-theme="light"] #previewContent .alert-warning {
+  border-left: 4px solid #ca8a04;
+  border-color: #ca8a04;
+  background: rgba(234, 179, 8, 0.12);
+}
+[data-theme="light"] #previewContent blockquote.tb-callout-warning > p:first-child > strong:first-child,
+[data-theme="light"] #previewContent blockquote.tb-callout-warning > strong:first-child,
+[data-theme="light"] #previewContent .tb-alert-warning .tb-alert-title,
+[data-theme="light"] #previewContent .alert-warning .alert-title {
+  color: #a16207;
+}
+
+[data-theme="light"] #previewContent blockquote.tb-callout-success,
+[data-theme="light"] #previewContent .tb-alert-tip,
+[data-theme="light"] #previewContent .alert-tip {
+  border-left: 4px solid #16a34a;
+  border-color: #16a34a;
+  background: rgba(34, 197, 94, 0.10);
+}
+[data-theme="light"] #previewContent blockquote.tb-callout-success > p:first-child > strong:first-child,
+[data-theme="light"] #previewContent blockquote.tb-callout-success > strong:first-child,
+[data-theme="light"] #previewContent .tb-alert-tip .tb-alert-title,
+[data-theme="light"] #previewContent .alert-tip .alert-title {
+  color: #15803d;
+}
+
+#previewContent blockquote.tb-callout {
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  padding: 10px 14px;
+}
+
