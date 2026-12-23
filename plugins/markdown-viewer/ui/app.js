@@ -1125,6 +1125,8 @@ function activateTab(tabId) {
   const targetTab = tabs.find(t => t.id === tabId);
   if (!targetTab) return;
 
+  dismissAllContextMenus();
+  hideReaderSelectionToolbar();
   activeTabId = tabId;
 
   // Carrega os dados da nova aba
@@ -1274,25 +1276,213 @@ function handleTabContextMenu(tabId, e) {
   openTabContextMenu(e.clientX, e.clientY);
 }
 
+function positionContextMenu(menuEl, x, y) {
+  if (!menuEl) return;
+  menuEl.style.display = 'flex';
+  const rect = typeof menuEl.getBoundingClientRect === 'function'
+    ? menuEl.getBoundingClientRect()
+    : { width: 210, height: 220 };
+  const vw = typeof window !== 'undefined' ? (window.innerWidth || 1024) : 1024;
+  const vh = typeof window !== 'undefined' ? (window.innerHeight || 768) : 768;
+  const width = rect.width || 210;
+  const height = rect.height || 220;
+  const margin = 8;
+  const clampedX = Math.max(margin, Math.min(Number(x) || 0, vw - width - margin));
+  const clampedY = Math.max(margin, Math.min(Number(y) || 0, vh - height - margin));
+  menuEl.style.left = `${clampedX}px`;
+  menuEl.style.top = `${clampedY}px`;
+}
+
 function openTabContextMenu(x, y) {
+  dismissAllContextMenus();
   const menu = document.getElementById('tabContextMenu');
   if (!menu) return;
 
-  menu.style.display = 'flex';
-
-  // Garante posicionamento dentro dos limites da tela
-  const maxX = window.innerWidth - 200;
-  const maxY = window.innerHeight - 220;
-  menu.style.left = `${Math.min(x, maxX)}px`;
-  menu.style.top = `${Math.min(y, maxY)}px`;
-
-  if (window.renderIcons) window.renderIcons();
+  positionContextMenu(menu, x, y);
+  if (window.renderIcons) window.renderIcons(menu);
 }
 
 function dismissTabContextMenu() {
   const menu = document.getElementById('tabContextMenu');
   if (menu) menu.style.display = 'none';
   contextMenuTabId = null;
+}
+
+let lastPreviewContextSel = null;
+let lastReaderSelectionCtx = null;
+
+function dismissAllContextMenus() {
+  dismissTabContextMenu();
+  const edMenu = document.getElementById('editorContextMenu');
+  if (edMenu) edMenu.style.display = 'none';
+  const pvMenu = document.getElementById('previewContextMenu');
+  if (pvMenu) pvMenu.style.display = 'none';
+}
+
+function isCursorOnGfmTableLine() {
+  const value = getEditorValue();
+  const sel = getEditorSelection();
+  const lines = value.split(/\r?\n/);
+  const cursorLine = value.slice(0, sel.start).split(/\r?\n/).length - 1;
+  return Boolean(lines[cursorLine] && lines[cursorLine].includes('|'));
+}
+
+function openEditorContextMenu(x, y) {
+  dismissAllContextMenus();
+  hideReaderSelectionToolbar();
+  const menu = document.getElementById('editorContextMenu');
+  if (!menu) return;
+
+  const fmtTableItem = document.getElementById('ctxFormatTableItem');
+  if (fmtTableItem) {
+    const inTable = isCursorOnGfmTableLine();
+    fmtTableItem.classList.toggle('is-disabled', !inTable);
+  }
+
+  positionContextMenu(menu, x, y);
+  if (window.renderIcons) window.renderIcons(menu);
+}
+
+function openPreviewContextMenu(x, y) {
+  dismissAllContextMenus();
+  hideReaderSelectionToolbar();
+  const menu = document.getElementById('previewContextMenu');
+  if (!menu) return;
+
+  lastPreviewContextSel = capturePreviewSelectionContext();
+  const fmtSection = document.getElementById('previewCtxFormatSection');
+  if (fmtSection) {
+    const hasSel = Boolean(lastPreviewContextSel && lastPreviewContextSel.selectedText.trim());
+    fmtSection.style.display = hasSel ? 'block' : 'none';
+  }
+
+  positionContextMenu(menu, x, y);
+  if (window.renderIcons) window.renderIcons(menu);
+}
+
+async function handleEditorContextAction(action) {
+  dismissAllContextMenus();
+  switch (action) {
+    case 'cut':
+      try { document.execCommand('cut'); } catch { /* noop */ }
+      break;
+    case 'copy': {
+      const val = getEditorValue();
+      const sel = getEditorSelection();
+      const selected = val.substring(sel.start, sel.end);
+      if (selected) {
+        await copyTextWithFallback(selected);
+      } else {
+        try { document.execCommand('copy'); } catch { /* noop */ }
+      }
+      break;
+    }
+    case 'paste':
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          const text = await navigator.clipboard.readText();
+          if (text) {
+            const handled = handleEditorPaste({
+              clipboardData: { getData: () => text },
+              preventDefault() {},
+            });
+            if (!handled) {
+              if (cmEditor) {
+                cmEditor.focus();
+                cmEditor.replaceSelection(text);
+              } else {
+                const ta = document.getElementById('editorTextarea');
+                if (ta) insertTextPreservingUndo(ta, text);
+              }
+              syncEditorStateAfterChange();
+            }
+          }
+        } else {
+          document.execCommand('paste');
+        }
+      } catch {
+        showToast('Use Ctrl+V para colar conteúdo da área de transferência.');
+      }
+      break;
+    case 'paste-cbds':
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          const clipText = await navigator.clipboard.readText();
+          if (clipText && looksLikeCbdsSample(clipText)) {
+            const cbdsRes = convertCbdsToMarkdownTable(clipText);
+            if (cbdsRes.changed) {
+              if (cmEditor) {
+                cmEditor.focus();
+                cmEditor.replaceSelection(cbdsRes.text);
+              } else {
+                const ta = document.getElementById('editorTextarea');
+                if (ta) insertTextPreservingUndo(ta, cbdsRes.text);
+              }
+              syncEditorStateAfterChange();
+              showToast('Tabela CBDS convertida para Markdown!');
+              break;
+            }
+          }
+        }
+      } catch { /* fallback modal */ }
+      openCbdsModal();
+      break;
+    case 'bold':
+    case 'italic':
+    case 'strike':
+    case 'inline-code':
+    case 'table':
+      if (EDITOR_INSERT_SPECS[action]) applyEditorInsert(EDITOR_INSERT_SPECS[action]);
+      break;
+    case 'link':
+      insertLinkAction();
+      break;
+    case 'sql-block':
+      insertCodeBlock('sql');
+      break;
+    case 'format-table':
+      handleFormatTableAtCursor();
+      break;
+    case 'find': {
+      focusEditor();
+      const target = document.querySelector('#codeMirrorHost .cm-content') || document.getElementById('editorTextarea');
+      if (target && typeof KeyboardEvent === 'function') {
+        target.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+async function handlePreviewContextAction(action) {
+  const captured = lastPreviewContextSel;
+  dismissAllContextMenus();
+  lastPreviewContextSel = null;
+
+  switch (action) {
+    case 'copy': {
+      const selText = (captured && captured.selectedText) || (window.getSelection ? window.getSelection().toString() : '');
+      if (selText) {
+        await copyTextWithFallback(selText);
+        showToast('Texto copiado!');
+      }
+      break;
+    }
+    case 'jump-editor':
+      jumpFromPreviewToEditor(captured);
+      break;
+    case 'bold':
+    case 'italic':
+    case 'strike':
+    case 'inline-code':
+    case 'link':
+      applyFormatFromPreviewSelection(action, captured);
+      break;
+    default:
+      break;
+  }
 }
 
 function handleContextMenuAction(action) {
@@ -1385,89 +1575,141 @@ function handleSelectTabByIndex(idx) {
 // ─────────────────────── Event Listeners & Editor ───────────────────────
 
 function handleEditorPaste(e) {
-  const pasted = e.clipboardData?.getData('text/plain');
-  if (!pasted) return false;
+  try {
+    const pasted = e.clipboardData?.getData('text/plain');
+    if (!pasted) {
+      if (console && console.warn) {
+        console.warn('[MarkdownViewer] clipboardData text/plain vazio no evento paste.');
+      }
+      return false;
+    }
 
-  const value = getEditorValue();
-  const sel = getEditorSelection();
-  const beforeCursor = value.substring(0, sel.start);
-  const currentLineIdx = beforeCursor.split(/\r?\n/).length - 1;
-  const isCbds = looksLikeCbdsSample(pasted);
+    const value = getEditorValue();
+    const sel = getEditorSelection();
+    const beforeCursor = value.substring(0, sel.start);
+    const currentLineIdx = beforeCursor.split(/\r?\n/).length - 1;
+    const isCbds = looksLikeCbdsSample(pasted);
 
-  if (isInsideFencedCodeBlock(value.split(/\r?\n/), currentLineIdx)) {
+    if (isInsideFencedCodeBlock(value.split(/\r?\n/), currentLineIdx)) {
+      if (isCbds) {
+        showToast('Conversão automática CBDS ignorada: o cursor está dentro de um bloco de código.');
+      }
+      return false;
+    }
+
     if (isCbds) {
-      showToast('Conversão automática CBDS ignorada: o cursor está dentro de um bloco de código.');
+      const pastedLineCount = pasted.split(/\r?\n/).length;
+      if (pasted.length > CBDS_AUTO_PASTE_MAX_CHARS || pastedLineCount > CBDS_AUTO_PASTE_MAX_LINES) {
+        e.preventDefault();
+        const mb = (pasted.length / 1_000_000).toFixed(2);
+        showToast(
+          `Conteúdo CBDS muito grande para colagem automática (${mb} MB / ${pastedLineCount} linhas). Use o botão CBDS para processar com barra de progresso.`,
+          { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
+        );
+        return true;
+      }
+
+      const cbdsRes = convertCbdsToMarkdownTable(pasted);
+      if (cbdsRes.changed) {
+        e.preventDefault();
+        const savedSel = { start: sel.start, end: sel.end };
+        setTimeout(() => {
+          try {
+            if (cmEditor) {
+              cmEditor.focus();
+              if (typeof cmEditor.replaceRange === 'function') {
+                cmEditor.replaceRange(savedSel.start, savedSel.end, cbdsRes.text);
+              } else {
+                cmEditor.replaceSelection(cbdsRes.text);
+              }
+            } else {
+              const textarea = document.getElementById('editorTextarea');
+              if (textarea) {
+                if (typeof textarea.setSelectionRange === 'function') {
+                  textarea.setSelectionRange(savedSel.start, savedSel.end);
+                }
+                insertTextPreservingUndo(textarea, cbdsRes.text);
+              }
+            }
+            syncEditorStateAfterChange();
+            const label =
+              cbdsRes.blockCount > 1
+                ? `${cbdsRes.blockCount} tabelas CBDS convertidas para Markdown!`
+                : 'Tabela CBDS convertida para Markdown!';
+            showToast(label);
+          } catch (innerErr) {
+            if (console && console.error) {
+              console.error('[MarkdownViewer] Erro no paste CBDS:', innerErr);
+            }
+            showToast(
+              `Erro ao colar CBDS: ${innerErr?.message || innerErr}`,
+              { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
+            );
+          }
+        }, 0);
+        return true;
+      }
+    }
+
+    const { changed, text } = fixPipeDelimitedTable(pasted);
+    if (changed) {
+      e.preventDefault();
+      if (cmEditor) {
+        cmEditor.replaceSelection(text);
+      } else {
+        const textarea = document.getElementById('editorTextarea');
+        if (textarea) insertTextPreservingUndo(textarea, text);
+      }
+      syncEditorStateAfterChange();
+      showToast('Tabela Markdown corrigida automaticamente!');
+      return true;
+    }
+
+    if (window.EditorLists) {
+      const listRes = window.EditorLists.handleListPaste(value, sel.start, sel.end, pasted);
+      if (listRes.handled) {
+        e.preventDefault();
+        if (cmEditor) {
+          cmEditor.applyFullUpdate(listRes.text, listRes.selectionStart, listRes.selectionEnd);
+        } else {
+          const textarea = document.getElementById('editorTextarea');
+          if (textarea) applyEditorTextUpdate(textarea, listRes.text, listRes.selectionStart, listRes.selectionEnd);
+        }
+        syncEditorStateAfterChange();
+        return true;
+      }
     }
     return false;
-  }
-
-  if (isCbds) {
-    const pastedLineCount = pasted.split(/\r?\n/).length;
-    if (pasted.length > CBDS_AUTO_PASTE_MAX_CHARS || pastedLineCount > CBDS_AUTO_PASTE_MAX_LINES) {
-      e.preventDefault();
-      const mb = (pasted.length / 1_000_000).toFixed(2);
-      showToast(
-        `Conteúdo CBDS muito grande para colagem automática (${mb} MB / ${pastedLineCount} linhas). Use o botão CBDS para processar com barra de progresso.`,
-        { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
-      );
-      return true;
+  } catch (err) {
+    if (console && console.error) {
+      console.error('[MarkdownViewer] Erro no paste CBDS:', err);
     }
-
-    const cbdsRes = convertCbdsToMarkdownTable(pasted);
-    if (cbdsRes.changed) {
-      e.preventDefault();
-      if (cmEditor) {
-        cmEditor.replaceSelection(cbdsRes.text);
-      } else {
-        const textarea = document.getElementById('editorTextarea');
-        if (textarea) insertTextPreservingUndo(textarea, cbdsRes.text);
-      }
-      syncEditorStateAfterChange();
-      const label =
-        cbdsRes.blockCount > 1
-          ? `${cbdsRes.blockCount} tabelas CBDS convertidas para Markdown!`
-          : 'Tabela CBDS convertida para Markdown!';
-      showToast(label);
-      return true;
-    }
+    showToast(
+      `Erro ao colar CBDS: ${err?.message || err}`,
+      { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
+    );
+    return false;
   }
-
-  const { changed, text } = fixPipeDelimitedTable(pasted);
-  if (changed) {
-    e.preventDefault();
-    if (cmEditor) {
-      cmEditor.replaceSelection(text);
-    } else {
-      const textarea = document.getElementById('editorTextarea');
-      if (textarea) insertTextPreservingUndo(textarea, text);
-    }
-    syncEditorStateAfterChange();
-    showToast('Tabela Markdown corrigida automaticamente!');
-    return true;
-  }
-
-  if (window.EditorLists) {
-    const listRes = window.EditorLists.handleListPaste(value, sel.start, sel.end, pasted);
-    if (listRes.handled) {
-      e.preventDefault();
-      if (cmEditor) {
-        cmEditor.applyFullUpdate(listRes.text, listRes.selectionStart, listRes.selectionEnd);
-      } else {
-        const textarea = document.getElementById('editorTextarea');
-        if (textarea) applyEditorTextUpdate(textarea, listRes.text, listRes.selectionStart, listRes.selectionEnd);
-      }
-      syncEditorStateAfterChange();
-      return true;
-    }
-  }
-  return false;
 }
 
 function handleEditorKeyDown(e) {
-  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+  const keyLow = (e.key || '').toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && keyLow === 'k') {
     e.preventDefault();
     insertCodeBlock('');
     return true;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+    if (keyLow === 'b') {
+      e.preventDefault();
+      applyEditorInsert(EDITOR_INSERT_SPECS.bold);
+      return true;
+    }
+    if (keyLow === 'i') {
+      e.preventDefault();
+      applyEditorInsert(EDITOR_INSERT_SPECS.italic);
+      return true;
+    }
   }
 
   const value = getEditorValue();
@@ -1585,6 +1827,54 @@ function setupEventListeners() {
         copyCode(copyBtn);
       }
     });
+    previewContent.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openPreviewContextMenu(e.clientX, e.clientY);
+    });
+    previewContent.addEventListener('mouseup', () => {
+      setTimeout(updateReaderSelectionToolbar, 0);
+    });
+    previewContent.addEventListener('keyup', () => {
+      setTimeout(updateReaderSelectionToolbar, 0);
+    });
+  }
+
+  const cmHost = document.getElementById('codeMirrorHost');
+  if (cmHost) {
+    cmHost.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openEditorContextMenu(e.clientX, e.clientY);
+    });
+  }
+  if (textarea) {
+    textarea.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openEditorContextMenu(e.clientX, e.clientY);
+    });
+  }
+
+  const readerToolbar = document.getElementById('readerSelectionToolbar');
+  if (readerToolbar) {
+    readerToolbar.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+    });
+    readerToolbar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-reader-format]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-reader-format');
+      if (action === 'jump-editor') {
+        jumpFromPreviewToEditor(lastReaderSelectionCtx);
+      } else {
+        applyFormatFromPreviewSelection(action, lastReaderSelectionCtx);
+      }
+    });
+  }
+
+  const previewPaneEl = document.getElementById('previewPane');
+  if (previewPaneEl) {
+    previewPaneEl.addEventListener('scroll', () => {
+      hideReaderSelectionToolbar();
+    }, { passive: true });
   }
 
   // Duplo clique na barra de abas cria uma nova aba (estilo VS Code / navegadores)
@@ -1603,10 +1893,20 @@ function setupEventListeners() {
     persistCurrentSession();
   });
 
-  // Fechar menu de contexto ao clicar fora
+  // Fechar menus de contexto e barra do leitor ao clicar fora
   window.addEventListener('click', (e) => {
-    if (!e.target.closest('#tabContextMenu')) {
-      dismissTabContextMenu();
+    if (!e.target.closest('#tabContextMenu') && !e.target.closest('#editorContextMenu') && !e.target.closest('#previewContextMenu')) {
+      dismissAllContextMenus();
+    }
+    if (!e.target.closest('#readerSelectionToolbar') && !e.target.closest('#previewContent')) {
+      hideReaderSelectionToolbar();
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      dismissAllContextMenus();
+      hideReaderSelectionToolbar();
     }
   });
 
@@ -2052,6 +2352,8 @@ function updateTitle() {
 }
 
 function updateViewMode(mode) {
+  dismissAllContextMenus();
+  hideReaderSelectionToolbar();
   globalState.viewMode = mode;
   const main = document.getElementById('mainLayout');
   const btnReader = document.getElementById('btnModeReader');
@@ -3408,6 +3710,9 @@ const CODE_BLOCK_LANGUAGES = [
 ];
 
 const EDITOR_INSERT_SPECS = {
+  bold: { before: '**', after: '**', placeholder: 'texto em negrito', block: false, toggleMarker: true },
+  italic: { before: '*', after: '*', placeholder: 'texto em itálico', block: false, toggleMarker: true },
+  strike: { before: '~~', after: '~~', placeholder: 'texto tachado', block: false, toggleMarker: true },
   h1: { before: '# ', after: '', placeholder: 'Título Principal', block: true },
   h2: { before: '## ', after: '', placeholder: 'Seção', block: true },
   h3: { before: '### ', after: '', placeholder: 'Subseção', block: true },
@@ -3463,11 +3768,62 @@ const EDITOR_INSERT_SPECS = {
     placeholder: 'Conteúdo oculto.',
     block: true,
   },
-  'inline-code': { before: '`', after: '`', placeholder: 'código', block: false },
+  'inline-code': { before: '`', after: '`', placeholder: 'código', block: false, toggleMarker: true },
 };
 
+function computeInlineToggle(value, start, end, before, after) {
+  const bLen = before.length;
+  const aLen = after.length;
+  const selected = value.substring(start, end);
+  if (!selected) return null;
+
+  const isItalicStar = before === '*' && after === '*';
+
+  // Caso 1: marcadores estão incluídos dentro da seleção
+  if (selected.length >= bLen + aLen && selected.startsWith(before) && selected.endsWith(after)) {
+    const inner = selected.slice(bLen, selected.length - aLen);
+    const falseBoldMatch = isItalicStar
+      && selected.startsWith('**')
+      && selected.endsWith('**')
+      && !(selected.startsWith('***') && selected.endsWith('***'));
+    if (!falseBoldMatch) {
+      return {
+        from: start,
+        to: end,
+        replacement: inner,
+        selStart: start,
+        selEnd: start + inner.length,
+      };
+    }
+  }
+
+  // Caso 2: marcadores estão imediatamente ao redor da seleção
+  if (start >= bLen && end + aLen <= value.length) {
+    const prev = value.slice(start - bLen, start);
+    const next = value.slice(end, end + aLen);
+    if (prev === before && next === after) {
+      const falseOuterBold = isItalicStar
+        && start >= 2
+        && end + 2 <= value.length
+        && value.slice(start - 2, start) === '**'
+        && value.slice(end, end + 2) === '**'
+        && !(start >= 3 && value.slice(start - 3, start) === '***');
+      if (!falseOuterBold) {
+        return {
+          from: start - bLen,
+          to: end + aLen,
+          replacement: selected,
+          selStart: start - bLen,
+          selEnd: start - bLen + selected.length,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /**
- * Insere ou envolve texto selecionado no #editorTextarea,
+ * Insere ou envolve texto selecionado no editor (com suporte a toggle inline),
  * posicionando o cursor/seleção na região editável e sincronizando o estado da aba.
  * @param {object} spec
  */
@@ -3480,6 +3836,21 @@ function applyEditorInsert(spec) {
     const end = sel.end;
     const value = cmEditor.getValue();
     const selected = value.substring(start, end);
+
+    if (spec.toggleMarker && selected) {
+      const toggled = computeInlineToggle(value, start, end, spec.before, spec.after);
+      if (toggled) {
+        if (typeof cmEditor.replaceRange === 'function') {
+          cmEditor.replaceRange(toggled.from, toggled.to, toggled.replacement);
+        } else {
+          cmEditor.setSelection(toggled.from, toggled.to);
+          cmEditor.replaceSelection(toggled.replacement);
+        }
+        cmEditor.setSelection(toggled.selStart, toggled.selEnd);
+        syncEditorStateAfterChange();
+        return;
+      }
+    }
 
     const needsLeadingNewline = spec.block && start > 0 && value[start - 1] !== '\n';
     const needsTrailingNewline = spec.block && end < value.length && value[end] !== '\n';
@@ -3508,6 +3879,17 @@ function applyEditorInsert(spec) {
   const end = textarea.selectionEnd;
   const value = textarea.value;
   const selected = value.substring(start, end);
+
+  if (spec.toggleMarker && selected) {
+    const toggled = computeInlineToggle(value, start, end, spec.before, spec.after);
+    if (toggled) {
+      textarea.setSelectionRange(toggled.from, toggled.to);
+      insertTextPreservingUndo(textarea, toggled.replacement);
+      textarea.setSelectionRange(toggled.selStart, toggled.selEnd);
+      syncEditorStateAfterChange();
+      return;
+    }
+  }
 
   const needsLeadingNewline = spec.block && start > 0 && value[start - 1] !== '\n';
   const needsTrailingNewline = spec.block && end < value.length && value[end] !== '\n';
@@ -3720,6 +4102,285 @@ function setupEditorToolbar() {
   });
 }
 
+// ─────────────────── Formatação Direta no Modo Leitor (#334) ───────────────────
+
+function buildFencedCodeRanges(markdown) {
+  const ranges = [];
+  if (!markdown) return ranges;
+  const lineRe = /[^\n]*(\n|$)/g;
+  let offset = 0;
+  let inFence = false;
+  let fenceChar = null;
+  let fenceLen = 0;
+  let blockStart = 0;
+  let m;
+
+  while ((m = lineRe.exec(markdown)) !== null) {
+    const rawLine = m[0];
+    if (!rawLine && m.index >= markdown.length) break;
+    const lineNoNl = rawLine.replace(/\r?\n$/, '');
+    const fenceMatch = lineNoNl.match(/^\s*(`{3,}|~{3,})/);
+
+    if (!inFence) {
+      if (fenceMatch) {
+        inFence = true;
+        fenceChar = fenceMatch[1][0];
+        fenceLen = fenceMatch[1].length;
+        blockStart = offset;
+      }
+    } else if (fenceMatch && fenceMatch[1][0] === fenceChar && fenceMatch[1].length >= fenceLen && /^\s*(`{3,}|~{3,})\s*$/.test(lineNoNl)) {
+      ranges.push([blockStart, offset + rawLine.length]);
+      inFence = false;
+      fenceChar = null;
+      fenceLen = 0;
+    }
+
+    offset += rawLine.length;
+    if (m.index === lineRe.lastIndex) lineRe.lastIndex++;
+  }
+
+  if (inFence) {
+    ranges.push([blockStart, markdown.length]);
+  }
+  return ranges;
+}
+
+function isRangeInFencedCode(start, end, fencedRanges) {
+  for (let i = 0; i < fencedRanges.length; i++) {
+    const [rs, re] = fencedRanges[i];
+    if (start < re && end > rs) return true;
+  }
+  return false;
+}
+
+/**
+ * Localiza de forma inequívoca uma seleção de texto do Preview no Markdown bruto,
+ * ignorando blocos de código cercados (``` / ~~~).
+ */
+function findUniqueMarkdownSpan(markdown, selectedText, beforeContext = '', afterContext = '') {
+  const md = String(markdown ?? '');
+  const sel = String(selectedText ?? '');
+  if (!sel || !sel.trim()) {
+    return { found: false, reason: 'empty' };
+  }
+
+  const fencedRanges = buildFencedCodeRanges(md);
+  const findAllOutsideFence = (needle, targetOffset, targetLen) => {
+    const hits = [];
+    if (!needle) return hits;
+    let from = 0;
+    while (from <= md.length - needle.length) {
+      const idx = md.indexOf(needle, from);
+      if (idx === -1) break;
+      const tStart = idx + targetOffset;
+      const tEnd = tStart + targetLen;
+      if (!isRangeInFencedCode(tStart, tEnd, fencedRanges)) {
+        hits.push({ start: tStart, end: tEnd });
+      }
+      from = idx + 1;
+    }
+    return hits;
+  };
+
+  const before = String(beforeContext ?? '');
+  const after = String(afterContext ?? '');
+
+  // 1. Match com contexto completo (before + sel + after)
+  if (before || after) {
+    const ctxHits = findAllOutsideFence(before + sel + after, before.length, sel.length);
+    if (ctxHits.length === 1) {
+      return { found: true, start: ctxHits[0].start, end: ctxHits[0].end };
+    }
+    if (ctxHits.length > 1) {
+      return { found: false, reason: 'ambiguous' };
+    }
+  }
+
+  // 2. Fallback: ocorrência única exata apenas de selectedText fora de code blocks
+  const directHits = findAllOutsideFence(sel, 0, sel.length);
+  if (directHits.length === 1) {
+    return { found: true, start: directHits[0].start, end: directHits[0].end };
+  }
+  if (directHits.length > 1) {
+    return { found: false, reason: 'ambiguous' };
+  }
+  return { found: false, reason: 'not_found' };
+}
+
+function capturePreviewSelectionContext() {
+  const preview = document.getElementById('previewContent');
+  if (!preview || !window.getSelection) return null;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  if (!preview.contains(range.commonAncestorContainer)) return null;
+
+  const selectedText = sel.toString();
+  if (!selectedText || !selectedText.trim()) return null;
+
+  const blockTags = new Set(['P', 'LI', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TD', 'TH', 'BLOCKQUOTE', 'DIV', 'PRE']);
+  let blockEl = range.commonAncestorContainer.nodeType === 1
+    ? range.commonAncestorContainer
+    : range.commonAncestorContainer.parentElement;
+  while (blockEl && blockEl !== preview && !blockTags.has(blockEl.tagName)) {
+    blockEl = blockEl.parentElement;
+  }
+
+  let beforeContext = '';
+  let afterContext = '';
+  if (blockEl && blockEl !== preview && typeof document.createRange === 'function') {
+    try {
+      const preRange = document.createRange();
+      preRange.selectNodeContents(blockEl);
+      preRange.setEnd(range.startContainer, range.startOffset);
+      beforeContext = preRange.toString().slice(-20);
+
+      const postRange = document.createRange();
+      postRange.selectNodeContents(blockEl);
+      postRange.setStart(range.endContainer, range.endOffset);
+      afterContext = postRange.toString().slice(0, 20);
+    } catch {
+      beforeContext = '';
+      afterContext = '';
+    }
+  }
+
+  const rect = typeof range.getBoundingClientRect === 'function'
+    ? range.getBoundingClientRect()
+    : null;
+
+  return { selectedText, beforeContext, afterContext, rect };
+}
+
+function hideReaderSelectionToolbar() {
+  const toolbar = document.getElementById('readerSelectionToolbar');
+  if (toolbar) toolbar.style.display = 'none';
+}
+
+function updateReaderSelectionToolbar() {
+  const toolbar = document.getElementById('readerSelectionToolbar');
+  if (!toolbar) return;
+  if (globalState.viewMode !== 'reader') {
+    hideReaderSelectionToolbar();
+    return;
+  }
+  const captured = capturePreviewSelectionContext();
+  if (!captured || !captured.rect || (captured.rect.width === 0 && captured.rect.height === 0)) {
+    hideReaderSelectionToolbar();
+    lastReaderSelectionCtx = null;
+    return;
+  }
+  lastReaderSelectionCtx = captured;
+  toolbar.style.display = 'flex';
+  const tbRect = typeof toolbar.getBoundingClientRect === 'function'
+    ? toolbar.getBoundingClientRect()
+    : { width: 240, height: 36 };
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const margin = 8;
+  const rawLeft = captured.rect.left + (captured.rect.width / 2) - ((tbRect.width || 240) / 2);
+  let rawTop = captured.rect.top - (tbRect.height || 36) - 8;
+  if (rawTop < margin) rawTop = captured.rect.bottom + 8;
+
+  toolbar.style.left = `${Math.max(margin, Math.min(rawLeft, vw - (tbRect.width || 240) - margin))}px`;
+  toolbar.style.top = `${Math.max(margin, Math.min(rawTop, vh - (tbRect.height || 36) - margin))}px`;
+  if (window.renderIcons) window.renderIcons(toolbar);
+}
+
+function applyFormatFromPreviewSelection(action, capturedCtx = null) {
+  const ctx = capturedCtx || capturePreviewSelectionContext();
+  if (!ctx || !ctx.selectedText || !ctx.selectedText.trim()) {
+    hideReaderSelectionToolbar();
+    return { applied: false, reason: 'empty' };
+  }
+
+  const markdown = getEditorValue();
+  const span = findUniqueMarkdownSpan(markdown, ctx.selectedText, ctx.beforeContext, ctx.afterContext);
+  if (!span.found) {
+    showToast('Seleção ambígua no modo Leitor. Use o modo Dividido/Editor para formatar com precisão.');
+    hideReaderSelectionToolbar();
+    return { applied: false, reason: span.reason };
+  }
+
+  let replacement = '';
+  if (action === 'link') {
+    const selected = markdown.slice(span.start, span.end);
+    if (/^https?:\/\/\S+$/i.test(selected.trim())) {
+      replacement = `[Texto do Link](${selected.trim()})`;
+    } else {
+      replacement = `[${selected}](https://exemplo.com)`;
+    }
+  } else {
+    const spec = EDITOR_INSERT_SPECS[action];
+    if (!spec) return { applied: false, reason: 'unknown_action' };
+    const toggled = spec.toggleMarker
+      ? computeInlineToggle(markdown, span.start, span.end, spec.before, spec.after)
+      : null;
+    if (toggled) {
+      if (cmEditor && typeof cmEditor.replaceRange === 'function') {
+        cmEditor.replaceRange(toggled.from, toggled.to, toggled.replacement);
+      } else {
+        const ta = document.getElementById('editorTextarea');
+        if (ta) {
+          ta.setSelectionRange(toggled.from, toggled.to);
+          insertTextPreservingUndo(ta, toggled.replacement);
+        }
+      }
+      syncEditorStateAfterChange();
+      hideReaderSelectionToolbar();
+      return { applied: true, toggled: true, start: toggled.from, end: toggled.to };
+    }
+    replacement = `${spec.before}${markdown.slice(span.start, span.end)}${spec.after}`;
+  }
+
+  if (cmEditor && typeof cmEditor.replaceRange === 'function') {
+    cmEditor.replaceRange(span.start, span.end, replacement);
+  } else {
+    const ta = document.getElementById('editorTextarea');
+    if (ta) {
+      ta.setSelectionRange(span.start, span.end);
+      insertTextPreservingUndo(ta, replacement);
+    }
+  }
+
+  syncEditorStateAfterChange();
+  hideReaderSelectionToolbar();
+  lastReaderSelectionCtx = null;
+  if (window.getSelection) {
+    try { window.getSelection().removeAllRanges(); } catch { /* noop */ }
+  }
+  return { applied: true, start: span.start, end: span.end, replacement };
+}
+
+function jumpFromPreviewToEditor(capturedCtx = null) {
+  const ctx = capturedCtx || lastReaderSelectionCtx || capturePreviewSelectionContext();
+  hideReaderSelectionToolbar();
+  updateViewMode('split');
+  focusEditor();
+  if (!ctx || !ctx.selectedText) return;
+  const markdown = getEditorValue();
+  const span = findUniqueMarkdownSpan(markdown, ctx.selectedText, ctx.beforeContext, ctx.afterContext);
+  let targetStart = -1;
+  let targetEnd = -1;
+  if (span.found) {
+    targetStart = span.start;
+    targetEnd = span.end;
+  } else {
+    const idx = markdown.indexOf(ctx.selectedText);
+    if (idx !== -1) {
+      targetStart = idx;
+      targetEnd = idx + ctx.selectedText.length;
+    }
+  }
+  if (targetStart >= 0) {
+    const lineIndex = markdown.slice(0, targetStart).split(/\r?\n/).length - 1;
+    if (cmEditor && typeof cmEditor.scrollToLine === 'function') {
+      cmEditor.scrollToLine(lineIndex);
+    }
+    setEditorSelection(targetStart, targetEnd);
+  }
+}
+
 document.addEventListener('DOMContentLoaded', init);
 
 // Exports globais para chamadas inline no HTML
@@ -3739,6 +4400,14 @@ window.handleTabClick = handleTabClick;
 window.handleTabCloseClick = handleTabCloseClick;
 window.handleTabContextMenu = handleTabContextMenu;
 window.handleContextMenuAction = handleContextMenuAction;
+window.handleEditorContextAction = handleEditorContextAction;
+window.handlePreviewContextAction = handlePreviewContextAction;
+window.positionContextMenu = positionContextMenu;
+window.findUniqueMarkdownSpan = findUniqueMarkdownSpan;
+window.applyFormatFromPreviewSelection = applyFormatFromPreviewSelection;
+window.hideReaderSelectionToolbar = hideReaderSelectionToolbar;
+window.handleEditorKeyDown = handleEditorKeyDown;
+window.EDITOR_INSERT_SPECS = EDITOR_INSERT_SPECS;
 window.confirmCloseWithSave = confirmCloseWithSave;
 window.confirmCloseWithoutSave = confirmCloseWithoutSave;
 window.dismissCloseConfirmModal = dismissCloseConfirmModal;

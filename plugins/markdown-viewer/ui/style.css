@@ -996,6 +996,85 @@ p code, li code {
   margin: 4px 0;
 }
 
+.context-menu-shortcut {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg-subtle, var(--fg-muted));
+  padding-left: 16px;
+}
+
+.context-menu-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.context-menu-item.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.editor-context-menu,
+.preview-context-menu {
+  min-width: 215px;
+}
+
+.editor-toolbar-btn-format {
+  min-width: 26px;
+  font-weight: 600;
+}
+
+/* Barra flutuante de formatação no modo Leitor */
+.reader-selection-toolbar {
+  position: fixed;
+  z-index: 2600;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--bg-elev-2, #212530);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg, 0 10px 25px -5px rgba(0, 0, 0, 0.45));
+}
+
+.reader-fmt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.reader-fmt-btn:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+
+.reader-fmt-btn-text {
+  padding: 0 9px;
+}
+
+.reader-fmt-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+}
+
 /* Modais Genéricos */
 .modal-overlay {
   position: fixed;
