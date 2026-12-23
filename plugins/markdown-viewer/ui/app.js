@@ -39,7 +39,9 @@ const CM_THEME_TOKENS = [
   { key: 'em', label: 'Itálico' },
   { key: 'table', label: 'Tabelas' },
   { key: 'comment', label: 'Comentários' },
+  { key: 'quote', label: 'Citações' },
   { key: 'keyword', label: 'Palavras-chave' },
+  { key: 'list', label: 'Listas' },
 ];
 
 const DRACULA_THEME_DEFAULTS = {
@@ -54,7 +56,9 @@ const DRACULA_THEME_DEFAULTS = {
   em: '#f1fa8c',
   table: '#8be9fd',
   comment: '#6272a4',
+  quote: '#6272a4',
   keyword: '#ff79c6',
+  list: '#ff79c6',
 };
 
 function getEditorValue() {
@@ -177,7 +181,9 @@ const M3_LIGHT_EDITOR_DEFAULTS = {
   em: '#4b5563',
   table: '#0369a1',
   comment: '#6b7280',
+  quote: '#6b7280',
   keyword: '#7c3aed',
+  list: '#7c3aed',
 };
 
 function isSafeCssColor(value) {
@@ -298,25 +304,39 @@ function parseImportedEditorTheme(rawText, fallbackName = 'Tema Importado') {
     pickColor('editor.foreground', 'fg');
     pickColor('editor.selectionBackground', 'selection');
     pickColor('editorCursor.foreground', 'caret');
+    const hasTextLink = isSafeCssColor(rawColors['textLink.foreground']);
+    if (hasTextLink) {
+      mapped.link = rawColors['textLink.foreground'].trim();
+      recognizedCount += 1;
+    }
 
     const tc = parsed.tokenColors;
     const tokenMappings = [
       ['heading', ['markup.heading', 'entity.name.section']],
       ['strong', ['markup.bold']],
       ['em', ['markup.italic']],
-      ['link', ['markup.underline.link', 'string.other.link']],
       ['code', ['markup.inline.raw', 'string']],
-      ['comment', ['comment', 'markup.quote']],
+      ['comment', ['comment']],
+      ['quote', ['markup.quote']],
       ['keyword', ['keyword', 'storage']],
-      ['table', ['punctuation.definition.table', 'entity.name.tag']],
+      ['list', ['punctuation.definition.list.begin.markdown', 'punctuation.definition.list', 'markup.list']],
+      ['table', ['punctuation.definition.table', 'meta.separator', 'entity.name.tag']],
     ];
+    if (!hasTextLink) {
+      tokenMappings.push(['link', ['markup.underline.link', 'string.other.link']]);
+    }
+    const foundTokens = new Set();
     for (const [tokenKey, scopes] of tokenMappings) {
       const found = findVsCodeTokenColor(tc, scopes);
       if (found) {
         mapped[tokenKey] = found;
+        foundTokens.add(tokenKey);
         recognizedCount += 1;
       }
     }
+    // Fallbacks retroativos caso o tema VS Code não defina quote ou list explicitamente
+    if (!foundTokens.has('quote')) mapped.quote = mapped.comment;
+    if (!foundTokens.has('list')) mapped.list = mapped.keyword;
     return { name, base, colors: mapped, source: 'vscode', recognizedCount };
   }
 
@@ -325,6 +345,12 @@ function parseImportedEditorTheme(rawText, fallbackName = 'Tema Importado') {
       mapped[key] = rawColors[key].trim();
       recognizedCount += 1;
     }
+  }
+  if (!isSafeCssColor(rawColors.quote) && isSafeCssColor(rawColors.comment)) {
+    mapped.quote = mapped.comment;
+  }
+  if (!isSafeCssColor(rawColors.list) && isSafeCssColor(rawColors.keyword)) {
+    mapped.list = mapped.keyword;
   }
   if (recognizedCount === 0) {
     throw new Error('Nenhum token de cor válido foi encontrado no arquivo de tema.');

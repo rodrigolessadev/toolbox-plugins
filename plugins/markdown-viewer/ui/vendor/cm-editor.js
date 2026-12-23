@@ -59,7 +59,9 @@ const DRACULA_DEFAULTS = {
   em: '#f1fa8c',
   table: '#8be9fd',
   comment: '#6272a4',
+  quote: '#6272a4',
   keyword: '#ff79c6',
+  list: '#ff79c6',
 };
 
 const TABLE_LINE_RE = /^\s*\|/;
@@ -359,13 +361,13 @@ const cssVarHighlightStyle = HighlightStyle.define([
   { tag: [t.emphasis], color: 'var(--cm-em)', fontStyle: 'italic' },
   { tag: [t.link, t.url], color: 'var(--cm-link)', textDecoration: 'underline' },
   { tag: [t.monospace, t.string], color: 'var(--cm-code)' },
-  { tag: [t.quote], color: 'var(--cm-comment)', fontStyle: 'italic' },
+  { tag: [t.quote], color: 'var(--cm-quote, var(--cm-comment))', fontStyle: 'italic' },
   { tag: [t.comment, t.meta], color: 'var(--cm-comment)' },
   { tag: [t.keyword, t.operatorKeyword, t.controlKeyword], color: 'var(--cm-keyword)', fontWeight: '600' },
   { tag: [t.bool, t.number, t.atom], color: 'var(--cm-heading)' },
   { tag: [t.propertyName, t.attributeName], color: 'var(--cm-table)' },
   { tag: [t.processingInstruction, t.contentSeparator], color: 'var(--cm-table)' },
-  { tag: [t.list], color: 'var(--cm-keyword)' },
+  { tag: [t.list], color: 'var(--cm-list, var(--cm-keyword))' },
   { tag: [t.invalid], color: '#ff5555' },
 ]);
 

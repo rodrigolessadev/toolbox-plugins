@@ -1892,3 +1892,80 @@ def test_reader_selection_toolbar_and_disambiguation():
     assert out["appliedAmbig"]["applied"] is False
     assert out["appliedAmbig"]["reason"] == "ambiguous"
 
+
+def test_vscode_github_dark_theme_mapping_and_fallbacks():
+    """Issue #336: list, quote, table (meta.separator) e link (textLink.foreground) no import VS Code."""
+    body_js = r"""
+    const githubDark = JSON.stringify({
+      name: 'GitHub Dark',
+      colors: {
+        'editor.background': '#24292e',
+        'editor.foreground': '#e1e4e8',
+        'editor.selectionBackground': '#3392FF44',
+        'editorCursor.foreground': '#c8e1ff',
+        'textLink.foreground': '#79b8ff',
+      },
+      tokenColors: [
+        { scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: '#6a737d' } },
+        { scope: 'entity.name.tag', settings: { foreground: '#85e89d' } },
+        { scope: 'keyword', settings: { foreground: '#f97583' } },
+        { scope: 'punctuation.definition.list.begin.markdown', settings: { foreground: '#ffab70' } },
+        { scope: ['markup.heading', 'markup.heading entity.name'], settings: { foreground: '#79b8ff' } },
+        { scope: 'markup.quote', settings: { foreground: '#85e89d' } },
+        { scope: 'meta.separator', settings: { foreground: '#79b8ff' } },
+        { scope: ['constant.other.reference.link', 'string.other.link'], settings: { foreground: '#dbedff' } },
+      ],
+    });
+    const parsed = window.parseImportedEditorTheme(githubDark, 'fallback');
+
+    // Tema VS Code minimalista sem quote/list -> deve herdar comment/keyword
+    const minimalVsCode = JSON.stringify({
+      name: 'Minimal Dark',
+      type: 'dark',
+      colors: { 'editor.background': '#111111' },
+      tokenColors: [
+        { scope: 'comment', settings: { foreground: '#888888' } },
+        { scope: 'keyword', settings: { foreground: '#ff5555' } },
+        { scope: 'string.other.link', settings: { foreground: '#dbedff' } },
+      ],
+    });
+    const parsedMin = window.parseImportedEditorTheme(minimalVsCode, 'fallback');
+
+    // Tema nativo antigo sem list/quote -> herda keyword/comment
+    const legacyNative = JSON.stringify({
+      name: 'Legacy',
+      base: 'dark',
+      colors: { bg: '#1e1f29', comment: '#777777', keyword: '#ff00aa' },
+    });
+    const parsedLegacy = window.parseImportedEditorTheme(legacyNative, 'fallback');
+
+    console.log(JSON.stringify({ parsed, parsedMin, parsedLegacy }));
+    """
+    out = _run_app_js_vm(body_js)
+    colors = out["parsed"]["colors"]
+    assert colors["list"] == "#ffab70"
+    assert colors["quote"] == "#85e89d"
+    assert colors["table"] == "#79b8ff"
+    assert colors["link"] == "#79b8ff"
+    assert colors["comment"] == "#6a737d"
+    assert colors["keyword"] == "#f97583"
+    assert colors["heading"] == "#79b8ff"
+
+    min_colors = out["parsedMin"]["colors"]
+    assert min_colors["quote"] == "#888888"
+    assert min_colors["list"] == "#ff5555"
+    assert min_colors["link"] == "#dbedff"
+
+    leg_colors = out["parsedLegacy"]["colors"]
+    assert leg_colors["quote"] == "#777777"
+    assert leg_colors["list"] == "#ff00aa"
+
+    vendor_dir = ROOT / "plugins" / "markdown-viewer" / "ui" / "vendor"
+    cm_src = (vendor_dir / "cm-editor.js").read_text(encoding="utf-8")
+    cm_bundle = (vendor_dir / "codemirror.bundle.js").read_text(encoding="utf-8")
+    assert "var(--cm-list, var(--cm-keyword))" in cm_src
+    assert "var(--cm-quote, var(--cm-comment))" in cm_src
+    assert "--cm-list" in cm_bundle
+    assert "--cm-quote" in cm_bundle
+
+
