@@ -12,7 +12,259 @@ let globalState = {
   viewMode: 'split', // 'reader' | 'split' | 'editor'
   isTocCollapsed: false,
   theme: 'dark',
+  wrapMode: 'total', // 'total' | 'tables' | 'none'
+  editorTheme: 'dracula', // 'm3' | 'dracula' | 'custom'
+  openedFolder: '',
+  sidebarSplitRatio: 0.45,
+  explorerMdOnly: true,
 };
+
+let cmEditor = null;
+let explorerTree = [];
+let explorerExpandedDirs = new Set();
+
+const CM_THEME_TOKENS = [
+  { key: 'bg', label: 'Fundo' },
+  { key: 'fg', label: 'Texto' },
+  { key: 'selection', label: 'Seleção' },
+  { key: 'caret', label: 'Cursor' },
+  { key: 'heading', label: 'Títulos' },
+  { key: 'link', label: 'Links' },
+  { key: 'code', label: 'Código' },
+  { key: 'strong', label: 'Negrito' },
+  { key: 'em', label: 'Itálico' },
+  { key: 'table', label: 'Tabelas' },
+  { key: 'comment', label: 'Comentários' },
+  { key: 'keyword', label: 'Palavras-chave' },
+];
+
+const DRACULA_THEME_DEFAULTS = {
+  bg: '#282a36',
+  fg: '#f8f8f2',
+  selection: '#44475a',
+  caret: '#f8f8f2',
+  heading: '#bd93f9',
+  link: '#8be9fd',
+  code: '#50fa7b',
+  strong: '#ffb86c',
+  em: '#f1fa8c',
+  table: '#8be9fd',
+  comment: '#6272a4',
+  keyword: '#ff79c6',
+};
+
+function getEditorValue() {
+  if (cmEditor) return cmEditor.getValue();
+  const textarea = document.getElementById('editorTextarea');
+  return textarea ? textarea.value : '';
+}
+
+function setEditorValue(text, opts = {}) {
+  const val = String(text ?? '');
+  if (cmEditor) {
+    cmEditor.setValue(val, opts);
+    return;
+  }
+  const textarea = document.getElementById('editorTextarea');
+  if (textarea) textarea.value = val;
+}
+
+function getEditorSelection() {
+  if (cmEditor) return cmEditor.getSelection();
+  const textarea = document.getElementById('editorTextarea');
+  if (!textarea) return { start: 0, end: 0 };
+  return { start: textarea.selectionStart, end: textarea.selectionEnd };
+}
+
+function setEditorSelection(start, end) {
+  if (cmEditor) {
+    cmEditor.setSelection(start, end);
+    return;
+  }
+  const textarea = document.getElementById('editorTextarea');
+  if (textarea && typeof textarea.setSelectionRange === 'function') {
+    textarea.setSelectionRange(start, end);
+  }
+}
+
+function getEditorScrollMetrics() {
+  if (cmEditor) return cmEditor.getScrollMetrics();
+  const textarea = document.getElementById('editorTextarea');
+  if (!textarea) return { scrollTop: 0, scrollHeight: 1, clientHeight: 1 };
+  return {
+    scrollTop: textarea.scrollTop,
+    scrollHeight: textarea.scrollHeight,
+    clientHeight: textarea.clientHeight,
+  };
+}
+
+function setEditorScrollTop(top) {
+  if (cmEditor) {
+    cmEditor.setScrollTop(top);
+    return;
+  }
+  const textarea = document.getElementById('editorTextarea');
+  if (textarea) textarea.scrollTop = Number(top) || 0;
+}
+
+function focusEditor() {
+  if (cmEditor) {
+    cmEditor.focus();
+    return;
+  }
+  const textarea = document.getElementById('editorTextarea');
+  if (textarea) textarea.focus();
+}
+
+function initEditorThemeAndWrap() {
+  const savedWrap = localStorage.getItem('mdv_wrap_mode');
+  if (savedWrap === 'total' || savedWrap === 'tables' || savedWrap === 'none') {
+    globalState.wrapMode = savedWrap;
+  }
+  const savedEditorTheme = localStorage.getItem('mdv_editor_theme');
+  if (savedEditorTheme === 'm3' || savedEditorTheme === 'dracula' || savedEditorTheme === 'custom') {
+    globalState.editorTheme = savedEditorTheme;
+  }
+  applyEditorTheme(globalState.editorTheme);
+  updateWrapModeButtons();
+}
+
+function loadCustomEditorColors() {
+  try {
+    const raw = localStorage.getItem('mdv_editor_custom_colors');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return { ...DRACULA_THEME_DEFAULTS, ...parsed };
+      }
+    }
+  } catch (e) {
+    // Fallback para Dracula padrão
+  }
+  return { ...DRACULA_THEME_DEFAULTS };
+}
+
+function saveCustomEditorColors(colors) {
+  try {
+    localStorage.setItem('mdv_editor_custom_colors', JSON.stringify(colors));
+  } catch (e) {
+    // Ignora falha de quota
+  }
+}
+
+function clearCustomCmCssVars() {
+  const root = document.documentElement;
+  CM_THEME_TOKENS.forEach(({ key }) => root.style.removeProperty(`--cm-${key}`));
+}
+
+function applyCustomCmCssVars(colors) {
+  const root = document.documentElement;
+  CM_THEME_TOKENS.forEach(({ key }) => {
+    if (colors[key]) root.style.setProperty(`--cm-${key}`, colors[key]);
+  });
+}
+
+function applyEditorTheme(themeName) {
+  const mode = themeName === 'm3' || themeName === 'custom' ? themeName : 'dracula';
+  globalState.editorTheme = mode;
+  localStorage.setItem('mdv_editor_theme', mode);
+
+  const root = document.documentElement;
+  root.setAttribute('data-editor-theme', mode === 'custom' ? 'dracula' : mode);
+  if (mode === 'custom') {
+    applyCustomCmCssVars(loadCustomEditorColors());
+  } else {
+    clearCustomCmCssVars();
+  }
+
+  const sel = document.getElementById('editorThemeSelect');
+  if (sel) sel.value = mode;
+}
+
+function handleEditorThemeChange(themeName) {
+  applyEditorTheme(themeName);
+}
+
+function openEditorThemeModal() {
+  const grid = document.getElementById('editorThemeColorGrid');
+  if (grid) {
+    const colors = loadCustomEditorColors();
+    grid.innerHTML = '';
+    CM_THEME_TOKENS.forEach(({ key, label }) => {
+      const item = document.createElement('label');
+      item.className = 'cm-color-item';
+      const title = document.createElement('span');
+      title.textContent = label;
+      const input = document.createElement('input');
+      input.type = 'color';
+      input.value = /^#[0-9a-fA-F]{6}$/.test(colors[key] || '') ? colors[key] : DRACULA_THEME_DEFAULTS[key];
+      input.dataset.cmToken = key;
+      input.addEventListener('input', () => {
+        const next = loadCustomEditorColors();
+        next[key] = input.value;
+        saveCustomEditorColors(next);
+        applyEditorTheme('custom');
+      });
+      item.appendChild(title);
+      item.appendChild(input);
+      grid.appendChild(item);
+    });
+  }
+  const modal = document.getElementById('modalEditorTheme');
+  if (modal) modal.style.display = 'flex';
+}
+
+function closeEditorThemeModal() {
+  const modal = document.getElementById('modalEditorTheme');
+  if (modal) modal.style.display = 'none';
+}
+
+function resetEditorThemeDracula() {
+  saveCustomEditorColors({ ...DRACULA_THEME_DEFAULTS });
+  applyEditorTheme('dracula');
+  const grid = document.getElementById('editorThemeColorGrid');
+  if (grid) {
+    grid.querySelectorAll('input[data-cm-token]').forEach((input) => {
+      const k = input.dataset.cmToken;
+      if (DRACULA_THEME_DEFAULTS[k]) input.value = DRACULA_THEME_DEFAULTS[k];
+    });
+  }
+  showToast('Tema Dracula padrão restaurado!');
+}
+
+function updateWrapModeButtons() {
+  const btnTotal = document.getElementById('btnWrapTotal');
+  const btnTables = document.getElementById('btnWrapTables');
+  const isTotal = globalState.wrapMode === 'total';
+  const isTables = globalState.wrapMode === 'tables';
+  if (btnTotal) {
+    btnTotal.classList.toggle('is-active', isTotal);
+    btnTotal.setAttribute('aria-pressed', String(isTotal));
+  }
+  if (btnTables) {
+    btnTables.classList.toggle('is-active', isTables);
+    btnTables.setAttribute('aria-pressed', String(isTables));
+  }
+}
+
+function toggleWrapMode(target) {
+  let nextMode = globalState.wrapMode;
+  if (target === 'total') {
+    nextMode = globalState.wrapMode === 'total' ? 'none' : 'total';
+  } else if (target === 'tables') {
+    nextMode = globalState.wrapMode === 'tables' ? 'none' : 'tables';
+  }
+  globalState.wrapMode = nextMode;
+  localStorage.setItem('mdv_wrap_mode', nextMode);
+  if (cmEditor) {
+    cmEditor.setWrapMode(nextMode);
+  }
+  const textarea = document.getElementById('editorTextarea');
+  if (textarea) {
+    textarea.style.whiteSpace = nextMode === 'none' ? 'pre' : 'pre-wrap';
+  }
+  updateWrapModeButtons();
+}
 
 const SAMPLE_MARKDOWN = `# 🚀 Visualizador de Markdown — Toolbox
 
@@ -103,7 +355,10 @@ function waitForApi(timeoutMs = 4000) {
 
 async function init() {
   initTheme();
+  initEditorThemeAndWrap();
+  initCodeMirrorIfAvailable();
   setupEventListeners();
+  setupSidebarSplitter();
 
   isRestoringSession = true;
   try {
@@ -131,12 +386,42 @@ async function init() {
         createTab('sem-titulo-1.md', '', SAMPLE_MARKDOWN, SAMPLE_MARKDOWN, false, 0, true);
       }
     }
+
+    if (api && globalState.openedFolder) {
+      await loadFolderTree(globalState.openedFolder, { silent: true });
+    }
   } finally {
     isRestoringSession = false;
   }
 
+  applySidebarSplitRatio(globalState.sidebarSplitRatio);
   updateViewMode(globalState.viewMode || 'split');
   startFileWatcher();
+}
+
+function initCodeMirrorIfAvailable() {
+  if (!window.ToolboxCodeEditor || typeof window.ToolboxCodeEditor.createEditor !== 'function') {
+    return;
+  }
+  const host = document.getElementById('codeMirrorHost');
+  const pane = document.getElementById('editorPane');
+  if (!host || !pane) return;
+
+  try {
+    cmEditor = window.ToolboxCodeEditor.createEditor(host, {
+      doc: '',
+      wrapMode: globalState.wrapMode,
+      onChange: () => syncEditorStateAfterChange(),
+      onScroll: () => syncScroll(),
+      onPaste: (event) => handleEditorPaste(event),
+      onKeyDown: (event) => handleEditorKeyDown(event),
+    });
+    pane.classList.add('cm-active');
+  } catch (err) {
+    console.error('[MarkdownViewer] Falha ao iniciar CodeMirror 6, usando textarea:', err);
+    cmEditor = null;
+    pane.classList.remove('cm-active');
+  }
 }
 
 function initTheme() {
@@ -205,11 +490,11 @@ async function persistCurrentSession() {
     }
 
     const currentTab = getActiveTab();
-    const textarea = document.getElementById('editorTextarea');
-    if (currentTab && textarea) {
-      currentTab.content = textarea.value;
-      currentTab.scrollTop = textarea.scrollTop;
-      currentTab.cursorPos = { start: textarea.selectionStart, end: textarea.selectionEnd };
+    if (currentTab) {
+      currentTab.content = getEditorValue();
+      const metrics = getEditorScrollMetrics();
+      currentTab.scrollTop = metrics.scrollTop;
+      currentTab.cursorPos = getEditorSelection();
     }
 
     const sessionData = {
@@ -217,6 +502,9 @@ async function persistCurrentSession() {
       viewMode: globalState.viewMode,
       theme: globalState.theme,
       isTocCollapsed: globalState.isTocCollapsed,
+      openedFolder: globalState.openedFolder || '',
+      sidebarSplitRatio: globalState.sidebarSplitRatio || 0.45,
+      explorerMdOnly: Boolean(globalState.explorerMdOnly),
       tabs: tabs.map(t => ({
         id: t.id,
         title: t.title,
@@ -278,6 +566,15 @@ async function restoreSession() {
       }
       if (data.isTocCollapsed) {
         globalState.isTocCollapsed = data.isTocCollapsed;
+      }
+      if (typeof data.openedFolder === 'string') {
+        globalState.openedFolder = data.openedFolder;
+      }
+      if (typeof data.sidebarSplitRatio === 'number' && data.sidebarSplitRatio >= 0.15 && data.sidebarSplitRatio <= 0.85) {
+        globalState.sidebarSplitRatio = data.sidebarSplitRatio;
+      }
+      if (typeof data.explorerMdOnly === 'boolean') {
+        globalState.explorerMdOnly = data.explorerMdOnly;
       }
 
       renderTabs();
@@ -423,13 +720,16 @@ function renderTabs() {
 
 function activateTab(tabId) {
   const currentTab = getActiveTab();
-  const textarea = document.getElementById('editorTextarea');
 
-  // Salva o estado atual da aba ativa anterior
-  if (currentTab && textarea) {
-    currentTab.content = textarea.value;
-    currentTab.scrollTop = textarea.scrollTop;
-    currentTab.cursorPos = { start: textarea.selectionStart, end: textarea.selectionEnd };
+  // Salva o estado atual da aba ativa anterior (incluindo EditorState do CM6)
+  if (currentTab && currentTab.id !== tabId) {
+    currentTab.content = getEditorValue();
+    const metrics = getEditorScrollMetrics();
+    currentTab.scrollTop = metrics.scrollTop;
+    currentTab.cursorPos = getEditorSelection();
+    if (cmEditor) {
+      currentTab.cmViewState = cmEditor.saveViewState();
+    }
   }
 
   const targetTab = tabs.find(t => t.id === tabId);
@@ -438,17 +738,28 @@ function activateTab(tabId) {
   activeTabId = tabId;
 
   // Carrega os dados da nova aba
-  if (textarea) {
-    textarea.value = targetTab.content;
-    textarea.scrollTop = targetTab.scrollTop || 0;
-    if (targetTab.cursorPos) {
-      textarea.setSelectionRange(targetTab.cursorPos.start || 0, targetTab.cursorPos.end || 0);
+  if (cmEditor) {
+    cmEditor.restoreViewState(
+      targetTab.cmViewState || null,
+      targetTab.content,
+      targetTab.cursorPos,
+      targetTab.scrollTop
+    );
+  } else {
+    const textarea = document.getElementById('editorTextarea');
+    if (textarea) {
+      textarea.value = targetTab.content;
+      textarea.scrollTop = targetTab.scrollTop || 0;
+      if (targetTab.cursorPos) {
+        textarea.setSelectionRange(targetTab.cursorPos.start || 0, targetTab.cursorPos.end || 0);
+      }
     }
   }
 
   updateTitle();
   renderDocument();
   renderTabs();
+  if (globalState.openedFolder) renderFileTree();
 
   // Scroll suave da barra de abas até a aba ativada
   const tabEl = document.getElementById(`tabElement_${tabId}`);
@@ -482,11 +793,8 @@ function handleCloseTab(tabId) {
 
   // Sincroniza o conteúdo antes de checar se está sujo
   if (tab.id === activeTabId) {
-    const textarea = document.getElementById('editorTextarea');
-    if (textarea) {
-      tab.content = textarea.value;
-      tab.isDirty = tab.content !== tab.savedContent;
-    }
+    tab.content = getEditorValue();
+    tab.isDirty = tab.content !== tab.savedContent;
   }
 
   if (tab.isDirty) {
@@ -686,129 +994,176 @@ function handleSelectTabByIndex(idx) {
 
 // ─────────────────────── Event Listeners & Editor ───────────────────────
 
+function handleEditorPaste(e) {
+  const pasted = e.clipboardData?.getData('text/plain');
+  if (!pasted) return false;
+
+  const value = getEditorValue();
+  const sel = getEditorSelection();
+  const beforeCursor = value.substring(0, sel.start);
+  const currentLineIdx = beforeCursor.split(/\r?\n/).length - 1;
+  if (isInsideFencedCodeBlock(value.split(/\r?\n/), currentLineIdx)) {
+    return false;
+  }
+
+  const cbdsRes = convertCbdsToMarkdownTable(pasted);
+  if (cbdsRes.changed) {
+    e.preventDefault();
+    if (cmEditor) {
+      cmEditor.replaceSelection(cbdsRes.text);
+    } else {
+      const textarea = document.getElementById('editorTextarea');
+      if (textarea) insertTextPreservingUndo(textarea, cbdsRes.text);
+    }
+    syncEditorStateAfterChange();
+    const label =
+      cbdsRes.blockCount > 1
+        ? `${cbdsRes.blockCount} tabelas CBDS convertidas para Markdown!`
+        : 'Tabela CBDS convertida para Markdown!';
+    showToast(label);
+    return true;
+  }
+
+  const { changed, text } = fixPipeDelimitedTable(pasted);
+  if (changed) {
+    e.preventDefault();
+    if (cmEditor) {
+      cmEditor.replaceSelection(text);
+    } else {
+      const textarea = document.getElementById('editorTextarea');
+      if (textarea) insertTextPreservingUndo(textarea, text);
+    }
+    syncEditorStateAfterChange();
+    showToast('Tabela Markdown corrigida automaticamente!');
+    return true;
+  }
+
+  if (window.EditorLists) {
+    const listRes = window.EditorLists.handleListPaste(value, sel.start, sel.end, pasted);
+    if (listRes.handled) {
+      e.preventDefault();
+      if (cmEditor) {
+        cmEditor.applyFullUpdate(listRes.text, listRes.selectionStart, listRes.selectionEnd);
+      } else {
+        const textarea = document.getElementById('editorTextarea');
+        if (textarea) applyEditorTextUpdate(textarea, listRes.text, listRes.selectionStart, listRes.selectionEnd);
+      }
+      syncEditorStateAfterChange();
+      return true;
+    }
+  }
+  return false;
+}
+
+function handleEditorKeyDown(e) {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    insertCodeBlock('');
+    return true;
+  }
+
+  const value = getEditorValue();
+  const sel = getEditorSelection();
+
+  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && window.EditorLists) {
+    const res = window.EditorLists.handleListEnter(value, sel.start, sel.end);
+    if (res.handled) {
+      e.preventDefault();
+      if (cmEditor) {
+        cmEditor.applyFullUpdate(res.text, res.selectionStart, res.selectionEnd);
+      } else {
+        const textarea = document.getElementById('editorTextarea');
+        if (textarea) applyEditorTextUpdate(textarea, res.text, res.selectionStart, res.selectionEnd);
+      }
+      syncEditorStateAfterChange();
+      return true;
+    }
+  }
+
+  if ((e.key === 'Backspace' || e.key === 'Delete') && window.EditorLists) {
+    const beforeLines = value.split('\n');
+    const beforeLineIdx = value.slice(0, sel.start).split('\n').length - 1;
+    const wasList = Boolean(window.EditorLists.parseListLine(beforeLines[beforeLineIdx] || '')) ||
+      (beforeLineIdx > 0 && Boolean(window.EditorLists.parseListLine(beforeLines[beforeLineIdx - 1] || '')));
+    if (wasList) {
+      setTimeout(() => {
+        const curVal = getEditorValue();
+        const curPos = getEditorSelection().start;
+        const curLineIdx = curVal.slice(0, curPos).split('\n').length - 1;
+        const renum = window.EditorLists.renumberOrderedLists(curVal, curLineIdx);
+        if (renum.changed) {
+          if (cmEditor) {
+            cmEditor.applyFullUpdate(renum.text, curPos, curPos);
+          } else {
+            const textarea = document.getElementById('editorTextarea');
+            if (textarea) applyEditorTextUpdate(textarea, renum.text, curPos, curPos);
+          }
+          syncEditorStateAfterChange();
+        }
+      }, 0);
+    }
+  }
+
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    if (window.EditorLists) {
+      const res = window.EditorLists.handleListTab(value, sel.start, sel.end, e.shiftKey);
+      if (res.handled) {
+        if (cmEditor) {
+          cmEditor.applyFullUpdate(res.text, res.selectionStart, res.selectionEnd);
+        } else {
+          const textarea = document.getElementById('editorTextarea');
+          if (textarea) applyEditorTextUpdate(textarea, res.text, res.selectionStart, res.selectionEnd);
+        }
+        syncEditorStateAfterChange();
+        return true;
+      }
+    }
+
+    const start = sel.start;
+    const end = sel.end;
+    if (e.shiftKey) {
+      const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+      if (value.substring(lineStart, lineStart + 2) === '  ') {
+        const nextVal = value.substring(0, lineStart) + value.substring(lineStart + 2);
+        const ns = Math.max(lineStart, start - 2);
+        const ne = Math.max(lineStart, end - 2);
+        if (cmEditor) cmEditor.applyFullUpdate(nextVal, ns, ne);
+        else {
+          const textarea = document.getElementById('editorTextarea');
+          if (textarea) { textarea.value = nextVal; textarea.setSelectionRange(ns, ne); }
+        }
+      } else if (value.charAt(lineStart) === ' ' || value.charAt(lineStart) === '\t') {
+        const nextVal = value.substring(0, lineStart) + value.substring(lineStart + 1);
+        const ns = Math.max(lineStart, start - 1);
+        const ne = Math.max(lineStart, end - 1);
+        if (cmEditor) cmEditor.applyFullUpdate(nextVal, ns, ne);
+        else {
+          const textarea = document.getElementById('editorTextarea');
+          if (textarea) { textarea.value = nextVal; textarea.setSelectionRange(ns, ne); }
+        }
+      }
+    } else {
+      const nextVal = value.substring(0, start) + '  ' + value.substring(end);
+      if (cmEditor) cmEditor.applyFullUpdate(nextVal, start + 2, start + 2);
+      else {
+        const textarea = document.getElementById('editorTextarea');
+        if (textarea) { textarea.value = nextVal; textarea.setSelectionRange(start + 2, start + 2); }
+      }
+    }
+    syncEditorStateAfterChange();
+    return true;
+  }
+  return false;
+}
+
 function setupEventListeners() {
   const textarea = document.getElementById('editorTextarea');
-  if (textarea) {
+  if (textarea && !cmEditor) {
     textarea.addEventListener('input', syncEditorStateAfterChange);
-
     textarea.addEventListener('scroll', syncScroll);
-
-    textarea.addEventListener('paste', (e) => {
-      const pasted = e.clipboardData?.getData('text/plain');
-      if (!pasted) return;
-
-      const beforeCursor = textarea.value.substring(0, textarea.selectionStart);
-      const currentLineIdx = beforeCursor.split(/\r?\n/).length - 1;
-      if (isInsideFencedCodeBlock(textarea.value.split(/\r?\n/), currentLineIdx)) {
-        return;
-      }
-
-      const { changed, text } = fixPipeDelimitedTable(pasted);
-      if (changed) {
-        e.preventDefault();
-        insertTextPreservingUndo(textarea, text);
-        syncEditorStateAfterChange();
-        showToast('Tabela Markdown corrigida automaticamente!');
-        return;
-      }
-
-      if (window.EditorLists) {
-        const listRes = window.EditorLists.handleListPaste(
-          textarea.value,
-          textarea.selectionStart,
-          textarea.selectionEnd,
-          pasted
-        );
-        if (listRes.handled) {
-          e.preventDefault();
-          applyEditorTextUpdate(textarea, listRes.text, listRes.selectionStart, listRes.selectionEnd);
-          syncEditorStateAfterChange();
-        }
-      }
-    });
-
-    // Suporte a listas inteligentes (Enter, Tab, Shift+Tab, Backspace/Delete) e atalho Ctrl+Shift+K
-    textarea.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        insertCodeBlock('');
-        return;
-      }
-
-      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && window.EditorLists) {
-        const res = window.EditorLists.handleListEnter(
-          textarea.value,
-          textarea.selectionStart,
-          textarea.selectionEnd
-        );
-        if (res.handled) {
-          e.preventDefault();
-          applyEditorTextUpdate(textarea, res.text, res.selectionStart, res.selectionEnd);
-          syncEditorStateAfterChange();
-          return;
-        }
-      }
-
-      if ((e.key === 'Backspace' || e.key === 'Delete') && window.EditorLists) {
-        const beforeLines = textarea.value.split('\n');
-        const beforeLineIdx = textarea.value.slice(0, textarea.selectionStart).split('\n').length - 1;
-        const wasList = Boolean(window.EditorLists.parseListLine(beforeLines[beforeLineIdx] || '')) ||
-          (beforeLineIdx > 0 && Boolean(window.EditorLists.parseListLine(beforeLines[beforeLineIdx - 1] || '')));
-        if (wasList) {
-          setTimeout(() => {
-            const curVal = textarea.value;
-            const curPos = textarea.selectionStart;
-            const curLineIdx = curVal.slice(0, curPos).split('\n').length - 1;
-            const renum = window.EditorLists.renumberOrderedLists(curVal, curLineIdx);
-            if (renum.changed) {
-              applyEditorTextUpdate(textarea, renum.text, curPos, curPos);
-              syncEditorStateAfterChange();
-            }
-          }, 0);
-        }
-      }
-
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        if (window.EditorLists) {
-          const res = window.EditorLists.handleListTab(
-            textarea.value,
-            textarea.selectionStart,
-            textarea.selectionEnd,
-            e.shiftKey
-          );
-          if (res.handled) {
-            applyEditorTextUpdate(textarea, res.text, res.selectionStart, res.selectionEnd);
-            syncEditorStateAfterChange();
-            return;
-          }
-        }
-
-        const start = textarea.selectionStart;
-        const end = textarea.selectionEnd;
-        const val = textarea.value;
-
-        if (e.shiftKey) {
-          // Shift + Tab (recuar 2 espaços)
-          const lineStart = val.lastIndexOf('\n', start - 1) + 1;
-          if (val.substring(lineStart, lineStart + 2) === '  ') {
-            textarea.value = val.substring(0, lineStart) + val.substring(lineStart + 2);
-            textarea.selectionStart = Math.max(lineStart, start - 2);
-            textarea.selectionEnd = Math.max(lineStart, end - 2);
-          } else if (val.charAt(lineStart) === ' ' || val.charAt(lineStart) === '\t') {
-            textarea.value = val.substring(0, lineStart) + val.substring(lineStart + 1);
-            textarea.selectionStart = Math.max(lineStart, start - 1);
-            textarea.selectionEnd = Math.max(lineStart, end - 1);
-          }
-        } else {
-          // Tab (inserir 2 espaços)
-          textarea.value = val.substring(0, start) + '  ' + val.substring(end);
-          textarea.selectionStart = textarea.selectionEnd = start + 2;
-        }
-
-        syncEditorStateAfterChange();
-      }
-    });
+    textarea.addEventListener('paste', handleEditorPaste);
+    textarea.addEventListener('keydown', handleEditorKeyDown);
   }
 
   setupEditorToolbar();
@@ -907,12 +1262,101 @@ function setupEventListeners() {
 
 function syncScroll() {
   if (globalState.viewMode !== 'split') return;
-  const textarea = document.getElementById('editorTextarea');
   const preview = document.getElementById('previewPane');
-  if (!textarea || !preview) return;
-
-  const pct = textarea.scrollTop / (textarea.scrollHeight - textarea.clientHeight || 1);
+  if (!preview) return;
+  const metrics = getEditorScrollMetrics();
+  const pct = metrics.scrollTop / (metrics.scrollHeight - metrics.clientHeight || 1);
   preview.scrollTop = pct * (preview.scrollHeight - preview.clientHeight);
+}
+
+const BRACKET_SECTION_REGEX = /^\[#{5,}\s+(.+?)\s*#*\s*\]\s*$/;
+const BRACKET_SECTION_OPEN_REGEX = /^\[#{5,}\s+(.+?)\s*$/;
+
+function extractBracketSections(content) {
+  const lines = String(content || '').split(/\r?\n/);
+  const items = [];
+  let inFence = false;
+  let fenceChar = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+      } else if (ch === fenceChar && /^\s*(`{3,}|~{3,})\s*$/.test(line)) {
+        inFence = false;
+        fenceChar = null;
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    const match = line.match(BRACKET_SECTION_REGEX) || line.match(BRACKET_SECTION_OPEN_REGEX);
+    if (match) {
+      const cleanTitle = match[1].replace(/\s*#+\s*$/, '').trim();
+      if (cleanTitle) {
+        items.push({
+          id: `section-line-${i}`,
+          text: cleanTitle,
+          rawLine: line.trim(),
+          lineIndex: i,
+          level: 1,
+          isBracketSection: true,
+        });
+      }
+    }
+  }
+  return items;
+}
+
+function mergeTocWithBracketSections(content, baseToc) {
+  const sections = extractBracketSections(content);
+  const stdItems = Array.isArray(baseToc) ? baseToc.map((item) => ({ ...item })) : [];
+  if (sections.length === 0) return stdItems;
+
+  // Mapeia lineIndex de headings ATX (#–######) em ordem, ignorando blocos cercados
+  const lines = String(content || '').split(/\r?\n/);
+  const atxLines = [];
+  let inFence = false;
+  let fenceChar = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+      } else if (ch === fenceChar && /^\s*(`{3,}|~{3,})\s*$/.test(line)) {
+        inFence = false;
+        fenceChar = null;
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(/^(#{1,6})\s+(.+)$/);
+    if (m) {
+      atxLines.push({ lineIndex: i, level: m[1].length, text: m[2].trim() });
+    }
+  }
+
+  let cursor = 0;
+  stdItems.forEach((item) => {
+    const foundIdx = atxLines.findIndex(
+      (h, idx) => idx >= cursor && h.level === item.level
+    );
+    if (foundIdx !== -1) {
+      item.lineIndex = atxLines[foundIdx].lineIndex;
+      cursor = foundIdx + 1;
+    } else {
+      item.lineIndex = Number.MAX_SAFE_INTEGER;
+    }
+  });
+
+  return [...stdItems, ...sections].sort((a, b) => a.lineIndex - b.lineIndex);
 }
 
 function renderDocument() {
@@ -923,8 +1367,9 @@ function renderDocument() {
   const content = activeTab ? activeTab.content : '';
 
   const parseFn = (window.ToolboxMarkdown && window.ToolboxMarkdown.parseMarkdown) || window.parseMarkdown;
-  const { html, toc } = parseFn(content, { highlight: true });
-  if (activeTab) activeTab.lastToc = toc || [];
+  const { html, toc: rawToc } = parseFn(content, { highlight: true });
+  const toc = mergeTocWithBracketSections(content, rawToc);
+  if (activeTab) activeTab.lastToc = toc;
   preview.innerHTML = html;
 
   renderTOC(toc);
@@ -942,7 +1387,7 @@ function renderTOC(toc) {
   }
 
   tocList.innerHTML = toc.map(item => `
-    <a href="#${item.id}" class="toc-item toc-level-${item.level}" onclick="scrollToHeading(event, '${item.id}')">
+    <a href="#${item.id}" class="toc-item toc-level-${item.level}${item.isBracketSection ? ' toc-item-section' : ''}" onclick="scrollToHeading(event, '${item.id}')">
       ${escapeHtml(item.text)}
     </a>
   `).join('');
@@ -952,58 +1397,77 @@ function scrollToHeading(e, id) {
   if (e) e.preventDefault();
 
   const activeTab = getActiveTab();
+  const headingItem = activeTab ? (activeTab.lastToc || []).find(h => h.id === id) : null;
 
   if (globalState.viewMode === 'reader' || globalState.viewMode === 'split') {
-    const el = document.getElementById(id);
     const pane = document.getElementById('previewPane');
+    let el = document.getElementById(id);
+    if (!el && headingItem && headingItem.isBracketSection && pane) {
+      const previewContent = document.getElementById('previewContent');
+      if (previewContent) {
+        const candidates = previewContent.querySelectorAll('p, div, h1, h2, h3, h4, h5, h6, li');
+        for (const node of candidates) {
+          if ((node.textContent || '').includes(headingItem.rawLine)) {
+            el = node;
+            break;
+          }
+        }
+      }
+    }
     if (el && pane) {
-      pane.scrollTo({
-        top: el.offsetTop - 20,
-        behavior: 'smooth'
-      });
+      if (typeof el.scrollIntoView === 'function' && headingItem && headingItem.isBracketSection) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        pane.scrollTo({
+          top: el.offsetTop - 20,
+          behavior: 'smooth'
+        });
+      }
     }
   }
 
   if (globalState.viewMode === 'editor' || globalState.viewMode === 'split') {
-    const textarea = document.getElementById('editorTextarea');
-    if (textarea && activeTab) {
-      const headingItem = (activeTab.lastToc || []).find(h => h.id === id);
-      const targetText = headingItem ? headingItem.text.trim().toLowerCase() : '';
-
-      const content = textarea.value;
+    if (activeTab) {
+      const content = getEditorValue();
       const lines = content.split(/\r?\n/);
       let targetLineIndex = -1;
-      let charPos = 0;
 
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
-        if (headingMatch) {
-          const matchText = headingMatch[2].trim();
-          if (headingItem && matchText === headingItem.text) {
-            targetLineIndex = i;
-            break;
-          }
-          if (targetText && matchText.toLowerCase() === targetText) {
-            targetLineIndex = i;
-            break;
+      if (headingItem && typeof headingItem.lineIndex === 'number' && headingItem.lineIndex < lines.length) {
+        targetLineIndex = headingItem.lineIndex;
+      } else {
+        const targetText = headingItem ? headingItem.text.trim().toLowerCase() : '';
+        for (let i = 0; i < lines.length; i++) {
+          const headingMatch = lines[i].match(/^(#{1,6})\s+(.+)$/);
+          if (headingMatch) {
+            const matchText = headingMatch[2].trim();
+            if (headingItem && matchText === headingItem.text) {
+              targetLineIndex = i;
+              break;
+            }
+            if (targetText && matchText.toLowerCase() === targetText) {
+              targetLineIndex = i;
+              break;
+            }
           }
         }
-        charPos += line.length + 1;
       }
 
       if (targetLineIndex !== -1) {
-        textarea.focus();
-        const lineLen = lines[targetLineIndex] ? lines[targetLineIndex].length : 0;
-        textarea.setSelectionRange(charPos, charPos + lineLen);
-
-        const totalLines = lines.length || 1;
-        const lineRatio = targetLineIndex / totalLines;
-        const targetScrollTop = lineRatio * (textarea.scrollHeight - textarea.clientHeight);
-        textarea.scrollTo({
-          top: targetScrollTop,
-          behavior: 'smooth'
-        });
+        if (cmEditor) {
+          cmEditor.scrollToLine(targetLineIndex);
+        } else {
+          const textarea = document.getElementById('editorTextarea');
+          if (textarea) {
+            let charPos = 0;
+            for (let i = 0; i < targetLineIndex; i++) charPos += lines[i].length + 1;
+            textarea.focus();
+            const lineLen = lines[targetLineIndex] ? lines[targetLineIndex].length : 0;
+            textarea.setSelectionRange(charPos, charPos + lineLen);
+            const totalLines = lines.length || 1;
+            const targetScrollTop = (targetLineIndex / totalLines) * (textarea.scrollHeight - textarea.clientHeight);
+            textarea.scrollTo({ top: targetScrollTop, behavior: 'smooth' });
+          }
+        }
       }
     }
   }
@@ -1133,9 +1597,9 @@ function openOrFocusFile(filename, filePath, content, mtime = 0) {
     activeTab.isDirty = false;
     activeTab.lastMtime = mtime;
     activeTab.pendingExternalContent = null;
+    activeTab.cmViewState = null;
 
-    const textarea = document.getElementById('editorTextarea');
-    if (textarea) textarea.value = content;
+    setEditorValue(content, { resetHistory: true });
 
     renderTabs();
     activateTab(activeTab.id);
@@ -1150,8 +1614,7 @@ async function handleSaveFile() {
   const activeTab = getActiveTab();
   if (!activeTab) return false;
 
-  const textarea = document.getElementById('editorTextarea');
-  if (textarea) activeTab.content = textarea.value;
+  activeTab.content = getEditorValue();
 
   try {
     if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_file_dialog) {
@@ -1201,8 +1664,7 @@ async function handleSaveFileAs() {
   const activeTab = getActiveTab();
   if (!activeTab) return;
 
-  const textarea = document.getElementById('editorTextarea');
-  if (textarea) activeTab.content = textarea.value;
+  activeTab.content = getEditorValue();
 
   try {
     if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_file_dialog) return;
@@ -1380,8 +1842,7 @@ function startFileWatcher() {
               activeTab.content = res.content;
               activeTab.savedContent = res.content;
               activeTab.lastMtime = info.mtime;
-              const textarea = document.getElementById('editorTextarea');
-              if (textarea) textarea.value = res.content;
+              setEditorValue(res.content);
               renderDocument();
               showToast('⚡ Documento atualizado em tempo real!');
             } else {
@@ -1419,8 +1880,7 @@ function applyExternalReload() {
     activeTab.isDirty = false;
     activeTab.pendingExternalContent = null;
 
-    const textarea = document.getElementById('editorTextarea');
-    if (textarea) textarea.value = activeTab.content;
+    setEditorValue(activeTab.content);
 
     dismissExternalBanner();
     renderDocument();
@@ -1456,11 +1916,11 @@ function escapeHtml(str) {
 }
 
 function syncEditorStateAfterChange() {
-  const textarea = document.getElementById('editorTextarea');
   const activeTab = getActiveTab();
-  if (!textarea || !activeTab) return;
+  if (!activeTab) return;
+  if (!cmEditor && !document.getElementById('editorTextarea')) return;
 
-  activeTab.content = textarea.value;
+  activeTab.content = getEditorValue();
   activeTab.isDirty = activeTab.content !== activeTab.savedContent;
 
   renderDocument();
@@ -1597,6 +2057,373 @@ function fixPipeDelimitedTable(rawText) {
   };
 }
 
+const CBDS_SEPARATOR_REGEX = /^={2,}(?:\s+={2,})*\s*$/;
+const CBDS_FOOTER_REGEX = /^\s*\d+\s+linha\(s\)\s+processada\(s\)\s*$/i;
+const CBDS_BLOCK_DIVIDER_REGEX = /^-{3,}\s*$/;
+
+function escapeMarkdownCell(value) {
+  return String(value || '')
+    .replace(/\|/g, '\\|')
+    .replace(/\r/g, '')
+    .replace(/\n/g, ' ');
+}
+
+/**
+ * Detecta e converte um ou mais blocos de retorno tabular do CBDS (largura fixa com régua `====`)
+ * para tabelas Markdown GFM preservando SQL (```sql) e rodapé (*N linha(s) processada(s)*).
+ * Usa fatiamento [starts[i], starts[i + 1]) para evitar truncamento em colunas com régua limitada a 108 chars.
+ * @param {string} rawText
+ * @returns {{ changed: boolean, text: string, blockCount: number }}
+ */
+function convertCbdsToMarkdownTable(rawText) {
+  if (!rawText || !rawText.includes('==')) {
+    return { changed: false, text: rawText, blockCount: 0 };
+  }
+
+  const lineEnding = rawText.includes('\r\n') ? '\r\n' : '\n';
+  const lines = rawText.split(/\r?\n/);
+  const blocks = [];
+  let searchFrom = 0;
+  let i = 1;
+
+  while (i < lines.length) {
+    const sepLine = lines[i];
+    if (!CBDS_SEPARATOR_REGEX.test(sepLine)) {
+      i += 1;
+      continue;
+    }
+
+    const starts = [];
+    const rulerRe = /=+/g;
+    let m;
+    while ((m = rulerRe.exec(sepLine)) !== null) {
+      starts.push(m.index);
+    }
+
+    // Exige pelo menos 2 colunas para nunca confundir títulos Setext (`===`)
+    const headerIdx = i - 1;
+    const headerLine = lines[headerIdx] || '';
+    if (starts.length < 2 || headerLine.trim().length === 0) {
+      i += 1;
+      continue;
+    }
+
+    const sliceRow = (rowLine) => {
+      const cells = [];
+      for (let c = 0; c < starts.length; c++) {
+        const startPos = starts[c];
+        const endPos = c + 1 < starts.length ? starts[c + 1] : undefined;
+        cells.push(escapeMarkdownCell(rowLine.slice(startPos, endPos).trim()));
+      }
+      return cells;
+    };
+
+    const headerCells = sliceRow(headerLine);
+    const dataRows = [];
+    let j = i + 1;
+    let footer = '';
+
+    while (j < lines.length) {
+      const cur = lines[j];
+      if (cur.trim().length === 0) {
+        // Permite pular linha em branco seguida de rodapé
+        if (j + 1 < lines.length && CBDS_FOOTER_REGEX.test(lines[j + 1])) {
+          footer = lines[j + 1].trim();
+          j += 2;
+        }
+        break;
+      }
+      if (CBDS_FOOTER_REGEX.test(cur)) {
+        footer = cur.trim();
+        j += 1;
+        break;
+      }
+      if (CBDS_BLOCK_DIVIDER_REGEX.test(cur)) {
+        break;
+      }
+      dataRows.push(sliceRow(cur));
+      j += 1;
+    }
+
+    if (dataRows.length === 0) {
+      i += 1;
+      continue;
+    }
+
+    // Captura query SQL opcional imediatamente acima do cabeçalho
+    const sqlCandidates = [];
+    for (let k = headerIdx - 1; k >= searchFrom; k--) {
+      const prev = lines[k];
+      if (prev.trim().length === 0 || CBDS_BLOCK_DIVIDER_REGEX.test(prev)) {
+        if (sqlCandidates.length > 0) break;
+        continue;
+      }
+      sqlCandidates.unshift(prev.trim());
+    }
+    const sqlText = sqlCandidates.join(lineEnding).trim();
+
+    const parts = [];
+    if (sqlText) {
+      parts.push(`\`\`\`sql${lineEnding}${sqlText}${lineEnding}\`\`\``);
+    }
+
+    const mdLines = [
+      `| ${headerCells.join(' | ')} |`,
+      `| ${headerCells.map(() => '---').join(' | ')} |`,
+      ...dataRows.map((row) => `| ${row.join(' | ')} |`),
+    ];
+    parts.push(mdLines.join(lineEnding));
+
+    if (footer) {
+      parts.push(`*${footer}*`);
+    }
+
+    blocks.push(parts.join(`${lineEnding}${lineEnding}`));
+    searchFrom = j;
+    i = j + 1;
+  }
+
+  if (blocks.length === 0) {
+    return { changed: false, text: rawText, blockCount: 0 };
+  }
+
+  const separator = `${lineEnding}${lineEnding}---${lineEnding}${lineEnding}`;
+  return {
+    changed: true,
+    text: blocks.join(separator),
+    blockCount: blocks.length,
+  };
+}
+
+// ─────────────────────── Explorador de Arquivos (#317) ───────────────────────
+
+function applySidebarSplitRatio(ratio) {
+  const safe = Math.max(0.15, Math.min(0.85, Number(ratio) || 0.45));
+  globalState.sidebarSplitRatio = safe;
+  const explorerPane = document.getElementById('fileExplorerPane');
+  if (explorerPane && !explorerPane.classList.contains('hidden')) {
+    explorerPane.style.height = `${Math.round(safe * 100)}%`;
+  }
+}
+
+function updateExplorerVisibility() {
+  const pane = document.getElementById('fileExplorerPane');
+  const splitter = document.getElementById('sidebarSplitter');
+  const hasFolder = Boolean(globalState.openedFolder);
+  if (pane) pane.classList.toggle('hidden', !hasFolder);
+  if (splitter) splitter.classList.toggle('hidden', !hasFolder);
+  if (hasFolder) {
+    applySidebarSplitRatio(globalState.sidebarSplitRatio);
+  }
+  const mdBtn = document.getElementById('btnToggleMdOnly');
+  if (mdBtn) {
+    mdBtn.classList.toggle('is-active', Boolean(globalState.explorerMdOnly));
+  }
+}
+
+function setupSidebarSplitter() {
+  const splitter = document.getElementById('sidebarSplitter');
+  const sidebar = document.getElementById('tocSidebar');
+  if (!splitter || !sidebar) return;
+
+  let dragging = false;
+  splitter.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    dragging = true;
+    splitter.classList.add('dragging');
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const rect = sidebar.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ratio = (e.clientY - rect.top) / rect.height;
+    applySidebarSplitRatio(ratio);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    splitter.classList.remove('dragging');
+    scheduleSessionSave(150);
+  });
+}
+
+async function handleOpenFolder() {
+  try {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.open_folder_dialog) {
+      return;
+    }
+    const res = await window.pywebview.api.open_folder_dialog(globalState.explorerMdOnly);
+    if (res && res.success && res.path) {
+      globalState.openedFolder = res.path;
+      explorerTree = Array.isArray(res.tree) ? res.tree : [];
+      explorerExpandedDirs = new Set();
+      const nameEl = document.getElementById('explorerFolderName');
+      const titleEl = document.getElementById('explorerFolderTitle');
+      if (nameEl) nameEl.textContent = res.name || res.path;
+      if (titleEl) titleEl.title = res.path;
+      updateExplorerVisibility();
+      renderFileTree();
+      scheduleSessionSave(150);
+    } else if (res && res.error && !res.cancelled) {
+      showToast(res.error);
+    }
+  } catch (err) {
+    console.error('Erro ao abrir pasta:', err);
+  }
+}
+
+async function loadFolderTree(folderPath, { silent = false } = {}) {
+  if (!folderPath) return;
+  try {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.list_folder) {
+      return;
+    }
+    const res = await window.pywebview.api.list_folder(folderPath, globalState.explorerMdOnly);
+    if (res && res.success) {
+      globalState.openedFolder = res.path;
+      explorerTree = Array.isArray(res.tree) ? res.tree : [];
+      const nameEl = document.getElementById('explorerFolderName');
+      const titleEl = document.getElementById('explorerFolderTitle');
+      if (nameEl) nameEl.textContent = res.name || res.path;
+      if (titleEl) titleEl.title = res.path;
+      updateExplorerVisibility();
+      renderFileTree();
+    } else if (!silent && res && res.error) {
+      showToast(res.error);
+    } else if (silent) {
+      globalState.openedFolder = '';
+      explorerTree = [];
+      updateExplorerVisibility();
+    }
+  } catch (err) {
+    if (!silent) console.error('Erro ao listar pasta:', err);
+  }
+}
+
+async function refreshExplorerFolder() {
+  if (!globalState.openedFolder) return;
+  await loadFolderTree(globalState.openedFolder);
+  showToast('Árvore de arquivos atualizada.');
+}
+
+async function toggleExplorerMdOnly() {
+  globalState.explorerMdOnly = !globalState.explorerMdOnly;
+  updateExplorerVisibility();
+  if (globalState.openedFolder) {
+    await loadFolderTree(globalState.openedFolder);
+  }
+  scheduleSessionSave(150);
+}
+
+function handleCloseFolder() {
+  globalState.openedFolder = '';
+  explorerTree = [];
+  explorerExpandedDirs = new Set();
+  const filterInput = document.getElementById('explorerFilterInput');
+  if (filterInput) filterInput.value = '';
+  updateExplorerVisibility();
+  renderFileTree();
+  scheduleSessionSave(150);
+}
+
+function filterTreeNodes(nodes, query) {
+  if (!query) return nodes;
+  const q = query.toLowerCase();
+  const result = [];
+  for (const node of nodes || []) {
+    if (node.type === 'dir') {
+      const children = filterTreeNodes(node.children || [], q);
+      if (children.length > 0 || node.name.toLowerCase().includes(q)) {
+        result.push({ ...node, children });
+      }
+    } else if (node.name.toLowerCase().includes(q)) {
+      result.push(node);
+    }
+  }
+  return result;
+}
+
+function renderFileTree() {
+  const container = document.getElementById('fileTreeList');
+  if (!container) return;
+
+  const filterInput = document.getElementById('explorerFilterInput');
+  const query = filterInput ? filterInput.value.trim() : '';
+  const visibleNodes = filterTreeNodes(explorerTree, query);
+
+  if (!visibleNodes || visibleNodes.length === 0) {
+    container.innerHTML = '<div class="file-tree-empty">Nenhum arquivo encontrado.</div>';
+    return;
+  }
+
+  const activeTab = getActiveTab();
+  const activePath = activeTab && activeTab.filePath ? activeTab.filePath.toLowerCase() : '';
+  const rows = [];
+
+  const renderNodes = (nodes, depth) => {
+    for (const node of nodes) {
+      const padLeft = 6 + depth * 12;
+      if (node.type === 'dir') {
+        const isExpanded = Boolean(query) || explorerExpandedDirs.has(node.path);
+        const iconName = isExpanded ? 'chevron-down' : 'chevron-right';
+        rows.push(
+          `<div class="file-tree-row file-tree-dir" role="treeitem" aria-expanded="${isExpanded}" style="padding-left:${padLeft}px" data-dir-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}">` +
+            `<span data-icon="${iconName}"></span>` +
+            `<span class="file-tree-label">${escapeHtml(node.name)}</span>` +
+          `</div>`
+        );
+        if (isExpanded) {
+          renderNodes(node.children || [], depth + 1);
+        }
+      } else {
+        const isActive = activePath && node.path.toLowerCase() === activePath;
+        rows.push(
+          `<div class="file-tree-row file-tree-file${isActive ? ' is-active' : ''}" role="treeitem" style="padding-left:${padLeft + 14}px" data-file-path="${escapeHtml(node.path)}" data-file-name="${escapeHtml(node.name)}" title="${escapeHtml(node.path)}">` +
+            `<span data-icon="file-text"></span>` +
+            `<span class="file-tree-label">${escapeHtml(node.name)}</span>` +
+          `</div>`
+        );
+      }
+    }
+  };
+
+  renderNodes(visibleNodes, 0);
+  container.innerHTML = rows.join('');
+
+  container.onclick = async (e) => {
+    const dirRow = e.target.closest('[data-dir-path]');
+    if (dirRow) {
+      const dPath = dirRow.getAttribute('data-dir-path');
+      if (explorerExpandedDirs.has(dPath)) explorerExpandedDirs.delete(dPath);
+      else explorerExpandedDirs.add(dPath);
+      renderFileTree();
+      return;
+    }
+    const fileRow = e.target.closest('[data-file-path]');
+    if (fileRow) {
+      const fPath = fileRow.getAttribute('data-file-path');
+      const fName = fileRow.getAttribute('data-file-name');
+      const existing = tabs.find(t => t.filePath && t.filePath.toLowerCase() === fPath.toLowerCase());
+      if (existing) {
+        activateTab(existing.id);
+        return;
+      }
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.read_file) {
+        const res = await window.pywebview.api.read_file(fPath);
+        if (res && res.success) {
+          openOrFocusFile(res.filename || fName, res.path || fPath, res.content, res.mtime || 0);
+        } else if (res && res.error) {
+          showToast(res.error);
+        }
+      }
+    }
+  };
+
+  if (window.renderIcons) window.renderIcons(container);
+}
+
 const CODE_BLOCK_LANGUAGES = [
   { id: 'sql', label: 'SQL' },
   { id: 'json', label: 'JSON' },
@@ -1675,8 +2502,36 @@ const EDITOR_INSERT_SPECS = {
  * @param {object} spec
  */
 function applyEditorInsert(spec) {
+  if (!spec) return;
+  if (cmEditor) {
+    cmEditor.focus();
+    const sel = cmEditor.getSelection();
+    const start = sel.start;
+    const end = sel.end;
+    const value = cmEditor.getValue();
+    const selected = value.substring(start, end);
+
+    const needsLeadingNewline = spec.block && start > 0 && value[start - 1] !== '\n';
+    const needsTrailingNewline = spec.block && end < value.length && value[end] !== '\n';
+
+    const body = selected
+      ? (spec.transformSelection ? spec.transformSelection(selected) : selected)
+      : spec.placeholder;
+
+    const prefix = (needsLeadingNewline ? '\n' : '') + spec.before;
+    const suffix = spec.after + (needsTrailingNewline ? '\n' : '');
+    const insertion = prefix + body + suffix;
+
+    cmEditor.replaceSelection(insertion);
+    const contentStart = start + prefix.length;
+    const contentEnd = contentStart + body.length;
+    cmEditor.setSelection(selected ? contentEnd : contentStart, contentEnd);
+    syncEditorStateAfterChange();
+    return;
+  }
+
   const textarea = document.getElementById('editorTextarea');
-  if (!textarea || !spec) return;
+  if (!textarea) return;
 
   textarea.focus();
   const start = textarea.selectionStart;
@@ -1705,6 +2560,28 @@ function applyEditorInsert(spec) {
 }
 
 function insertLinkAction() {
+  if (cmEditor) {
+    cmEditor.focus();
+    const sel = cmEditor.getSelection();
+    const selected = cmEditor.getValue().substring(sel.start, sel.end);
+    if (!selected) {
+      applyEditorInsert({ before: '[', after: '](https://exemplo.com)', placeholder: 'Texto do Link', block: false });
+      return;
+    }
+    if (/^https?:\/\/\S+$/i.test(selected.trim())) {
+      const url = selected.trim();
+      cmEditor.replaceSelection(`[Texto do Link](${url})`);
+      cmEditor.setSelection(sel.start + 1, sel.start + 1 + 'Texto do Link'.length);
+    } else {
+      const defaultUrl = 'https://exemplo.com';
+      cmEditor.replaceSelection(`[${selected}](${defaultUrl})`);
+      const urlStart = sel.start + selected.length + 3;
+      cmEditor.setSelection(urlStart, urlStart + defaultUrl.length);
+    }
+    syncEditorStateAfterChange();
+    return;
+  }
+
   const textarea = document.getElementById('editorTextarea');
   if (!textarea) return;
 
@@ -1739,6 +2616,29 @@ function insertLinkAction() {
  * @param {string} language - Identificador da linguagem (ex.: 'sql', 'json', '')
  */
 function insertCodeBlock(language = '') {
+  if (cmEditor) {
+    cmEditor.focus();
+    const sel = cmEditor.getSelection();
+    const start = sel.start;
+    const end = sel.end;
+    const value = cmEditor.getValue();
+    const selected = value.substring(start, end);
+
+    const fence = selected.includes('```') ? '~~~~' : '```';
+    const leadingNewline = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+    const trailingNewline = end < value.length && value[end] !== '\n' ? '\n' : '';
+    const openLine = `${fence}${language}\n`;
+    const closeLine = selected.endsWith('\n') ? fence : `\n${fence}`;
+    const insertion = `${leadingNewline}${openLine}${selected}${closeLine}${trailingNewline}`;
+
+    cmEditor.replaceSelection(insertion);
+    const innerStart = start + leadingNewline.length + openLine.length;
+    const cursorPos = innerStart + selected.length;
+    cmEditor.setSelection(cursorPos, cursorPos);
+    syncEditorStateAfterChange();
+    return;
+  }
+
   const textarea = document.getElementById('editorTextarea');
   if (!textarea) return;
 
@@ -1875,4 +2775,17 @@ window.dismissCloseConfirmModal = dismissCloseConfirmModal;
 window.applyEditorInsert = applyEditorInsert;
 window.insertCodeBlock = insertCodeBlock;
 window.fixPipeDelimitedTable = fixPipeDelimitedTable;
+window.convertCbdsToMarkdownTable = convertCbdsToMarkdownTable;
+window.extractBracketSections = extractBracketSections;
+window.mergeTocWithBracketSections = mergeTocWithBracketSections;
+window.toggleWrapMode = toggleWrapMode;
+window.handleEditorThemeChange = handleEditorThemeChange;
+window.openEditorThemeModal = openEditorThemeModal;
+window.closeEditorThemeModal = closeEditorThemeModal;
+window.resetEditorThemeDracula = resetEditorThemeDracula;
+window.handleOpenFolder = handleOpenFolder;
+window.handleCloseFolder = handleCloseFolder;
+window.refreshExplorerFolder = refreshExplorerFolder;
+window.toggleExplorerMdOnly = toggleExplorerMdOnly;
+window.renderFileTree = renderFileTree;
 window.CODE_BLOCK_LANGUAGES = CODE_BLOCK_LANGUAGES;

@@ -25,6 +25,9 @@
         <button type="button" class="btn btn-secondary btn-sm" onclick="handleOpenFile()" title="Abrir Arquivo .md (Ctrl+O)">
           <span data-icon="folder-open"></span> Abrir
         </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnOpenFolder" onclick="handleOpenFolder()" title="Abrir Pasta no Explorador">
+          <span data-icon="folder-plus"></span> Abrir Pasta
+        </button>
         <button type="button" class="btn btn-primary btn-sm" onclick="handleSaveFile()" title="Salvar Arquivo (Ctrl+S)">
           <span data-icon="save"></span> Salvar
         </button>
@@ -132,20 +135,51 @@
 
     <!-- Main Layout (TOC + Editor + Preview) -->
     <main id="mainLayout" class="main-layout layout-split">
-      <!-- Table of Contents Sidebar (Retrátil) -->
+      <!-- Table of Contents & File Explorer Sidebar (Retrátil) -->
       <aside id="tocSidebar" class="toc-sidebar">
-        <div class="toc-header" onclick="toggleTocCollapse()" title="Recolher / Expandir Sumário">
-          <div class="toc-title">
-            <span data-icon="list"></span>
-            <span class="toc-title-text">Sumário</span>
+        <!-- Explorador de Arquivos (visível apenas quando há pasta aberta) -->
+        <div id="fileExplorerPane" class="file-explorer-pane hidden">
+          <div class="explorer-header">
+            <div class="explorer-title" id="explorerFolderTitle" title="Pasta aberta">
+              <span data-icon="folder-open"></span>
+              <span id="explorerFolderName" class="explorer-folder-name">Pasta</span>
+            </div>
+            <div class="explorer-actions">
+              <button type="button" class="btn-icon-subtle" id="btnToggleMdOnly" onclick="toggleExplorerMdOnly()" title="Mostrar apenas Markdown (.md) / Todos os arquivos de texto">
+                <span class="explorer-filter-badge">.md</span>
+              </button>
+              <button type="button" class="btn-icon-subtle" id="btnRefreshFolder" onclick="refreshExplorerFolder()" title="Atualizar árvore de arquivos">
+                <span data-icon="refresh-cw"></span>
+              </button>
+              <button type="button" class="btn-icon-subtle" id="btnCloseFolder" onclick="handleCloseFolder()" title="Fechar pasta">
+                ✕
+              </button>
+            </div>
           </div>
-          <button type="button" class="btn-icon-subtle" id="btnToggleToc">
-            <span data-icon="chevron-left" id="tocIconToggle"></span>
-          </button>
+          <div class="explorer-search">
+            <input type="text" id="explorerFilterInput" class="explorer-filter-input" placeholder="Filtrar arquivos..." oninput="renderFileTree()" autocomplete="off">
+          </div>
+          <div id="fileTreeList" class="file-tree-list" role="tree" aria-label="Explorador de Arquivos">
+            <!-- Renderizado dinamicamente via JS -->
+          </div>
         </div>
-        <nav id="tocList" class="toc-list">
-          <!-- Heading links rendered here -->
-        </nav>
+
+        <div id="sidebarSplitter" class="sidebar-splitter hidden" role="separator" aria-orientation="horizontal" title="Arraste para redimensionar"></div>
+
+        <div id="tocPane" class="toc-pane">
+          <div class="toc-header" onclick="toggleTocCollapse()" title="Recolher / Expandir Sumário">
+            <div class="toc-title">
+              <span data-icon="list"></span>
+              <span class="toc-title-text">Sumário</span>
+            </div>
+            <button type="button" class="btn-icon-subtle" id="btnToggleToc">
+              <span data-icon="chevron-left" id="tocIconToggle"></span>
+            </button>
+          </div>
+          <nav id="tocList" class="toc-list">
+            <!-- Heading links rendered here -->
+          </nav>
+        </div>
       </aside>
 
       <!-- Editor Pane -->
@@ -228,7 +262,28 @@
               </div>
             </div>
           </div>
+          <span class="editor-toolbar-sep" aria-hidden="true"></span>
+          <div class="editor-toolbar-group" role="group" aria-label="Quebra de linha">
+            <button type="button" class="editor-toolbar-btn is-active" id="btnWrapTotal" onclick="toggleWrapMode('total')" aria-pressed="true" title="Quebra de linha em todo o editor (desative para scroll horizontal livre)">
+              Total
+            </button>
+            <button type="button" class="editor-toolbar-btn" id="btnWrapTables" onclick="toggleWrapMode('tables')" aria-pressed="false" title="Quebra de linha no texto, mantendo linhas de tabela GFM sem quebra">
+              Tabelas
+            </button>
+          </div>
+          <span class="editor-toolbar-sep" aria-hidden="true"></span>
+          <div class="editor-toolbar-group" role="group" aria-label="Tema do editor">
+            <select id="editorThemeSelect" class="editor-theme-select" onchange="handleEditorThemeChange(this.value)" aria-label="Tema do editor" title="Tema exclusivo do modo Editor">
+              <option value="m3">Padrão M3</option>
+              <option value="dracula">Dracula</option>
+              <option value="custom">Customizado</option>
+            </select>
+            <button type="button" class="editor-toolbar-btn" id="btnCustomizeEditorTheme" onclick="openEditorThemeModal()" title="Personalizar Tema do Editor (Dracula)">
+              Cores
+            </button>
+          </div>
         </div>
+        <div id="codeMirrorHost" class="cm-editor-host"></div>
         <textarea id="editorTextarea" class="editor-textarea" placeholder="Digite ou cole markdown aqui..."></textarea>
       </section>
 
@@ -239,6 +294,28 @@
         </article>
       </section>
     </main>
+
+    <!-- Modal de Personalização do Tema do Editor (Dracula) -->
+    <div id="modalEditorTheme" class="modal-overlay" style="display: none;">
+      <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+          <div class="modal-title">
+            <span data-icon="code-2"></span>
+            <span>Personalizar Tema do Editor</span>
+          </div>
+          <button type="button" class="btn-close-icon" onclick="closeEditorThemeModal()" aria-label="Fechar">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="editorThemeColorGrid" class="cm-color-grid">
+            <!-- Populated dynamically from CM_THEME_TOKENS -->
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="resetEditorThemeDracula()">Restaurar Dracula Padrão</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="closeEditorThemeModal()">Concluir</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Bottom Status Bar -->
     <footer class="status-bar">
@@ -260,6 +337,7 @@
   <script src="icons.js?v=1.8.1"></script>
   <script src="vendor/markdown-field.js" onerror="this.onerror=null;this.src='../../shared/ui/markdown/markdown-field.js';"></script>
   <script src="vendor/marked_parser.js?v=1.8.1"></script>
+  <script src="vendor/codemirror.bundle.js?v=1.8.1"></script>
   <script src="editor-lists.js?v=1.8.1"></script>
   <script src="app.js?v=1.8.1"></script>
 </body>

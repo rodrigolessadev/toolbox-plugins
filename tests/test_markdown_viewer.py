@@ -991,6 +991,207 @@ def test_copy_code_failure_shows_error_toast_and_css_alignment():
     assert ".tb-btn-copy-code.tb-copied" in style_css
 
 
+def _run_app_js_vm(body_js: str) -> dict:
+    app_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").as_posix()
+    script = f"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync({json.dumps(app_js)}, 'utf8');
+    const ctx = {{
+      window: {{}},
+      document: {{
+        addEventListener() {{}},
+        getElementById() {{ return null; }},
+        querySelectorAll() {{ return []; }},
+        documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}}, removeProperty() {{}} }} }},
+      }},
+      localStorage: {{ getItem() {{ return null; }}, setItem() {{}} }},
+      navigator: {{}},
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+    }};
+    ctx.window = ctx;
+    vm.runInNewContext(src, ctx);
+    const window = ctx.window;
+    {body_js}
+    """
+    return _run_node(script)
+
+
+def test_convert_cbds_to_markdown_table_single_long_varchar_and_escapes():
+    """Valida conversão CBDS (#314): SQL, rodapé, coluna longa (>108 chars), (NULO) e escape de pipe."""
+    body_js = r"""
+    const longVal = 'X'.repeat(180);
+    const col1Hdr = 'id'.padEnd(10);
+    const col2Hdr = 'descricao'.padEnd(257);
+    const col3Hdr = 'obs';
+    const ruler = '='.repeat(8) + '  ' + '='.repeat(108) + ' '.repeat(149) + '===';
+    const row1 = '1'.padEnd(10) + longVal.padEnd(257) + '(NULO)';
+    const row2 = '2'.padEnd(10) + 'valor|com|pipe'.padEnd(257) + 'ok';
+    const raw = [
+      'select * from teste',
+      '',
+      col1Hdr + col2Hdr + col3Hdr,
+      ruler,
+      row1,
+      row2,
+      '2 linha(s) processada(s)',
+    ].join('\n');
+    const res = window.convertCbdsToMarkdownTable(raw);
+    console.log(JSON.stringify({ res, longValLen: longVal.length }));
+    """
+    out = _run_app_js_vm(body_js)
+    res = out["res"]
+    assert res["changed"] is True
+    assert res["blockCount"] == 1
+    assert "```sql\nselect * from teste\n```" in res["text"]
+    assert "X" * 180 in res["text"]
+    assert "(NULO)" in res["text"]
+    assert r"valor\|com\|pipe" in res["text"]
+    assert "*2 linha(s) processada(s)*" in res["text"]
+
+
+def test_convert_cbds_multiple_blocks_and_setext_guard():
+    """Valida múltiplos blocos separados por --- e ausência de falso positivo em títulos Setext."""
+    body_js = r"""
+    const multi = [
+      'select * from t1',
+      'a   b',
+      '==  ==',
+      '1   2',
+      '1 linha(s) processada(s)',
+      '---',
+      'select * from t2',
+      'c   d',
+      '==  ==',
+      '3   4',
+      '1 linha(s) processada(s)',
+    ].join('\n');
+    const setext = 'Meu Título\n==========\n\nParágrafo normal.';
+    console.log(JSON.stringify({
+      multi: window.convertCbdsToMarkdownTable(multi),
+      setext: window.convertCbdsToMarkdownTable(setext),
+    }));
+    """
+    out = _run_app_js_vm(body_js)
+    assert out["multi"]["changed"] is True
+    assert out["multi"]["blockCount"] == 2
+    assert "\n\n---\n\n" in out["multi"]["text"]
+    assert out["setext"]["changed"] is False
+    assert out["setext"]["blockCount"] == 0
+
+
+def test_bracket_sections_toc_merging_and_fenced_guard():
+    """Valida seções [######### ... #########] (#318), ordem com ATX e guarda de blocos cercados."""
+    body_js = r"""
+    const doc = [
+      '# Introdução',
+      '[######### IDENTIFICAÇÃO #########]',
+      '## Detalhes',
+      '```text',
+      '[######### DENTRO DE BLOCO #########]',
+      '```',
+      '~~~md',
+      '[##### DENTRO DE TIL #####]',
+      '~~~',
+      '[######### IMPACTO NO CLIENTE, SEVERIDADE E JUSTIFICATIVA #########]',
+      '[######### DETALHAMENTO EM FORMATO PASSO A PASSO DA SITUAÇÃO NO CLIENTE #########]',
+      '### Encerramento',
+    ].join('\n');
+    const baseToc = [
+      { id: 'introducao', text: 'Introdução', level: 1 },
+      { id: 'detalhes', text: 'Detalhes', level: 2 },
+      { id: 'encerramento', text: 'Encerramento', level: 3 },
+    ];
+    const sections = window.extractBracketSections(doc);
+    const merged = window.mergeTocWithBracketSections(doc, baseToc);
+    console.log(JSON.stringify({ sections, merged }));
+    """
+    out = _run_app_js_vm(body_js)
+    assert [s["text"] for s in out["sections"]] == [
+        "IDENTIFICAÇÃO",
+        "IMPACTO NO CLIENTE, SEVERIDADE E JUSTIFICATIVA",
+        "DETALHAMENTO EM FORMATO PASSO A PASSO DA SITUAÇÃO NO CLIENTE",
+    ]
+    assert [m["text"] for m in out["merged"]] == [
+        "Introdução",
+        "IDENTIFICAÇÃO",
+        "Detalhes",
+        "IMPACTO NO CLIENTE, SEVERIDADE E JUSTIFICATIVA",
+        "DETALHAMENTO EM FORMATO PASSO A PASSO DA SITUAÇÃO NO CLIENTE",
+        "Encerramento",
+    ]
+
+    style_css = (ROOT / "plugins" / "markdown-viewer" / "ui" / "style.css").read_text(encoding="utf-8")
+    assert ".toc-level-5" in style_css
+    assert ".toc-level-6" in style_css
+    assert ".toc-item-section" in style_css
+
+
+def test_list_directory_tree_filtering_sorting_and_ignores(tmp_path: Path):
+    """Valida Explorador de Arquivos (#317): filtros md_only, ordenação e diretórios ignorados."""
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guia.md").write_text("# Guia", encoding="utf-8")
+    (tmp_path / "alpha.txt").write_text("texto", encoding="utf-8")
+    (tmp_path / "zeta.md").write_text("# Zeta", encoding="utf-8")
+    (tmp_path / "Beta.MD").write_text("# Beta", encoding="utf-8")
+    (tmp_path / "binario.exe").write_bytes(b"mz")
+    for ignored in (".git", "node_modules", "__pycache__", "dist", ".venv", "venv"):
+        d = tmp_path / ignored
+        d.mkdir()
+        (d / "ignorado.md").write_text("# Ignorado", encoding="utf-8")
+
+    res_md = md_domain.list_directory_tree(str(tmp_path), md_only=True)
+    assert res_md["success"] is True
+    names_md = [n["name"] for n in res_md["tree"]]
+    assert names_md == ["docs", "Beta.MD", "zeta.md"]
+    assert res_md["tree"][0]["type"] == "dir"
+    assert [c["name"] for c in res_md["tree"][0]["children"]] == ["guia.md"]
+
+    res_all = md_domain.list_directory_tree(str(tmp_path), md_only=False)
+    assert res_all["success"] is True
+    names_all = [n["name"] for n in res_all["tree"]]
+    assert names_all == ["docs", "alpha.txt", "Beta.MD", "zeta.md"]
+
+    assert md_domain.list_directory_tree("")["success"] is False
+    assert md_domain.list_directory_tree(str(tmp_path / "inexistente"))["success"] is False
+    assert md_domain.list_directory_tree(str(tmp_path / "zeta.md"))["success"] is False
+
+
+def test_codemirror6_bundle_dracula_wrap_modes_and_explorer_ui():
+    """Valida bundle offline CM6, tema Dracula customizável, botões Total/Tabelas e Explorador na UI."""
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    bundle = ui_dir / "vendor" / "codemirror.bundle.js"
+    wrapper = ui_dir / "vendor" / "cm-editor.js"
+    assert bundle.is_file() and bundle.stat().st_size > 100_000
+    assert wrapper.is_file()
+
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    assert "vendor/codemirror.bundle.js" in html
+    assert "https://cdn." not in html and "https://unpkg.com" not in html
+    assert 'id="btnWrapTotal"' in html
+    assert 'id="btnWrapTables"' in html
+    assert 'id="editorThemeSelect"' in html
+    assert 'id="modalEditorTheme"' in html
+    assert 'id="btnOpenFolder"' in html
+    assert 'id="fileExplorerPane"' in html
+    assert 'id="sidebarSplitter"' in html
+    assert 'id="tocPane"' in html
+
+    for var_name in (
+        "--cm-bg", "--cm-fg", "--cm-selection", "--cm-caret",
+        "--cm-heading", "--cm-link", "--cm-code", "--cm-strong",
+        "--cm-em", "--cm-table", "--cm-comment", "--cm-keyword",
+    ):
+        assert var_name in css
+    assert ".cm-no-wrap-table-line" in css
+    assert '[data-editor-theme="dracula"]' in css
+
+
+
 
 
 
