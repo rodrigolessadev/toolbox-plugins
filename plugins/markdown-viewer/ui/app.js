@@ -13,11 +13,15 @@ let globalState = {
   isTocCollapsed: false,
   theme: 'dark',
   wrapMode: 'total', // 'total' | 'tables' | 'none'
-  editorTheme: 'dracula', // 'm3' | 'dracula' | 'custom'
+  focusMode: false,
+  editorTheme: 'dracula', // 'm3' | 'dracula' | 'custom' | 'imported:<id>'
   openedFolder: '',
   sidebarSplitRatio: 0.45,
   explorerMdOnly: true,
 };
+
+let isSyncingScroll = false;
+let currentCursorStatus = { line: 1, col: 1, selectedLength: 0, cursorCount: 1 };
 
 let cmEditor = null;
 let explorerTree = [];
@@ -121,12 +125,376 @@ function initEditorThemeAndWrap() {
   if (savedWrap === 'total' || savedWrap === 'tables' || savedWrap === 'none') {
     globalState.wrapMode = savedWrap;
   }
+  globalState.focusMode = localStorage.getItem('mdv_focus_mode') === 'true';
+  refreshEditorThemeSelect();
   const savedEditorTheme = localStorage.getItem('mdv_editor_theme');
-  if (savedEditorTheme === 'm3' || savedEditorTheme === 'dracula' || savedEditorTheme === 'custom') {
+  if (
+    savedEditorTheme === 'm3' ||
+    savedEditorTheme === 'dracula' ||
+    savedEditorTheme === 'custom' ||
+    (savedEditorTheme && savedEditorTheme.startsWith('imported:'))
+  ) {
     globalState.editorTheme = savedEditorTheme;
   }
   applyEditorTheme(globalState.editorTheme);
   updateWrapModeButtons();
+  updateFocusModeButton();
+}
+
+function updateFocusModeButton() {
+  const btn = document.getElementById('btnFocusMode');
+  if (btn) {
+    btn.classList.toggle('is-active', Boolean(globalState.focusMode));
+    btn.setAttribute('aria-pressed', String(Boolean(globalState.focusMode)));
+  }
+}
+
+function toggleFocusMode() {
+  globalState.focusMode = !globalState.focusMode;
+  localStorage.setItem('mdv_focus_mode', String(globalState.focusMode));
+  if (cmEditor && typeof cmEditor.setFocusMode === 'function') {
+    cmEditor.setFocusMode(globalState.focusMode);
+  }
+  updateFocusModeButton();
+  showToast(globalState.focusMode ? 'Modo Foco ativado.' : 'Modo Foco desativado.');
+}
+
+// ─────────────────────── Importação / Exportação de Temas (#328) ───────────────────────
+
+const IMPORTED_THEMES_STORAGE_KEY = 'md_viewer_imported_themes';
+const SAFE_HEX_COLOR_RE = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const SAFE_RGB_COLOR_RE = /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i;
+
+const M3_LIGHT_EDITOR_DEFAULTS = {
+  bg: '#ffffff',
+  fg: '#1f2937',
+  selection: 'rgba(59, 130, 246, 0.22)',
+  caret: '#2563eb',
+  heading: '#1d4ed8',
+  link: '#0284c7',
+  code: '#047857',
+  strong: '#b45309',
+  em: '#4b5563',
+  table: '#0369a1',
+  comment: '#6b7280',
+  keyword: '#7c3aed',
+};
+
+function isSafeCssColor(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64) return false;
+  return SAFE_HEX_COLOR_RE.test(trimmed) || SAFE_RGB_COLOR_RE.test(trimmed);
+}
+
+/**
+ * Remove comentários (// e /* *\/) e trailing commas de JSONC (comum em temas VS Code)
+ * preservando strings literais intactas, sem uso de eval.
+ */
+function stripJsonCommentsAndTrailingCommas(raw) {
+  const src = String(raw || '');
+  let out = '';
+  let inString = false;
+  let escape = false;
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inString) {
+      out += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === '\\') {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') i += 1;
+      if (i < src.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function findVsCodeTokenColor(tokenColors, scopeCandidates) {
+  if (!Array.isArray(tokenColors)) return null;
+  for (const targetScope of scopeCandidates) {
+    for (const rule of tokenColors) {
+      if (!rule || !rule.settings || !rule.settings.foreground) continue;
+      const fg = rule.settings.foreground;
+      if (!isSafeCssColor(fg)) continue;
+      const scopes = Array.isArray(rule.scope)
+        ? rule.scope
+        : typeof rule.scope === 'string'
+          ? rule.scope.split(',').map((s) => s.trim())
+          : [];
+      if (scopes.some((s) => s === targetScope || s.startsWith(`${targetScope}.`))) {
+        return fg.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function parseImportedEditorTheme(rawText, fallbackName = 'Tema Importado') {
+  if (!rawText || typeof rawText !== 'string') {
+    throw new Error('Arquivo de tema vazio ou inválido.');
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(rawText));
+  } catch (err) {
+    throw new Error(`JSON inválido: ${err.message}`);
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Estrutura de tema inválida: esperado um objeto JSON.');
+  }
+
+  const rawColors = parsed.colors && typeof parsed.colors === 'object' ? parsed.colors : {};
+  const isVsCode = Boolean(
+    Array.isArray(parsed.tokenColors) ||
+    rawColors['editor.background'] ||
+    rawColors['editor.foreground'] ||
+    parsed.type === 'dark' ||
+    parsed.type === 'light'
+  );
+
+  const base = parsed.base === 'light' || parsed.type === 'light' ? 'light' : 'dark';
+  const fallbackPalette = base === 'light' ? M3_LIGHT_EDITOR_DEFAULTS : DRACULA_THEME_DEFAULTS;
+  const name = String(parsed.name || fallbackName || 'Tema Importado').trim().slice(0, 60) || 'Tema Importado';
+  const mapped = { ...fallbackPalette };
+  let recognizedCount = 0;
+
+  if (isVsCode) {
+    const pickColor = (k, target) => {
+      if (isSafeCssColor(rawColors[k])) {
+        mapped[target] = rawColors[k].trim();
+        recognizedCount += 1;
+      }
+    };
+    pickColor('editor.background', 'bg');
+    pickColor('editor.foreground', 'fg');
+    pickColor('editor.selectionBackground', 'selection');
+    pickColor('editorCursor.foreground', 'caret');
+
+    const tc = parsed.tokenColors;
+    const tokenMappings = [
+      ['heading', ['markup.heading', 'entity.name.section']],
+      ['strong', ['markup.bold']],
+      ['em', ['markup.italic']],
+      ['link', ['markup.underline.link', 'string.other.link']],
+      ['code', ['markup.inline.raw', 'string']],
+      ['comment', ['comment', 'markup.quote']],
+      ['keyword', ['keyword', 'storage']],
+      ['table', ['punctuation.definition.table', 'entity.name.tag']],
+    ];
+    for (const [tokenKey, scopes] of tokenMappings) {
+      const found = findVsCodeTokenColor(tc, scopes);
+      if (found) {
+        mapped[tokenKey] = found;
+        recognizedCount += 1;
+      }
+    }
+    return { name, base, colors: mapped, source: 'vscode', recognizedCount };
+  }
+
+  for (const { key } of CM_THEME_TOKENS) {
+    if (isSafeCssColor(rawColors[key])) {
+      mapped[key] = rawColors[key].trim();
+      recognizedCount += 1;
+    }
+  }
+  if (recognizedCount === 0) {
+    throw new Error('Nenhum token de cor válido foi encontrado no arquivo de tema.');
+  }
+
+  return { name, base, colors: mapped, source: 'toolbox', recognizedCount };
+}
+
+function loadImportedThemes() {
+  try {
+    const raw = localStorage.getItem(IMPORTED_THEMES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveImportedThemes(list) {
+  try {
+    localStorage.setItem(IMPORTED_THEMES_STORAGE_KEY, JSON.stringify(list));
+  } catch (e) {
+    // Ignora falha de quota
+  }
+}
+
+function refreshEditorThemeSelect() {
+  const sel = document.getElementById('editorThemeSelect');
+  if (!sel || typeof document.createElement !== 'function') return;
+  const current = globalState.editorTheme || sel.value || 'dracula';
+  sel.innerHTML = '';
+
+  const builtins = [
+    { value: 'm3', label: 'Padrão M3' },
+    { value: 'dracula', label: 'Dracula' },
+    { value: 'custom', label: 'Customizado' },
+  ];
+  builtins.forEach(({ value, label }) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    sel.appendChild(opt);
+  });
+
+  const imported = loadImportedThemes();
+  imported.forEach((t) => {
+    const opt = document.createElement('option');
+    opt.value = `imported:${t.id}`;
+    opt.textContent = `${t.name} (${t.source === 'vscode' ? 'VS Code' : 'JSON'})`;
+    sel.appendChild(opt);
+  });
+
+  sel.value = current;
+}
+
+function setImportedThemeError(msg) {
+  const errEl = document.getElementById('importedThemeError');
+  if (!errEl) return;
+  if (msg) {
+    errEl.textContent = msg;
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+}
+
+function renderImportedThemesList() {
+  const container = document.getElementById('importedThemesList');
+  if (!container || typeof document.createElement !== 'function') return;
+  const list = loadImportedThemes();
+  container.innerHTML = '';
+  list.forEach((t) => {
+    const row = document.createElement('div');
+    row.className = 'cm-imported-item';
+    const name = document.createElement('span');
+    name.className = 'cm-imported-item-name';
+    name.textContent = `${t.name} (${t.source === 'vscode' ? 'VS Code' : 'Toolbox'})`;
+    const btnRemove = document.createElement('button');
+    btnRemove.type = 'button';
+    btnRemove.className = 'btn btn-secondary btn-sm';
+    btnRemove.textContent = 'Remover';
+    btnRemove.addEventListener('click', () => handleRemoveImportedTheme(t.id));
+    row.appendChild(name);
+    row.appendChild(btnRemove);
+    container.appendChild(row);
+  });
+}
+
+async function handleImportThemeFile(event) {
+  setImportedThemeError('');
+  const file = event?.target?.files?.[0];
+  if (!file) return;
+  try {
+    const raw = await file.text();
+    const fallbackName = file.name.replace(/\.json$/i, '');
+    const parsed = parseImportedEditorTheme(raw, fallbackName);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const entry = { id, ...parsed };
+    const list = loadImportedThemes();
+    list.push(entry);
+    saveImportedThemes(list);
+    refreshEditorThemeSelect();
+    applyEditorTheme(`imported:${id}`);
+    renderImportedThemesList();
+    showToast(`Tema "${entry.name}" importado e aplicado!`);
+  } catch (err) {
+    setImportedThemeError(err instanceof Error ? err.message : String(err));
+  } finally {
+    if (event?.target) event.target.value = '';
+  }
+}
+
+function getCurrentEditorThemePalette() {
+  const mode = globalState.editorTheme || 'dracula';
+  if (mode.startsWith('imported:')) {
+    const targetId = mode.slice('imported:'.length);
+    const found = loadImportedThemes().find((t) => t.id === targetId);
+    if (found && found.colors) {
+      return { name: found.name, base: found.base || 'dark', colors: { ...found.colors } };
+    }
+  }
+  if (mode === 'custom') {
+    return { name: 'Customizado', base: 'dark', colors: loadCustomEditorColors() };
+  }
+  if (mode === 'm3') {
+    const isLight = globalState.theme === 'light';
+    return {
+      name: isLight ? 'Toolbox M3 Claro' : 'Toolbox M3 Escuro',
+      base: isLight ? 'light' : 'dark',
+      colors: isLight ? { ...M3_LIGHT_EDITOR_DEFAULTS } : { ...DRACULA_THEME_DEFAULTS },
+    };
+  }
+  return { name: 'Dracula', base: 'dark', colors: { ...DRACULA_THEME_DEFAULTS } };
+}
+
+function handleExportCurrentTheme() {
+  const palette = getCurrentEditorThemePalette();
+  const payload = JSON.stringify(
+    {
+      name: palette.name,
+      base: palette.base,
+      colors: palette.colors,
+    },
+    null,
+    2
+  );
+  const slug = palette.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'tema';
+  const blob = new Blob([`${payload}\n`], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${slug}.toolbox-theme.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast(`Tema exportado: ${slug}.toolbox-theme.json`);
+}
+
+function handleRemoveImportedTheme(themeId) {
+  const next = loadImportedThemes().filter((t) => t.id !== themeId);
+  saveImportedThemes(next);
+  if (globalState.editorTheme === `imported:${themeId}`) {
+    applyEditorTheme('dracula');
+  }
+  refreshEditorThemeSelect();
+  renderImportedThemesList();
+  showToast('Tema importado removido.');
 }
 
 function loadCustomEditorColors() {
@@ -165,16 +533,34 @@ function applyCustomCmCssVars(colors) {
 }
 
 function applyEditorTheme(themeName) {
-  const mode = themeName === 'm3' || themeName === 'custom' ? themeName : 'dracula';
+  const raw = String(themeName || 'dracula');
+  let mode = 'dracula';
+  if (raw === 'm3' || raw === 'dracula' || raw === 'custom' || raw.startsWith('imported:')) {
+    mode = raw;
+  }
   globalState.editorTheme = mode;
   localStorage.setItem('mdv_editor_theme', mode);
 
   const root = document.documentElement;
-  root.setAttribute('data-editor-theme', mode === 'custom' ? 'dracula' : mode);
-  if (mode === 'custom') {
-    applyCustomCmCssVars(loadCustomEditorColors());
+  if (mode.startsWith('imported:')) {
+    const targetId = mode.slice('imported:'.length);
+    const found = loadImportedThemes().find((t) => t.id === targetId);
+    if (found && found.colors) {
+      root.setAttribute('data-editor-theme', found.base === 'light' ? 'm3' : 'dracula');
+      applyCustomCmCssVars(found.colors);
+    } else {
+      mode = 'dracula';
+      globalState.editorTheme = 'dracula';
+      root.setAttribute('data-editor-theme', 'dracula');
+      clearCustomCmCssVars();
+    }
   } else {
-    clearCustomCmCssVars();
+    root.setAttribute('data-editor-theme', mode === 'custom' ? 'dracula' : mode);
+    if (mode === 'custom') {
+      applyCustomCmCssVars(loadCustomEditorColors());
+    } else {
+      clearCustomCmCssVars();
+    }
   }
 
   const sel = document.getElementById('editorThemeSelect');
@@ -212,6 +598,8 @@ function openEditorThemeModal() {
   }
   const modal = document.getElementById('modalEditorTheme');
   if (modal) modal.style.display = 'flex';
+  setImportedThemeError('');
+  renderImportedThemesList();
 }
 
 function closeEditorThemeModal() {
@@ -411,10 +799,12 @@ function initCodeMirrorIfAvailable() {
     cmEditor = window.ToolboxCodeEditor.createEditor(host, {
       doc: '',
       wrapMode: globalState.wrapMode,
+      focusMode: globalState.focusMode,
       onChange: () => syncEditorStateAfterChange(),
       onScroll: () => syncScroll(),
       onPaste: (event) => handleEditorPaste(event),
       onKeyDown: (event) => handleEditorKeyDown(event),
+      onSelectionChange: (info) => updateCursorStatus(info),
     });
     pane.classList.add('cm-active');
   } catch (err) {
@@ -1278,13 +1668,147 @@ function setupEventListeners() {
   });
 }
 
+function buildPreviewLineMap(previewEl, rawMarkdown) {
+  if (!previewEl || !rawMarkdown) return [];
+  const lines = String(rawMarkdown).split(/\r?\n/);
+  const anchors = [];
+  let inFence = false;
+  let fenceChar = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = ch;
+        anchors.push({ lineIndex: i, type: 'code' });
+      } else if (ch === fenceChar && /^\s*(`{3,}|~{3,})\s*$/.test(line)) {
+        inFence = false;
+        fenceChar = null;
+      }
+      continue;
+    }
+    if (inFence) continue;
+    if (/^(#{1,6})\s+/.test(line)) {
+      anchors.push({ lineIndex: i, type: 'heading' });
+    } else if (/^\[#{5,}\s+/.test(line)) {
+      anchors.push({ lineIndex: i, type: 'section', raw: line.trim() });
+    } else if (GFM_TABLE_SEP_LINE_RE.test(line) && i > 0) {
+      anchors.push({ lineIndex: i - 1, type: 'table' });
+    }
+  }
+
+  const domAnchors = [];
+  const headings = Array.from(previewEl.querySelectorAll('h1, h2, h3, h4, h5, h6'));
+  const tables = Array.from(previewEl.querySelectorAll('table'));
+  const pres = Array.from(previewEl.querySelectorAll('pre'));
+  let hIdx = 0;
+  let tIdx = 0;
+  let pIdx = 0;
+
+  for (const a of anchors) {
+    let el = null;
+    if (a.type === 'heading' && hIdx < headings.length) el = headings[hIdx++];
+    else if (a.type === 'table' && tIdx < tables.length) el = tables[tIdx++];
+    else if (a.type === 'code' && pIdx < pres.length) el = pres[pIdx++];
+    else if (a.type === 'section') {
+      const candidates = previewEl.querySelectorAll('p, div, li');
+      for (const node of candidates) {
+        if ((node.textContent || '').includes(a.raw)) {
+          el = node;
+          break;
+        }
+      }
+    }
+    if (el && typeof el.offsetTop === 'number') {
+      domAnchors.push({ lineIndex: a.lineIndex, offsetTop: el.offsetTop });
+    }
+  }
+  return domAnchors.sort((x, y) => x.lineIndex - y.lineIndex);
+}
+
 function syncScroll() {
-  if (globalState.viewMode !== 'split') return;
+  if (globalState.viewMode !== 'split' || isSyncingScroll) return;
   const preview = document.getElementById('previewPane');
   if (!preview) return;
-  const metrics = getEditorScrollMetrics();
-  const pct = metrics.scrollTop / (metrics.scrollHeight - metrics.clientHeight || 1);
-  preview.scrollTop = pct * (preview.scrollHeight - preview.clientHeight);
+
+  isSyncingScroll = true;
+  try {
+    if (cmEditor && typeof cmEditor.getTopVisibleLine === 'function') {
+      const previewContent = document.getElementById('previewContent');
+      const activeTab = getActiveTab();
+      const raw = activeTab ? activeTab.content : '';
+      const anchors = buildPreviewLineMap(previewContent, raw);
+      if (anchors.length >= 2) {
+        const topLine = cmEditor.getTopVisibleLine();
+        const totalLines = Math.max(1, raw.split(/\r?\n/).length - 1);
+        const maxScroll = Math.max(0, preview.scrollHeight - preview.clientHeight);
+        let targetScroll = null;
+
+        if (topLine <= anchors[0].lineIndex) {
+          const frac = anchors[0].lineIndex > 0 ? topLine / anchors[0].lineIndex : 0;
+          targetScroll = frac * anchors[0].offsetTop;
+        } else if (topLine >= anchors[anchors.length - 1].lineIndex) {
+          const last = anchors[anchors.length - 1];
+          const remain = Math.max(1, totalLines - last.lineIndex);
+          const frac = Math.min(1, (topLine - last.lineIndex) / remain);
+          targetScroll = last.offsetTop + frac * Math.max(0, maxScroll - last.offsetTop);
+        } else {
+          for (let i = 0; i < anchors.length - 1; i++) {
+            const a = anchors[i];
+            const b = anchors[i + 1];
+            if (topLine >= a.lineIndex && topLine <= b.lineIndex) {
+              const span = Math.max(1, b.lineIndex - a.lineIndex);
+              const frac = (topLine - a.lineIndex) / span;
+              targetScroll = a.offsetTop + frac * (b.offsetTop - a.offsetTop);
+              break;
+            }
+          }
+        }
+        if (targetScroll !== null) {
+          preview.scrollTop = Math.max(0, Math.min(maxScroll, targetScroll));
+          return;
+        }
+      }
+    }
+
+    const metrics = getEditorScrollMetrics();
+    const pct = metrics.scrollTop / (metrics.scrollHeight - metrics.clientHeight || 1);
+    preview.scrollTop = pct * (preview.scrollHeight - preview.clientHeight);
+  } finally {
+    setTimeout(() => {
+      isSyncingScroll = false;
+    }, 0);
+  }
+}
+
+function updateCursorStatus(info) {
+  if (info && typeof info === 'object') {
+    currentCursorStatus = {
+      line: info.line || 1,
+      col: info.col || 1,
+      selectedLength: info.selectedLength || 0,
+      cursorCount: info.cursorCount || 1,
+    };
+  }
+  const el = document.getElementById('statCursor');
+  if (!el) return;
+  if (globalState.viewMode === 'reader') {
+    el.textContent = '—';
+    return;
+  }
+  const { line, col, selectedLength, cursorCount } = currentCursorStatus;
+  if (cursorCount > 1) {
+    el.textContent = selectedLength > 0
+      ? `${cursorCount} cursores (${selectedLength} selec.)`
+      : `${cursorCount} cursores`;
+    return;
+  }
+  el.textContent = selectedLength > 0
+    ? `Ln ${line}, Col ${col} (${selectedLength} selec.)`
+    : `Ln ${line}, Col ${col}`;
 }
 
 const BRACKET_SECTION_REGEX = /^\[#{5,}\s+(.+?)\s*#*\s*\]\s*$/;
@@ -1547,6 +2071,7 @@ function updateViewMode(mode) {
     main.classList.add('layout-split');
     if (btnSplit) btnSplit.classList.add('active');
   }
+  updateCursorStatus(cmEditor && cmEditor.getCursorStatus ? cmEditor.getCursorStatus() : null);
 }
 
 function toggleTocCollapse() {
@@ -2041,6 +2566,160 @@ function isInsideFencedCodeBlock(lines, targetLineIdx) {
     }
   }
   return inFence;
+}
+
+const GFM_TABLE_SEP_LINE_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
+const MAX_FORMAT_TABLE_COLS = 30;
+const MAX_FORMAT_TABLE_CELLS = 2000;
+
+/**
+ * Divide uma linha de tabela GFM respeitando pipes escapados (`\|`).
+ * @param {string} line
+ * @returns {string[]}
+ */
+function splitGfmRow(line) {
+  let raw = String(line || '').trim();
+  if (raw.startsWith('|')) raw = raw.slice(1);
+  if (raw.endsWith('|') && !raw.endsWith('\\|')) raw = raw.slice(0, -1);
+
+  const cells = [];
+  let buf = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '\\' && raw[i + 1] === '|') {
+      buf += '\\|';
+      i += 1;
+    } else if (ch === '|') {
+      cells.push(buf.trim());
+      buf = '';
+    } else {
+      buf += ch;
+    }
+  }
+  cells.push(buf.trim());
+  return cells;
+}
+
+/**
+ * Alinha colunas de um bloco de tabela GFM respeitando `:---`, `:---:` e `---:`.
+ * Retorna `{ formatted: false, reason }` se exceder os limites de segurança.
+ */
+function formatGfmTableBlock(tableLines) {
+  if (!Array.isArray(tableLines) || tableLines.length < 2) {
+    return { formatted: false, reason: 'not_a_table', text: '' };
+  }
+  const sepIdx = tableLines.findIndex((l, idx) => idx > 0 && GFM_TABLE_SEP_LINE_RE.test(l));
+  if (sepIdx === -1) {
+    return { formatted: false, reason: 'missing_separator', text: '' };
+  }
+
+  const rows = tableLines.map((l) => splitGfmRow(l));
+  const colCount = Math.max(...rows.map((r) => r.length));
+  const cellCount = rows.length * colCount;
+
+  if (colCount > MAX_FORMAT_TABLE_COLS) {
+    return { formatted: false, reason: 'too_many_cols', colCount, cellCount, text: '' };
+  }
+  if (cellCount > MAX_FORMAT_TABLE_CELLS) {
+    return { formatted: false, reason: 'too_many_cells', colCount, cellCount, text: '' };
+  }
+
+  // Normaliza número de colunas em todas as linhas
+  const normRows = rows.map((r) => {
+    const copy = [...r];
+    while (copy.length < colCount) copy.push('');
+    return copy;
+  });
+
+  const aligns = normRows[sepIdx].map((cell) => {
+    const t = cell.trim();
+    const left = t.startsWith(':');
+    const right = t.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    if (left) return 'left';
+    return 'none';
+  });
+
+  const widths = new Array(colCount).fill(3);
+  normRows.forEach((row, rIdx) => {
+    if (rIdx === sepIdx) return;
+    row.forEach((cell, cIdx) => {
+      if (cell.length > widths[cIdx]) widths[cIdx] = cell.length;
+    });
+  });
+
+  const outLines = normRows.map((row, rIdx) => {
+    if (rIdx === sepIdx) {
+      const sepCells = widths.map((w, cIdx) => {
+        const a = aligns[cIdx];
+        if (a === 'center') return `:${'-'.repeat(Math.max(1, w - 2))}:`;
+        if (a === 'right') return `${'-'.repeat(Math.max(2, w - 1))}:`;
+        if (a === 'left') return `:${'-'.repeat(Math.max(2, w - 1))}`;
+        return '-'.repeat(w);
+      });
+      return `| ${sepCells.join(' | ')} |`;
+    }
+    const dataCells = row.map((cell, cIdx) => cell.padEnd(widths[cIdx], ' '));
+    return `| ${dataCells.join(' | ')} |`;
+  });
+
+  return { formatted: true, reason: 'ok', colCount, cellCount, text: outLines.join('\n') };
+}
+
+function handleFormatTableAtCursor() {
+  const value = getEditorValue();
+  const sel = getEditorSelection();
+  const lines = value.split(/\r?\n/);
+  const cursorLine = value.slice(0, sel.start).split(/\r?\n/).length - 1;
+
+  if (!lines[cursorLine] || !lines[cursorLine].includes('|')) {
+    showToast('Posicione o cursor dentro de uma tabela GFM para alinhar.');
+    return;
+  }
+
+  let startLine = cursorLine;
+  while (startLine > 0 && lines[startLine - 1].includes('|') && lines[startLine - 1].trim().length > 0) {
+    startLine -= 1;
+  }
+  let endLine = cursorLine;
+  while (endLine + 1 < lines.length && lines[endLine + 1].includes('|') && lines[endLine + 1].trim().length > 0) {
+    endLine += 1;
+  }
+
+  const blockLines = lines.slice(startLine, endLine + 1);
+  const res = formatGfmTableBlock(blockLines);
+  if (!res.formatted) {
+    if (res.reason === 'too_many_cols' || res.reason === 'too_many_cells') {
+      showToast(
+        `Tabela muito larga (${res.colCount} colunas / ${res.cellCount} células). Mantida compacta para preservar performance.`
+      );
+    } else {
+      showToast('Nenhuma tabela GFM válida encontrada na posição do cursor.');
+    }
+    return;
+  }
+
+  let fromOffset = 0;
+  for (let i = 0; i < startLine; i++) fromOffset += lines[i].length + 1;
+  let toOffset = fromOffset;
+  for (let i = startLine; i <= endLine; i++) {
+    toOffset += lines[i].length + (i < endLine ? 1 : 0);
+  }
+
+  if (cmEditor && typeof cmEditor.replaceRange === 'function') {
+    cmEditor.replaceRange(fromOffset, toOffset, res.text);
+  } else {
+    const textarea = document.getElementById('editorTextarea');
+    if (textarea) {
+      if (typeof textarea.setSelectionRange === 'function') {
+        textarea.setSelectionRange(fromOffset, toOffset);
+      }
+      insertTextPreservingUndo(textarea, res.text);
+    }
+  }
+  syncEditorStateAfterChange();
+  showToast('Tabela GFM alinhada!');
 }
 
 const SEPARATOR_LINE_REGEX = /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
@@ -3066,6 +3745,20 @@ window.dismissCloseConfirmModal = dismissCloseConfirmModal;
 window.applyEditorInsert = applyEditorInsert;
 window.insertCodeBlock = insertCodeBlock;
 window.fixPipeDelimitedTable = fixPipeDelimitedTable;
+window.splitGfmRow = splitGfmRow;
+window.formatGfmTableBlock = formatGfmTableBlock;
+window.handleFormatTableAtCursor = handleFormatTableAtCursor;
+window.MAX_FORMAT_TABLE_COLS = MAX_FORMAT_TABLE_COLS;
+window.MAX_FORMAT_TABLE_CELLS = MAX_FORMAT_TABLE_CELLS;
+window.buildPreviewLineMap = buildPreviewLineMap;
+window.updateCursorStatus = updateCursorStatus;
+window.toggleFocusMode = toggleFocusMode;
+window.isSafeCssColor = isSafeCssColor;
+window.stripJsonCommentsAndTrailingCommas = stripJsonCommentsAndTrailingCommas;
+window.parseImportedEditorTheme = parseImportedEditorTheme;
+window.handleImportThemeFile = handleImportThemeFile;
+window.handleExportCurrentTheme = handleExportCurrentTheme;
+window.handleRemoveImportedTheme = handleRemoveImportedTheme;
 window.convertCbdsToMarkdownTable = convertCbdsToMarkdownTable;
 window.convertCbdsToMarkdownTableAsync = convertCbdsToMarkdownTableAsync;
 window.looksLikeCbdsSample = looksLikeCbdsSample;

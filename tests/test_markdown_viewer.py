@@ -1369,6 +1369,189 @@ def test_cbds_modal_sample_detection_options_async_and_paste_guard():
         assert len(raw_cbds.splitlines()) <= 500
 
 
+def test_cm6_brackets_languages_folding_scroll_multicursor_and_focus():
+    """Valida #322, #323, #325, #326 e #327 no wrapper CM6, bundle offline, HTML e CSS."""
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    wrapper = (ui_dir / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    bundle = ui_dir / "vendor" / "codemirror.bundle.js"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    # #322: bracketMatching, closeBrackets e linguagens extras
+    assert "bracketMatching()" in wrapper
+    assert "closeBrackets()" in wrapper
+    assert "closeBracketsKeymap" in wrapper
+    for lang in ("sql", "json", "python", "javascript", "typescript", "xml", "html", "yaml", "css", "shell", "powershell"):
+        assert f"name: '{lang}'" in wrapper
+    assert bundle.is_file() and bundle.stat().st_size > 200_000
+
+    # #323: Code Folding + seções [#####...
+    assert "foldGutter()" in wrapper
+    assert "foldKeymap" in wrapper
+    assert "bracketSectionFoldService" in wrapper
+    assert ".cm-foldGutter" in css
+    assert ".cm-foldPlaceholder" in css
+
+    # #325: scroll sync por linha
+    assert "getTopVisibleLine()" in wrapper
+    assert "scrollToLineTop(" in wrapper
+    assert "buildPreviewLineMap" in app_js
+    assert "isSyncingScroll" in app_js
+
+    # #326: multi-cursor Ctrl+D e status bar Ln X, Col Y
+    assert "allowMultipleSelections" in wrapper
+    assert "selectNextOccurrence" in wrapper
+    assert "Mod-d" in wrapper
+    assert 'id="statCursor"' in html
+    assert "updateCursorStatus" in app_js
+
+    # #327: destaque de tabelas GFM e Modo Foco
+    assert "cm-table-header-line" in wrapper and ".cm-table-header-line" in css
+    assert "cm-table-sep-line" in wrapper and ".cm-table-sep-line" in css
+    assert "setFocusMode(" in wrapper
+    assert 'id="btnFocusMode"' in html
+    assert ".cm-focus-mode" in css
+
+
+def test_gfm_table_formatter_alignments_escapes_and_limits():
+    """Valida #324: splitGfmRow com pipe escapado, alinhamentos e limites de segurança."""
+    body_js = r"""
+    const row = window.splitGfmRow('| a \\| b | c | d |');
+    const aligned = window.formatGfmTableBlock([
+      '| Nome | Idade | Nota |',
+      '| :--- | :---: | ---: |',
+      '| Ana | 28 | 9.5 |',
+      '| Alexandre | 7 | 10 |',
+    ]);
+    const wideCols = Array.from({ length: 31 }, (_, i) => 'c' + i);
+    const tooWide = window.formatGfmTableBlock([
+      '| ' + wideCols.join(' | ') + ' |',
+      '| ' + wideCols.map(() => '---').join(' | ') + ' |',
+      '| ' + wideCols.map(() => 'v').join(' | ') + ' |',
+    ]);
+    const manyRows = ['| a | b |', '| --- | --- |'];
+    for (let i = 0; i < 1005; i++) manyRows.push('| 1 | 2 |');
+    const tooManyCells = window.formatGfmTableBlock(manyRows);
+    console.log(JSON.stringify({ row, aligned, tooWide, tooManyCells }));
+    """
+    out = _run_app_js_vm(body_js)
+    assert out["row"] == [r"a \| b", "c", "d"]
+    assert out["aligned"]["formatted"] is True
+    lines = out["aligned"]["text"].splitlines()
+    assert lines[0] == "| Nome      | Idade | Nota |"
+    assert lines[1] == "| :-------- | :---: | ---: |"
+    assert lines[2] == "| Ana       | 28    | 9.5  |"
+    assert lines[3] == "| Alexandre | 7     | 10   |"
+
+    assert out["tooWide"]["formatted"] is False
+    assert out["tooWide"]["reason"] == "too_many_cols"
+    assert out["tooManyCells"]["formatted"] is False
+    assert out["tooManyCells"]["reason"] == "too_many_cells"
+
+    html = (ROOT / "plugins" / "markdown-viewer" / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'id="btnFormatTable"' in html
+
+
+def test_editor_theme_import_export_and_color_sanitization():
+    """Valida #328: isSafeCssColor, stripJsonCommentsAndTrailingCommas, Toolbox JSON e VS Code JSONC."""
+    body_js = r"""
+    const safeChecks = {
+      hex3: window.isSafeCssColor('#fff'),
+      hex6: window.isSafeCssColor('#282a36'),
+      hex8: window.isSafeCssColor('#282a36cc'),
+      rgb: window.isSafeCssColor('rgb(40, 42, 54)'),
+      rgba: window.isSafeCssColor('rgba(40, 42, 54, 0.85)'),
+      badUrl: window.isSafeCssColor('url(javascript:alert(1))'),
+      badInj: window.isSafeCssColor('#fff; background: red'),
+      badExpr: window.isSafeCssColor('expression(alert(1))'),
+      badEmpty: window.isSafeCssColor(''),
+    };
+
+    const nativeJson = JSON.stringify({
+      name: 'Meu Dracula',
+      base: 'dark',
+      colors: {
+        bg: '#1e1f29',
+        fg: '#f8f8f2',
+        heading: '#bd93f9',
+        code: 'url(evil)',
+      },
+    });
+    const nativeParsed = window.parseImportedEditorTheme(nativeJson, 'fallback');
+
+    const vscodeJsonc = `{
+      // Comentário de linha
+      "name": "One Dark Pro",
+      "type": "dark",
+      "colors": {
+        "editor.background": "#282c34",
+        "editor.foreground": "#abb2bf",
+        "editor.selectionBackground": "#3e4451",
+        "editorCursor.foreground": "#528bff",
+      },
+      /* Comentário de bloco */
+      "tokenColors": [
+        { "scope": "markup.heading", "settings": { "foreground": "#e06c75" } },
+        { "scope": ["markup.bold"], "settings": { "foreground": "#d19a66" } },
+        { "scope": "markup.italic", "settings": { "foreground": "#c678dd" } },
+        { "scope": "markup.underline.link", "settings": { "foreground": "#61afef" } },
+        { "scope": "markup.inline.raw", "settings": { "foreground": "#98c379" } },
+        { "scope": "comment", "settings": { "foreground": "#5c6370" } },
+        { "scope": "keyword", "settings": { "foreground": "#c678dd" } },
+      ],
+    }`;
+    const vscodeParsed = window.parseImportedEditorTheme(vscodeJsonc, 'fallback');
+
+    // Reimportação (round-trip)
+    const reimported = window.parseImportedEditorTheme(JSON.stringify({
+      name: nativeParsed.name,
+      base: nativeParsed.base,
+      colors: nativeParsed.colors,
+    }), 'fallback');
+
+    let invalidThrew = false;
+    try {
+      window.parseImportedEditorTheme('{ "name": "vazio", "colors": { "bg": "not-a-color" } }');
+    } catch (e) {
+      invalidThrew = true;
+    }
+
+    console.log(JSON.stringify({ safeChecks, nativeParsed, vscodeParsed, reimported, invalidThrew }));
+    """
+    out = _run_app_js_vm(body_js)
+    sc = out["safeChecks"]
+    assert sc["hex3"] and sc["hex6"] and sc["hex8"] and sc["rgb"] and sc["rgba"]
+    assert not sc["badUrl"] and not sc["badInj"] and not sc["badExpr"] and not sc["badEmpty"]
+
+    np = out["nativeParsed"]
+    assert np["source"] == "toolbox"
+    assert np["colors"]["bg"] == "#1e1f29"
+    assert np["colors"]["code"] == "#50fa7b"  # payload malicioso ignorado com fallback Dracula
+
+    vp = out["vscodeParsed"]
+    assert vp["source"] == "vscode"
+    assert vp["colors"]["bg"] == "#282c34"
+    assert vp["colors"]["fg"] == "#abb2bf"
+    assert vp["colors"]["heading"] == "#e06c75"
+    assert vp["colors"]["strong"] == "#d19a66"
+    assert vp["colors"]["em"] == "#c678dd"
+    assert vp["colors"]["link"] == "#61afef"
+    assert vp["colors"]["code"] == "#98c379"
+    assert vp["colors"]["comment"] == "#5c6370"
+    assert vp["colors"]["keyword"] == "#c678dd"
+
+    assert out["reimported"]["colors"] == np["colors"]
+    assert out["invalidThrew"] is True
+
+    html = (ROOT / "plugins" / "markdown-viewer" / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'id="inputImportTheme"' in html
+    assert 'id="btnExportTheme"' in html
+    assert 'id="importedThemesList"' in html
+    assert 'id="importedThemeError"' in html
+
+
+
 
 
 

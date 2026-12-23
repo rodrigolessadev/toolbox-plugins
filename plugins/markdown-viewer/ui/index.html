@@ -238,6 +238,9 @@
             <button type="button" class="editor-toolbar-btn" data-insert-action="table" title="Inserir Tabela Markdown">
               <span data-icon="table"></span>
             </button>
+            <button type="button" class="editor-toolbar-btn" id="btnFormatTable" onclick="handleFormatTableAtCursor()" title="Alinhar pipes da tabela GFM onde o cursor está">
+              Alinhar
+            </button>
             <button type="button" class="editor-toolbar-btn" data-insert-action="details" title="Bloco Colapsável (&lt;details&gt;)">
               <span data-icon="chevrons-up-down"></span>
             </button>
@@ -273,6 +276,9 @@
             </button>
             <button type="button" class="editor-toolbar-btn" id="btnWrapTables" onclick="toggleWrapMode('tables')" aria-pressed="false" title="Quebra de linha no texto, mantendo linhas de tabela GFM sem quebra">
               Tabelas
+            </button>
+            <button type="button" class="editor-toolbar-btn" id="btnFocusMode" onclick="toggleFocusMode()" aria-pressed="false" title="Modo Foco: atenua linhas fora do bloco ativo">
+              Foco
             </button>
           </div>
           <span class="editor-toolbar-sep" aria-hidden="true"></span>
@@ -312,6 +318,20 @@
         <div class="modal-body">
           <div id="editorThemeColorGrid" class="cm-color-grid">
             <!-- Populated dynamically from CM_THEME_TOKENS -->
+          </div>
+          <div class="cm-theme-io-section">
+            <div class="cm-theme-io-header">
+              <strong>Importar / Exportar Tema (.json / VS Code)</strong>
+              <div class="cm-theme-io-actions">
+                <label class="btn btn-secondary btn-sm cm-import-label" for="inputImportTheme">
+                  Importar JSON
+                </label>
+                <input type="file" id="inputImportTheme" accept=".json,application/json" style="display: none;" onchange="handleImportThemeFile(event)">
+                <button type="button" class="btn btn-secondary btn-sm" id="btnExportTheme" onclick="handleExportCurrentTheme()">Exportar JSON</button>
+              </div>
+            </div>
+            <div id="importedThemeError" class="cbds-error-box hidden" role="alert"></div>
+            <div id="importedThemesList" class="cm-imported-list"></div>
           </div>
         </div>
         <div class="modal-footer">
@@ -373,6 +393,8 @@
         <span id="statWords">0 palavras</span>
         <span>•</span>
         <span id="statChars">0 caracteres</span>
+        <span>•</span>
+        <span id="statCursor">Ln 1, Col 1</span>
       </div>
       <div class="status-right">
         <span id="watchStatus">Sincronização em tempo real ativa</span>

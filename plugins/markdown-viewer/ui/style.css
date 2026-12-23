@@ -1472,3 +1472,104 @@ p code, li code {
   background: rgba(59, 130, 246, 0.3);
 }
 
+/* ─────────────────────── CM6 Folding, Tables, Focus & Theme IO (#322-#328) ─────────────────────── */
+.cm-editor .cm-foldGutter .cm-gutterElement {
+  padding: 0 3px;
+  cursor: pointer;
+  color: var(--cm-comment);
+  user-select: none;
+}
+
+.cm-editor .cm-foldGutter .cm-gutterElement:hover {
+  color: var(--cm-fg);
+}
+
+.cm-editor .cm-foldPlaceholder {
+  background: var(--cm-selection);
+  border: 1px solid var(--border-subtle);
+  color: var(--cm-fg);
+  border-radius: 3px;
+  padding: 0 5px;
+  margin: 0 3px;
+  font-size: 11px;
+}
+
+.cm-editor .cm-table-header-line {
+  background: rgba(59, 130, 246, 0.10);
+  font-weight: 600;
+}
+
+.cm-editor .cm-table-sep-line {
+  background: rgba(59, 130, 246, 0.05);
+  color: var(--cm-table);
+}
+
+[data-editor-theme="dracula"] .cm-editor .cm-table-header-line {
+  background: rgba(139, 233, 253, 0.10);
+}
+
+[data-editor-theme="dracula"] .cm-editor .cm-table-sep-line {
+  background: rgba(139, 233, 253, 0.05);
+}
+
+.cm-editor.cm-focus-mode .cm-line:not(.cm-focus-active) {
+  opacity: 0.42;
+  transition: opacity 140ms ease;
+}
+
+.cm-editor.cm-focus-mode .cm-line.cm-focus-active {
+  opacity: 1;
+}
+
+.cm-theme-io-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cm-theme-io-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.cm-theme-io-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-import-label {
+  cursor: pointer;
+}
+
+.cm-imported-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cm-imported-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.cm-imported-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
