@@ -1218,3 +1218,39 @@ def test_taskbar_icon_deduplication_and_retry_and_disconnect() -> None:
         mgr.stop_all()
         mock_icon.assert_called_once_with(False)
         assert mgr._last_taskbar_icon_connected is False
+
+
+def test_standalone_build_hidden_imports_and_sqlite_validation(tmp_path: Path) -> None:
+    """Garante hidden imports da stdlib no PyInstaller e validação de sqlite3.dll/_sqlite3.pyd no Windows."""
+    import importlib.util
+
+    build_path = PLUGIN_DIR / "packaging" / "build_standalone.py"
+    spec = importlib.util.spec_from_file_location("logon_aws_build_standalone", build_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    staged = tmp_path / "plugin.json"
+    staged.write_text('{"version": "1.7.2"}', encoding="utf-8")
+    cmd = mod.build_pyinstaller_cmd(staged, tmp_path / "dist", tmp_path / "work")
+
+    hidden_imports = [
+        cmd[i + 1] for i, token in enumerate(cmd) if token == "--hidden-import" and i + 1 < len(cmd)
+    ]
+    for required_mod in ("sqlite3", "_sqlite3", "configparser", "urllib.request", "webbrowser"):
+        assert required_mod in hidden_imports, f"Hidden import ausente: {required_mod}"
+
+    # Bundle Windows sem sqlite3.dll/_sqlite3.pyd deve falhar explicitamente
+    bundle = tmp_path / "dist" / "LogonAWS"
+    internal = bundle / "_internal"
+    internal.mkdir(parents=True)
+    (bundle / "LogonAWS.exe").write_bytes(b"exe")
+    with pytest.raises(RuntimeError, match="sqlite3\\.dll"):
+        mod.validate_windows_bundle(bundle)
+
+    (internal / "sqlite3.dll").write_bytes(b"dll")
+    with pytest.raises(RuntimeError, match="_sqlite3\\.pyd"):
+        mod.validate_windows_bundle(bundle)
+
+    (internal / "_sqlite3.pyd").write_bytes(b"pyd")
+    mod.validate_windows_bundle(bundle)
