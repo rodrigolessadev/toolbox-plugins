@@ -1,0 +1,10 @@
+{
+  "name": "Visualizador de Documentos",
+  "version": "1.0.0",
+  "description": "Visualizador leve e somente leitura para arquivos CSV, XLS, XLSX, DOCX e DOC.",
+  "language": "python",
+  "entry": "main.py",
+  "icon": "file-spreadsheet",
+  "min_toolbox_version": "1.22.3",
+  "theme_version": "material-3"
+}
