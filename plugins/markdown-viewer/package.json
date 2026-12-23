@@ -1,6 +1,6 @@
 {
   "name": "@toolbox-plugins/markdown-viewer",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Visualizador e editor de Markdown com suporte a múltiplas abas para o ecossistema Toolbox",
   "private": true,
   "dependencies": {
