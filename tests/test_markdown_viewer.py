@@ -1353,9 +1353,10 @@ def test_cbds_modal_sample_detection_options_async_and_paste_guard():
         'id="btnCbdsClose"',
     ):
         assert el_id in html
+    plugin_version = json.loads((ui_dir.parent / "plugin.json").read_text(encoding="utf-8"))["version"]
     assert "?v=1.8.1" not in html
-    assert "app.js?v=1.9.0" in html
-    assert "codemirror.bundle.js?v=1.9.0" in html
+    assert f"app.js?v={plugin_version}" in html
+    assert f"codemirror.bundle.js?v={plugin_version}" in html
     assert ".cbds-modal-card" in css
     assert ".cbds-progress-fill" in css
     assert ".toast-action-btn" in css
