@@ -1002,26 +1002,44 @@ function handleEditorPaste(e) {
   const sel = getEditorSelection();
   const beforeCursor = value.substring(0, sel.start);
   const currentLineIdx = beforeCursor.split(/\r?\n/).length - 1;
+  const isCbds = looksLikeCbdsSample(pasted);
+
   if (isInsideFencedCodeBlock(value.split(/\r?\n/), currentLineIdx)) {
+    if (isCbds) {
+      showToast('Conversão automática CBDS ignorada: o cursor está dentro de um bloco de código.');
+    }
     return false;
   }
 
-  const cbdsRes = convertCbdsToMarkdownTable(pasted);
-  if (cbdsRes.changed) {
-    e.preventDefault();
-    if (cmEditor) {
-      cmEditor.replaceSelection(cbdsRes.text);
-    } else {
-      const textarea = document.getElementById('editorTextarea');
-      if (textarea) insertTextPreservingUndo(textarea, cbdsRes.text);
+  if (isCbds) {
+    const pastedLineCount = pasted.split(/\r?\n/).length;
+    if (pasted.length > CBDS_AUTO_PASTE_MAX_CHARS || pastedLineCount > CBDS_AUTO_PASTE_MAX_LINES) {
+      e.preventDefault();
+      const mb = (pasted.length / 1_000_000).toFixed(2);
+      showToast(
+        `Conteúdo CBDS muito grande para colagem automática (${mb} MB / ${pastedLineCount} linhas). Use o botão CBDS para processar com barra de progresso.`,
+        { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
+      );
+      return true;
     }
-    syncEditorStateAfterChange();
-    const label =
-      cbdsRes.blockCount > 1
-        ? `${cbdsRes.blockCount} tabelas CBDS convertidas para Markdown!`
-        : 'Tabela CBDS convertida para Markdown!';
-    showToast(label);
-    return true;
+
+    const cbdsRes = convertCbdsToMarkdownTable(pasted);
+    if (cbdsRes.changed) {
+      e.preventDefault();
+      if (cmEditor) {
+        cmEditor.replaceSelection(cbdsRes.text);
+      } else {
+        const textarea = document.getElementById('editorTextarea');
+        if (textarea) insertTextPreservingUndo(textarea, cbdsRes.text);
+      }
+      syncEditorStateAfterChange();
+      const label =
+        cbdsRes.blockCount > 1
+          ? `${cbdsRes.blockCount} tabelas CBDS convertidas para Markdown!`
+          : 'Tabela CBDS convertida para Markdown!';
+      showToast(label);
+      return true;
+    }
   }
 
   const { changed, text } = fixPipeDelimitedTable(pasted);
@@ -1890,7 +1908,9 @@ function applyExternalReload() {
   }
 }
 
-function showToast(msg) {
+let toastHideTimer = null;
+
+function showToast(msg, action = null) {
   let toast = document.getElementById('toast');
   if (!toast) {
     toast = document.createElement('div');
@@ -1899,10 +1919,23 @@ function showToast(msg) {
     document.body.appendChild(toast);
   }
   toast.textContent = msg;
+  if (action && action.label && typeof action.onClick === 'function' && typeof document.createElement === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action-btn';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      toast.classList.remove('show');
+      action.onClick();
+    });
+    toast.appendChild(btn);
+  }
   toast.classList.add('show');
-  setTimeout(() => {
+  if (toastHideTimer) clearTimeout(toastHideTimer);
+  toastHideTimer = setTimeout(() => {
     toast.classList.remove('show');
-  }, 2200);
+    toastHideTimer = null;
+  }, action ? 5500 : 2200);
 }
 
 function escapeHtml(str) {
@@ -2060,6 +2093,29 @@ function fixPipeDelimitedTable(rawText) {
 const CBDS_SEPARATOR_REGEX = /^={2,}(?:\s+={2,})*\s*$/;
 const CBDS_FOOTER_REGEX = /^\s*\d+\s+linha\(s\)\s+processada\(s\)\s*$/i;
 const CBDS_BLOCK_DIVIDER_REGEX = /^-{3,}\s*$/;
+const CBDS_AUTO_PASTE_MAX_CHARS = 1_500_000;
+const CBDS_AUTO_PASTE_MAX_LINES = 500;
+const CBDS_SAMPLE_CHARS = 100_000;
+
+let pendingCbdsCursor = null;
+let cbdsProcessingCancelled = false;
+let cbdsIsProcessing = false;
+
+function looksLikeCbdsSample(rawText) {
+  if (!rawText || typeof rawText !== 'string') return false;
+  const sample = rawText.slice(0, CBDS_SAMPLE_CHARS);
+  if (!sample.includes('==')) return false;
+  const lines = sample.split(/\r?\n/);
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!CBDS_SEPARATOR_REGEX.test(line)) continue;
+    const segments = line.match(/=+/g);
+    if (segments && segments.length >= 2 && (lines[i - 1] || '').trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function escapeMarkdownCell(value) {
   return String(value || '')
@@ -2068,21 +2124,15 @@ function escapeMarkdownCell(value) {
     .replace(/\n/g, ' ');
 }
 
-/**
- * Detecta e converte um ou mais blocos de retorno tabular do CBDS (largura fixa com régua `====`)
- * para tabelas Markdown GFM preservando SQL (```sql) e rodapé (*N linha(s) processada(s)*).
- * Usa fatiamento [starts[i], starts[i + 1]) para evitar truncamento em colunas com régua limitada a 108 chars.
- * @param {string} rawText
- * @returns {{ changed: boolean, text: string, blockCount: number }}
- */
-function convertCbdsToMarkdownTable(rawText) {
+function extractCbdsBlockDescriptors(rawText) {
   if (!rawText || !rawText.includes('==')) {
-    return { changed: false, text: rawText, blockCount: 0 };
+    return { lineEnding: '\n', descriptors: [], totalRows: 0 };
   }
 
   const lineEnding = rawText.includes('\r\n') ? '\r\n' : '\n';
   const lines = rawText.split(/\r?\n/);
-  const blocks = [];
+  const descriptors = [];
+  let totalRows = 0;
   let searchFrom = 0;
   let i = 1;
 
@@ -2100,7 +2150,6 @@ function convertCbdsToMarkdownTable(rawText) {
       starts.push(m.index);
     }
 
-    // Exige pelo menos 2 colunas para nunca confundir títulos Setext (`===`)
     const headerIdx = i - 1;
     const headerLine = lines[headerIdx] || '';
     if (starts.length < 2 || headerLine.trim().length === 0) {
@@ -2108,25 +2157,13 @@ function convertCbdsToMarkdownTable(rawText) {
       continue;
     }
 
-    const sliceRow = (rowLine) => {
-      const cells = [];
-      for (let c = 0; c < starts.length; c++) {
-        const startPos = starts[c];
-        const endPos = c + 1 < starts.length ? starts[c + 1] : undefined;
-        cells.push(escapeMarkdownCell(rowLine.slice(startPos, endPos).trim()));
-      }
-      return cells;
-    };
-
-    const headerCells = sliceRow(headerLine);
-    const dataRows = [];
+    const rawDataRows = [];
     let j = i + 1;
     let footer = '';
 
     while (j < lines.length) {
       const cur = lines[j];
       if (cur.trim().length === 0) {
-        // Permite pular linha em branco seguida de rodapé
         if (j + 1 < lines.length && CBDS_FOOTER_REGEX.test(lines[j + 1])) {
           footer = lines[j + 1].trim();
           j += 2;
@@ -2141,16 +2178,15 @@ function convertCbdsToMarkdownTable(rawText) {
       if (CBDS_BLOCK_DIVIDER_REGEX.test(cur)) {
         break;
       }
-      dataRows.push(sliceRow(cur));
+      rawDataRows.push(cur);
       j += 1;
     }
 
-    if (dataRows.length === 0) {
+    if (rawDataRows.length === 0) {
       i += 1;
       continue;
     }
 
-    // Captura query SQL opcional imediatamente acima do cabeçalho
     const sqlCandidates = [];
     for (let k = headerIdx - 1; k >= searchFrom; k--) {
       const prev = lines[k];
@@ -2160,32 +2196,68 @@ function convertCbdsToMarkdownTable(rawText) {
       }
       sqlCandidates.unshift(prev.trim());
     }
-    const sqlText = sqlCandidates.join(lineEnding).trim();
 
-    const parts = [];
-    if (sqlText) {
-      parts.push(`\`\`\`sql${lineEnding}${sqlText}${lineEnding}\`\`\``);
-    }
-
-    const mdLines = [
-      `| ${headerCells.join(' | ')} |`,
-      `| ${headerCells.map(() => '---').join(' | ')} |`,
-      ...dataRows.map((row) => `| ${row.join(' | ')} |`),
-    ];
-    parts.push(mdLines.join(lineEnding));
-
-    if (footer) {
-      parts.push(`*${footer}*`);
-    }
-
-    blocks.push(parts.join(`${lineEnding}${lineEnding}`));
+    descriptors.push({
+      starts,
+      headerLine,
+      rawDataRows,
+      sqlText: sqlCandidates.join(lineEnding).trim(),
+      footer,
+    });
+    totalRows += rawDataRows.length;
     searchFrom = j;
     i = j + 1;
   }
 
-  if (blocks.length === 0) {
+  return { lineEnding, descriptors, totalRows };
+}
+
+function sliceCbdsRow(rowLine, starts) {
+  const cells = [];
+  for (let c = 0; c < starts.length; c++) {
+    const startPos = starts[c];
+    const endPos = c + 1 < starts.length ? starts[c + 1] : undefined;
+    cells.push(escapeMarkdownCell(rowLine.slice(startPos, endPos).trim()));
+  }
+  return cells;
+}
+
+function assembleCbdsBlock(desc, formattedRows, lineEnding, { keepSql = true, keepFooter = true } = {}) {
+  const headerCells = sliceCbdsRow(desc.headerLine, desc.starts);
+  const parts = [];
+  if (keepSql && desc.sqlText) {
+    parts.push(`\`\`\`sql${lineEnding}${desc.sqlText}${lineEnding}\`\`\``);
+  }
+  const mdLines = [
+    `| ${headerCells.join(' | ')} |`,
+    `| ${headerCells.map(() => '---').join(' | ')} |`,
+    ...formattedRows,
+  ];
+  parts.push(mdLines.join(lineEnding));
+  if (keepFooter && desc.footer) {
+    parts.push(`*${desc.footer}*`);
+  }
+  return parts.join(`${lineEnding}${lineEnding}`);
+}
+
+/**
+ * Detecta e converte um ou mais blocos de retorno tabular do CBDS (largura fixa com régua `====`)
+ * para tabelas Markdown GFM preservando SQL (```sql) e rodapé (*N linha(s) processada(s)*).
+ * @param {string} rawText
+ * @param {{ keepSql?: boolean, keepFooter?: boolean }} [options]
+ * @returns {{ changed: boolean, text: string, blockCount: number }}
+ */
+function convertCbdsToMarkdownTable(rawText, options = {}) {
+  const { keepSql = true, keepFooter = true } = options;
+  const { lineEnding, descriptors } = extractCbdsBlockDescriptors(rawText);
+  if (descriptors.length === 0) {
     return { changed: false, text: rawText, blockCount: 0 };
   }
+
+  const blocks = descriptors.map((desc) => {
+    const formattedRows = desc.rawDataRows.map((row) => `| ${sliceCbdsRow(row, desc.starts).join(' | ')} |`);
+    return assembleCbdsBlock(desc, formattedRows, lineEnding, { keepSql, keepFooter });
+  });
 
   const separator = `${lineEnding}${lineEnding}---${lineEnding}${lineEnding}`;
   return {
@@ -2193,6 +2265,225 @@ function convertCbdsToMarkdownTable(rawText) {
     text: blocks.join(separator),
     blockCount: blocks.length,
   };
+}
+
+/**
+ * Versão assíncrona em chunks para processamento de retornos CBDS grandes com barra de progresso e cancelamento.
+ */
+async function convertCbdsToMarkdownTableAsync(rawText, options = {}) {
+  const {
+    keepSql = true,
+    keepFooter = true,
+    chunkSize = 100,
+    onProgress = null,
+    isCancelled = null,
+  } = options;
+
+  const yieldTick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  if (typeof onProgress === 'function') {
+    onProgress({ percent: 5, label: 'Identificando blocos CBDS...' });
+  }
+  await yieldTick();
+
+  if (typeof isCancelled === 'function' && isCancelled()) {
+    return { changed: false, cancelled: true, text: rawText, blockCount: 0 };
+  }
+
+  const { lineEnding, descriptors, totalRows } = extractCbdsBlockDescriptors(rawText);
+  if (descriptors.length === 0) {
+    return { changed: false, cancelled: false, text: rawText, blockCount: 0 };
+  }
+
+  const safeChunk = Math.max(1, Number(chunkSize) || 100);
+  const blocks = [];
+  let processedRows = 0;
+
+  for (const desc of descriptors) {
+    const formattedRows = [];
+    for (let r = 0; r < desc.rawDataRows.length; r += safeChunk) {
+      if (typeof isCancelled === 'function' && isCancelled()) {
+        return { changed: false, cancelled: true, text: rawText, blockCount: 0 };
+      }
+      const end = Math.min(r + safeChunk, desc.rawDataRows.length);
+      for (let idx = r; idx < end; idx++) {
+        formattedRows.push(`| ${sliceCbdsRow(desc.rawDataRows[idx], desc.starts).join(' | ')} |`);
+      }
+      processedRows += end - r;
+      if (typeof onProgress === 'function') {
+        const pct = Math.min(95, Math.round(10 + (processedRows / Math.max(1, totalRows)) * 85));
+        onProgress({
+          percent: pct,
+          label: `Processando linhas ${processedRows}/${totalRows}...`,
+        });
+      }
+      await yieldTick();
+    }
+    blocks.push(assembleCbdsBlock(desc, formattedRows, lineEnding, { keepSql, keepFooter }));
+  }
+
+  if (typeof onProgress === 'function') {
+    onProgress({ percent: 98, label: 'Inserindo tabela no editor...' });
+  }
+
+  const separator = `${lineEnding}${lineEnding}---${lineEnding}${lineEnding}`;
+  return {
+    changed: true,
+    cancelled: false,
+    text: blocks.join(separator),
+    blockCount: blocks.length,
+  };
+}
+
+function setCbdsModalError(msg) {
+  const errEl = document.getElementById('cbdsModalError');
+  if (!errEl) return;
+  if (msg) {
+    errEl.textContent = msg;
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+}
+
+function setCbdsProgress(visible, percent = 0, label = '') {
+  const wrap = document.getElementById('cbdsProgressWrap');
+  const fill = document.getElementById('cbdsProgressFill');
+  const lbl = document.getElementById('cbdsProgressLabel');
+  if (wrap) wrap.classList.toggle('hidden', !visible);
+  if (fill) fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  if (lbl) lbl.textContent = label;
+}
+
+function setCbdsProcessingUi(isBusy) {
+  cbdsIsProcessing = isBusy;
+  const btnProcess = document.getElementById('btnCbdsProcess');
+  const btnCancel = document.getElementById('btnCbdsCancel');
+  const btnClose = document.getElementById('btnCbdsClose');
+  const btnPaste = document.getElementById('btnCbdsPasteClipboard');
+  if (btnProcess) btnProcess.disabled = isBusy;
+  if (btnPaste) btnPaste.disabled = isBusy;
+  if (btnClose) btnClose.disabled = isBusy;
+  if (btnCancel) btnCancel.classList.toggle('hidden', !isBusy);
+}
+
+function openCbdsModal() {
+  pendingCbdsCursor = getEditorSelection();
+  cbdsProcessingCancelled = false;
+  setCbdsModalError('');
+  setCbdsProgress(false, 0, '');
+  setCbdsProcessingUi(false);
+
+  const modal = document.getElementById('modalCbdsConverter');
+  if (modal) modal.style.display = 'flex';
+  const input = document.getElementById('cbdsRawInput');
+  if (input) input.focus();
+  if (window.renderIcons && modal) window.renderIcons(modal);
+}
+
+function closeCbdsModal() {
+  if (cbdsIsProcessing) {
+    cbdsProcessingCancelled = true;
+  }
+  const modal = document.getElementById('modalCbdsConverter');
+  if (modal) modal.style.display = 'none';
+}
+
+function handleCbdsCancel() {
+  cbdsProcessingCancelled = true;
+}
+
+async function handleCbdsPasteFromClipboard() {
+  setCbdsModalError('');
+  const input = document.getElementById('cbdsRawInput');
+  if (!input) return;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+      const text = await navigator.clipboard.readText();
+      if (!text) {
+        setCbdsModalError('A área de transferência está vazia.');
+        return;
+      }
+      input.value = text;
+      return;
+    }
+    setCbdsModalError('Leitura direta da área de transferência indisponível. Cole manualmente com Ctrl+V no campo acima.');
+  } catch (err) {
+    setCbdsModalError('Permissão negada ao ler a área de transferência. Cole manualmente com Ctrl+V no campo acima.');
+  }
+}
+
+async function handleCbdsProcess() {
+  const input = document.getElementById('cbdsRawInput');
+  const keepSqlEl = document.getElementById('cbdsKeepSql');
+  const keepFooterEl = document.getElementById('cbdsKeepFooter');
+  const raw = input ? input.value : '';
+
+  setCbdsModalError('');
+  if (!raw || !raw.trim()) {
+    setCbdsModalError('Cole um retorno do CBDS antes de processar.');
+    return;
+  }
+
+  const keepSql = keepSqlEl ? Boolean(keepSqlEl.checked) : true;
+  const keepFooter = keepFooterEl ? Boolean(keepFooterEl.checked) : true;
+
+  cbdsProcessingCancelled = false;
+  setCbdsProcessingUi(true);
+  setCbdsProgress(true, 0, 'Iniciando processamento...');
+
+  try {
+    const res = await convertCbdsToMarkdownTableAsync(raw, {
+      keepSql,
+      keepFooter,
+      chunkSize: 100,
+      onProgress: ({ percent, label }) => setCbdsProgress(true, percent, label),
+      isCancelled: () => cbdsProcessingCancelled,
+    });
+
+    if (res.cancelled) {
+      setCbdsProgress(false, 0, '');
+      setCbdsModalError('Processamento cancelado.');
+      return;
+    }
+
+    if (!res.changed) {
+      setCbdsProgress(false, 0, '');
+      setCbdsModalError('Nenhum bloco CBDS válido encontrado (esperado cabeçalho seguido de régua ==== com 2+ colunas).');
+      return;
+    }
+
+    if (cmEditor) {
+      if (pendingCbdsCursor) {
+        cmEditor.setSelection(pendingCbdsCursor.start, pendingCbdsCursor.end);
+      }
+      cmEditor.focus();
+      cmEditor.replaceSelection(res.text);
+    } else {
+      const textarea = document.getElementById('editorTextarea');
+      if (textarea) {
+        if (pendingCbdsCursor && typeof textarea.setSelectionRange === 'function') {
+          textarea.setSelectionRange(pendingCbdsCursor.start, pendingCbdsCursor.end);
+        }
+        insertTextPreservingUndo(textarea, res.text);
+      }
+    }
+
+    syncEditorStateAfterChange();
+    setCbdsProgress(true, 100, 'Concluído!');
+    const toastMsg =
+      res.blockCount > 1
+        ? `${res.blockCount} tabelas CBDS inseridas com sucesso!`
+        : 'Tabela CBDS inserida com sucesso!';
+    if (input) input.value = '';
+    setCbdsProcessingUi(false);
+    closeCbdsModal();
+    showToast(toastMsg);
+    return;
+  } finally {
+    setCbdsProcessingUi(false);
+  }
 }
 
 // ─────────────────────── Explorador de Arquivos (#317) ───────────────────────
@@ -2776,6 +3067,16 @@ window.applyEditorInsert = applyEditorInsert;
 window.insertCodeBlock = insertCodeBlock;
 window.fixPipeDelimitedTable = fixPipeDelimitedTable;
 window.convertCbdsToMarkdownTable = convertCbdsToMarkdownTable;
+window.convertCbdsToMarkdownTableAsync = convertCbdsToMarkdownTableAsync;
+window.looksLikeCbdsSample = looksLikeCbdsSample;
+window.CBDS_AUTO_PASTE_MAX_CHARS = CBDS_AUTO_PASTE_MAX_CHARS;
+window.CBDS_AUTO_PASTE_MAX_LINES = CBDS_AUTO_PASTE_MAX_LINES;
+window.openCbdsModal = openCbdsModal;
+window.closeCbdsModal = closeCbdsModal;
+window.handleCbdsPasteFromClipboard = handleCbdsPasteFromClipboard;
+window.handleCbdsProcess = handleCbdsProcess;
+window.handleCbdsCancel = handleCbdsCancel;
+window.handleEditorPaste = handleEditorPaste;
 window.extractBracketSections = extractBracketSections;
 window.mergeTocWithBracketSections = mergeTocWithBracketSections;
 window.toggleWrapMode = toggleWrapMode;
