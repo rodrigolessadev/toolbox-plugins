@@ -300,3 +300,77 @@ def clear_all_session() -> dict:
     except Exception as exc:
         return {"success": False, "error": str(exc)}
 
+
+IGNORED_DIRS = {".git", "node_modules", "__pycache__", "dist", ".venv", "venv"}
+MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd"}
+TEXT_EXTENSIONS = MARKDOWN_EXTENSIONS | {
+    ".txt", ".sql", ".json", ".yaml", ".yml", ".xml", ".csv",
+    ".log", ".ini", ".cfg", ".toml", ".py", ".js", ".ts",
+    ".css", ".html", ".sh", ".ps1",
+}
+
+
+def list_directory_tree(root_path: str, md_only: bool = True, max_depth: int = 8) -> dict:
+    """Lista recursivamente diretórios e arquivos suportados para o Explorador lateral."""
+    if not root_path or not str(root_path).strip():
+        return {"success": False, "error": "Caminho da pasta não fornecido."}
+
+    root = Path(str(root_path).strip())
+    if not root.exists():
+        return {"success": False, "error": f"Pasta '{root_path}' não encontrada."}
+    if not root.is_dir():
+        return {"success": False, "error": f"O caminho '{root_path}' não é uma pasta."}
+
+    allowed_exts = MARKDOWN_EXTENSIONS if md_only else TEXT_EXTENSIONS
+
+    def _scan_dir(current: Path, depth: int) -> list[dict]:
+        if depth > max_depth:
+            return []
+        try:
+            entries = list(current.iterdir())
+        except (PermissionError, OSError):
+            return []
+
+        dirs = []
+        files = []
+        for entry in entries:
+            name = entry.name
+            try:
+                if entry.is_dir():
+                    if name in IGNORED_DIRS:
+                        continue
+                    dirs.append(entry)
+                elif entry.is_file():
+                    if entry.suffix.lower() in allowed_exts:
+                        files.append(entry)
+            except (PermissionError, OSError):
+                continue
+
+        dirs.sort(key=lambda p: p.name.lower())
+        files.sort(key=lambda p: p.name.lower())
+
+        nodes: list[dict] = []
+        for d in dirs:
+            nodes.append({
+                "name": d.name,
+                "path": str(d.resolve()),
+                "type": "dir",
+                "children": _scan_dir(d, depth + 1),
+            })
+        for f in files:
+            nodes.append({
+                "name": f.name,
+                "path": str(f.resolve()),
+                "type": "file",
+            })
+        return nodes
+
+    resolved_root = root.resolve()
+    return {
+        "success": True,
+        "path": str(resolved_root),
+        "name": resolved_root.name or str(resolved_root),
+        "md_only": bool(md_only),
+        "tree": _scan_dir(resolved_root, 0),
+    }
+

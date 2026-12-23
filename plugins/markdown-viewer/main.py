@@ -69,6 +69,25 @@ class MarkdownViewerApi(BasePluginApi):
         except Exception as exc:
             return {"success": False, "error": f"Erro ao abrir arquivo: {str(exc)}"}
 
+    def open_folder_dialog(self, md_only: bool = True) -> dict:
+        """Abre diálogo nativo para seleção de pasta e retorna sua árvore de arquivos."""
+        try:
+            if not webview.windows:
+                return {"success": False, "error": "Janela principal não encontrada."}
+            win = webview.windows[0]
+            result = win.create_file_dialog(webview.FOLDER_DIALOG)
+            if not result:
+                return {"success": False, "cancelled": True}
+
+            folder_path = result[0] if isinstance(result, (list, tuple)) else result
+            return domain.list_directory_tree(folder_path, md_only=bool(md_only))
+        except Exception as exc:
+            return {"success": False, "error": f"Erro ao abrir pasta: {str(exc)}"}
+
+    def list_folder(self, path: str, md_only: bool = True) -> dict:
+        """Retorna a árvore de arquivos de uma pasta local."""
+        return domain.list_directory_tree(path, md_only=bool(md_only))
+
     def save_file_dialog(self, content: str, current_path: str = "", default_filename: str = "documento.md") -> dict:
         """Salva o arquivo atual ou solicita local para salvar novo arquivo."""
         try:
