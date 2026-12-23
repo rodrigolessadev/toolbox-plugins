@@ -15,6 +15,17 @@ SHARED_DIR = PLUGINS_ROOT / "shared"
 UI_DIR = PLUGIN_DIR / "ui"
 ICON_PATH = UI_DIR / "assets" / "cloud-cog.ico"
 STAGED_DIR = PACKAGING_DIR / "build" / "staged"
+STDLIB_HIDDEN_IMPORTS = (
+    "sqlite3",
+    "_sqlite3",
+    "configparser",
+    "urllib.request",
+    "webbrowser",
+)
+REQUIRED_WINDOWS_SQLITE_ARTIFACTS = (
+    Path("_internal") / "sqlite3.dll",
+    Path("_internal") / "_sqlite3.pyd",
+)
 
 
 def _resolve_target_version(cli_version: str | None) -> str:
@@ -35,28 +46,9 @@ def _prepare_staged_manifest(target_version: str) -> Path:
     return staged_manifest
 
 
-def build_standalone(version: str | None = None) -> Path:
-    """Executa o PyInstaller em modo --onedir e valida os arquivos essenciais gerados."""
-    target_version = _resolve_target_version(version)
-    staged_manifest = _prepare_staged_manifest(target_version)
-
-    required = [
-        PLUGIN_DIR / "main.py",
-        PLUGIN_DIR / "domain.py",
-        PLUGIN_DIR / "db.py",
-        PLUGIN_DIR / "updater.py",
-        UI_DIR / "index.html",
-        SHARED_DIR / "web_utils.py",
-        SHARED_DIR / "db_utils.py",
-    ]
-    missing = [str(p) for p in required if not p.exists()]
-    if missing:
-        raise FileNotFoundError(f"Arquivos obrigatórios ausentes para o build standalone: {missing}")
-
+def build_pyinstaller_cmd(staged_manifest: Path, dist_dir: Path, work_dir: Path) -> list[str]:
+    """Monta a linha de comando do PyInstaller incluindo hidden imports da stdlib."""
     sep = os.pathsep
-    dist_dir = PACKAGING_DIR / "dist"
-    work_dir = PACKAGING_DIR / "build" / "pyinstaller"
-
     cmd = [
         sys.executable,
         "-m",
@@ -85,6 +77,10 @@ def build_standalone(version: str | None = None) -> Path:
         "clr",
         "--hidden-import",
         "webview.platforms.edgechromium",
+    ]
+    for mod in STDLIB_HIDDEN_IMPORTS:
+        cmd.extend(["--hidden-import", mod])
+    cmd.extend([
         "--add-data",
         f"{UI_DIR}{sep}ui",
         "--add-data",
@@ -97,17 +93,56 @@ def build_standalone(version: str | None = None) -> Path:
         f"{PLUGIN_DIR / 'updater.py'}{sep}.",
         "--add-data",
         f"{SHARED_DIR}{sep}shared",
-    ]
+    ])
     if ICON_PATH.is_file():
         cmd.extend(["--icon", str(ICON_PATH)])
     cmd.append(str(PLUGIN_DIR / "main.py"))
+    return cmd
+
+
+def validate_windows_bundle(bundle_dir: Path) -> None:
+    """Valida executável e bibliotecas nativas SQLite no bundle Windows gerado."""
+    exe_path = bundle_dir / "LogonAWS.exe"
+    if not exe_path.is_file():
+        raise RuntimeError(f"Executável esperado não foi gerado em: {exe_path}")
+    missing_sqlite = [
+        str(bundle_dir / rel_path)
+        for rel_path in REQUIRED_WINDOWS_SQLITE_ARTIFACTS
+        if not (bundle_dir / rel_path).is_file()
+    ]
+    if missing_sqlite:
+        raise RuntimeError(
+            f"Artefatos nativos do SQLite ausentes no bundle standalone: {missing_sqlite}"
+        )
+
+
+def build_standalone(version: str | None = None) -> Path:
+    """Executa o PyInstaller em modo --onedir e valida os arquivos essenciais gerados."""
+    target_version = _resolve_target_version(version)
+    staged_manifest = _prepare_staged_manifest(target_version)
+
+    required = [
+        PLUGIN_DIR / "main.py",
+        PLUGIN_DIR / "domain.py",
+        PLUGIN_DIR / "db.py",
+        PLUGIN_DIR / "updater.py",
+        UI_DIR / "index.html",
+        SHARED_DIR / "web_utils.py",
+        SHARED_DIR / "db_utils.py",
+    ]
+    missing = [str(p) for p in required if not p.exists()]
+    if missing:
+        raise FileNotFoundError(f"Arquivos obrigatórios ausentes para o build standalone: {missing}")
+
+    dist_dir = PACKAGING_DIR / "dist"
+    work_dir = PACKAGING_DIR / "build" / "pyinstaller"
+    cmd = build_pyinstaller_cmd(staged_manifest, dist_dir, work_dir)
 
     subprocess.run(cmd, check=True)
 
     bundle_dir = dist_dir / "LogonAWS"
-    exe_path = bundle_dir / "LogonAWS.exe"
-    if sys.platform == "win32" and not exe_path.is_file():
-        raise RuntimeError(f"Executável esperado não foi gerado em: {exe_path}")
+    if sys.platform == "win32":
+        validate_windows_bundle(bundle_dir)
     return bundle_dir
 
 
