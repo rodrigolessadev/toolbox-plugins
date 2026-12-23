@@ -1969,3 +1969,90 @@ def test_vscode_github_dark_theme_mapping_and_fallbacks():
     assert "--cm-quote" in cm_bundle
 
 
+def test_interactive_checkboxes_and_semantic_callouts():
+    """Issue #338: checkboxes interativos verdes e cores semânticas nos callouts do modo Leitor."""
+    body_js = r"""
+    const md = [
+      '# Checklist',
+      '- [ ] Primeira tarefa',
+      '  - [x] Subtarefa concluída',
+      '```markdown',
+      '- [ ] Fake dentro de code block',
+      '```',
+      '~~~md',
+      '- [ ] Fake em tilde block',
+      '~~~',
+      '1. [ ] Tarefa numerada',
+    ].join('\n');
+
+    const toggle = window.toggleTaskCheckboxInMarkdown;
+    const r0 = toggle(md, 0, true);
+    const r1 = toggle(r0.text, 1, false);
+    const r2 = toggle(r1.text, 2, true);
+    const rOob = toggle(md, 9, true);
+    const rNoop = toggle(md, 0, false);
+
+    // Simula enableInteractiveCheckboxes e decorateSemanticCallouts
+    const fakeBoxes = [
+      { attrs: { disabled: '' }, disabled: true, style: {}, removeAttribute(k) { delete this.attrs[k]; }, setAttribute(k, v) { this.attrs[k] = v; } },
+      { attrs: { disabled: '' }, disabled: true, style: {}, removeAttribute(k) { delete this.attrs[k]; }, setAttribute(k, v) { this.attrs[k] = v; } },
+    ];
+    window.enableInteractiveCheckboxes({ querySelectorAll: () => fakeBoxes });
+
+    const makeBq = (txt) => {
+      const classes = new Set();
+      return { textContent: txt, classes, classList: { add: (...cs) => cs.forEach(c => classes.add(c)) } };
+    };
+    const bqs = [
+      makeBq('Erro: falha crítica'),
+      makeBq('Atenção: revise antes'),
+      makeBq('Sucesso: concluído'),
+      makeBq('Nota: informação normal'),
+    ];
+    window.decorateSemanticCallouts({ querySelectorAll: () => bqs });
+
+    console.log(JSON.stringify({
+      r0, r1, r2, rOob, rNoop,
+      fakeBoxes: fakeBoxes.map(b => ({ disabled: b.disabled, idx: b.attrs['data-task-index'], hasDisabledAttr: 'disabled' in b.attrs, cursor: b.style.cursor })),
+      bqClasses: bqs.map(b => Array.from(b.classes)),
+    }));
+    """
+    out = _run_app_js_vm(body_js)
+
+    assert out["r0"]["changed"] is True
+    assert "- [x] Primeira tarefa" in out["r0"]["text"]
+    assert "- [ ] Fake dentro de code block" in out["r0"]["text"]
+    assert "- [ ] Fake em tilde block" in out["r0"]["text"]
+
+    assert out["r1"]["changed"] is True
+    assert "  - [ ] Subtarefa concluída" in out["r1"]["text"]
+
+    assert out["r2"]["changed"] is True
+    assert "1. [x] Tarefa numerada" in out["r2"]["text"]
+
+    assert out["rOob"]["changed"] is False
+    assert out["rNoop"]["changed"] is False
+
+    assert out["fakeBoxes"][0] == {"disabled": False, "idx": "0", "hasDisabledAttr": False, "cursor": "pointer"}
+    assert out["fakeBoxes"][1] == {"disabled": False, "idx": "1", "hasDisabledAttr": False, "cursor": "pointer"}
+
+    assert "tb-callout-error" in out["bqClasses"][0]
+    assert "tb-callout-warning" in out["bqClasses"][1]
+    assert "tb-callout-success" in out["bqClasses"][2]
+    assert out["bqClasses"][3] == []
+
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    assert "input.tb-checkbox:checked" in css
+    assert "input.tb-task-checkbox:checked" in css
+    assert "accent-color: var(--success, #22c55e)" in css
+    for cls in ("tb-callout-error", "tb-callout-warning", "tb-callout-success", "tb-alert-caution", "tb-alert-warning", "tb-alert-tip"):
+        assert cls in css, f"Regra semântica ausente no CSS: {cls}"
+    assert "previewContent.addEventListener('change'" in app_js
+    assert "enableInteractiveCheckboxes(preview)" in app_js
+    assert "decorateSemanticCallouts(preview)" in app_js
+
+
+

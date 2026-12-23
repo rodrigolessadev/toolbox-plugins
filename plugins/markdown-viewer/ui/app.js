@@ -1863,6 +1863,32 @@ function setupEventListeners() {
     previewContent.addEventListener('keyup', () => {
       setTimeout(updateReaderSelectionToolbar, 0);
     });
+    previewContent.addEventListener('change', (e) => {
+      const target = e.target;
+      if (!target || target.tagName !== 'INPUT' || target.type !== 'checkbox') return;
+      if (!target.classList.contains('tb-checkbox') && !target.classList.contains('tb-task-checkbox')) return;
+      const idxRaw = target.getAttribute('data-task-index');
+      const taskIndex = parseInt(idxRaw, 10);
+      if (!Number.isInteger(taskIndex) || taskIndex < 0) return;
+
+      const currentMd = getEditorValue();
+      const res = toggleTaskCheckboxInMarkdown(currentMd, taskIndex, Boolean(target.checked));
+      if (!res.changed) return;
+
+      if (cmEditor && typeof cmEditor.replaceRange === 'function') {
+        cmEditor.replaceRange(res.from, res.to, res.nextChar);
+      } else {
+        const ta = document.getElementById('editorTextarea');
+        if (ta) {
+          const prevStart = ta.selectionStart;
+          const prevEnd = ta.selectionEnd;
+          ta.setSelectionRange(res.from, res.to);
+          insertTextPreservingUndo(ta, res.nextChar);
+          ta.setSelectionRange(prevStart, prevEnd);
+        }
+      }
+      syncEditorStateAfterChange();
+    });
   }
 
   const cmHost = document.getElementById('codeMirrorHost');
@@ -2239,10 +2265,100 @@ function renderDocument() {
   const toc = mergeTocWithBracketSections(content, rawToc);
   if (activeTab) activeTab.lastToc = toc;
   preview.innerHTML = html;
+  enableInteractiveCheckboxes(preview);
+  decorateSemanticCallouts(preview);
 
   renderTOC(toc);
   updateStats();
   if (window.renderIcons) window.renderIcons();
+}
+
+const TASK_CHECKBOX_LINE_RE = /^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s*)/;
+
+/**
+ * Alterna o estado do checkbox na taskIndex-ésima tarefa do Markdown bruto,
+ * ignorando blocos de código cercados (``` / ~~~).
+ */
+function toggleTaskCheckboxInMarkdown(markdown, taskIndex, checked) {
+  const md = String(markdown ?? '');
+  const targetIdx = Number(taskIndex);
+  if (!Number.isInteger(targetIdx) || targetIdx < 0) {
+    return { changed: false, from: -1, to: -1, nextChar: '', text: md };
+  }
+
+  const lineRe = /[^\n]*(\n|$)/g;
+  let offset = 0;
+  let currentTask = 0;
+  let inFence = false;
+  let fenceChar = null;
+  let fenceLen = 0;
+  let m;
+
+  while ((m = lineRe.exec(md)) !== null) {
+    const rawLine = m[0];
+    if (!rawLine && m.index >= md.length) break;
+    const lineNoNl = rawLine.replace(/\r?\n$/, '');
+    const fenceMatch = lineNoNl.match(/^\s*(`{3,}|~{3,})/);
+
+    if (!inFence) {
+      if (fenceMatch) {
+        inFence = true;
+        fenceChar = fenceMatch[1][0];
+        fenceLen = fenceMatch[1].length;
+      } else {
+        const taskMatch = lineNoNl.match(TASK_CHECKBOX_LINE_RE);
+        if (taskMatch) {
+          if (currentTask === targetIdx) {
+            const from = offset + taskMatch[1].length;
+            const to = from + 1;
+            const curChar = taskMatch[2];
+            const nextChar = checked ? 'x' : ' ';
+            if (curChar.toLowerCase() === nextChar) {
+              return { changed: false, from, to, nextChar, text: md };
+            }
+            const text = md.slice(0, from) + nextChar + md.slice(to);
+            return { changed: true, from, to, nextChar, text };
+          }
+          currentTask += 1;
+        }
+      }
+    } else if (fenceMatch && fenceMatch[1][0] === fenceChar && fenceMatch[1].length >= fenceLen && /^\s*(`{3,}|~{3,})\s*$/.test(lineNoNl)) {
+      inFence = false;
+      fenceChar = null;
+      fenceLen = 0;
+    }
+
+    offset += rawLine.length;
+    if (m.index === lineRe.lastIndex) lineRe.lastIndex++;
+  }
+
+  return { changed: false, from: -1, to: -1, nextChar: '', text: md };
+}
+
+function enableInteractiveCheckboxes(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return;
+  const boxes = container.querySelectorAll('input.tb-checkbox, input.tb-task-checkbox');
+  boxes.forEach((box, idx) => {
+    box.removeAttribute('disabled');
+    box.disabled = false;
+    box.setAttribute('data-task-index', String(idx));
+    if (box.style) box.style.cursor = 'pointer';
+  });
+}
+
+function decorateSemanticCallouts(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return;
+  const quotes = container.querySelectorAll('blockquote');
+  quotes.forEach((bq) => {
+    const raw = (bq.textContent || '').trimStart();
+    if (/^(?:erro|error|perigo|danger|caution)\s*:/i.test(raw)) {
+      bq.classList.add('tb-callout', 'tb-callout-error');
+    } else if (/^(?:atenção|atencao|aviso|warning)\s*:/i.test(raw)) {
+      bq.classList.add('tb-callout', 'tb-callout-warning');
+    } else if (/^(?:sucesso|success)\s*:/i.test(raw)) {
+      bq.classList.add('tb-callout', 'tb-callout-success');
+    }
+  });
 }
 
 function renderTOC(toc) {
@@ -4477,4 +4593,7 @@ window.handleCloseFolder = handleCloseFolder;
 window.refreshExplorerFolder = refreshExplorerFolder;
 window.toggleExplorerMdOnly = toggleExplorerMdOnly;
 window.renderFileTree = renderFileTree;
+window.toggleTaskCheckboxInMarkdown = toggleTaskCheckboxInMarkdown;
+window.enableInteractiveCheckboxes = enableInteractiveCheckboxes;
+window.decorateSemanticCallouts = decorateSemanticCallouts;
 window.CODE_BLOCK_LANGUAGES = CODE_BLOCK_LANGUAGES;
