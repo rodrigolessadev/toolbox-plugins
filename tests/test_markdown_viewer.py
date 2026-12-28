@@ -2055,4 +2055,131 @@ def test_interactive_checkboxes_and_semantic_callouts():
     assert "decorateSemanticCallouts(preview)" in app_js
 
 
+def test_cm6_search_ptbr_m3_and_cbds_paste_precedence():
+    """Issue #340: painel Ctrl+F em pt-BR/M3, Prec.highest no paste e fallback readText()."""
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    cm_src = (ui_dir / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    cm_bundle = (ui_dir / "vendor" / "codemirror.bundle.js").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    # Tradução pt-BR em cm-editor.js e bundle recompilado (esbuild escapa acentos em \xNN/\uNNNN)
+    assert "EditorState.phrases.of" in cm_src
+    for phrase in (
+        "Buscar",
+        "Substituir",
+        "próxima",
+        "anterior",
+        "maiúsc./minúsc.",
+        "palavra inteira",
+        "substituir todas",
+        "fechar",
+    ):
+        assert phrase in cm_src, f"Tradução ausente em cm-editor.js: {phrase}"
+        esc_x = "".join(f"\\x{ord(c):02x}" if ord(c) > 127 else c for c in phrase)
+        esc_u = "".join(f"\\u{ord(c):04x}" if ord(c) > 127 else c for c in phrase)
+        assert any(cand.lower() in cm_bundle.lower() for cand in (phrase, esc_x, esc_u)), (
+            f"Tradução ausente em codemirror.bundle.js: {phrase}"
+        )
+
+    # Precedência máxima no handler de paste do CM6
+    assert "Prec" in cm_src
+    assert "Prec.highest(" in cm_src
+
+    # Estilos M3 do painel de busca e contraste de matches
+    for selector in (
+        ".cm-panel.cm-search",
+        ".cm-panel.cm-search .cm-textfield",
+        ".cm-panel.cm-search .cm-button",
+        '.cm-panel.cm-search button[name="close"]',
+        '[data-theme="dark"] .cm-searchMatch',
+        '[data-theme="light"] .cm-searchMatch',
+    ):
+        assert selector in css, f"Seletor ausente em style.css: {selector}"
+
+    # Listener capture + flag anti-duplicação
+    assert "cmHost.addEventListener('paste', handleEditorPaste, { capture: true })" in app_js
+    assert "__tbPasteHandled" in app_js
+
+    # Comportamento real: deduplicação de evento + fallback readText() quando clipboardData vazio
+    body_js = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync(APP_JS_PATH, 'utf8');
+    const scheduled = [];
+    let readTextCalls = 0;
+    const mockTa = {
+      value: 'antes depois',
+      selectionStart: 6,
+      selectionEnd: 6,
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      appendChild() {},
+      focus() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    };
+    const mockToast = { textContent: '', innerHTML: '', className: '', classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} };
+    const ctx = {
+      window: {},
+      document: {
+        addEventListener() {},
+        getElementById(id) {
+          if (id === 'editorTextarea') return mockTa;
+          if (id === 'toast') return mockToast;
+          return null;
+        },
+        createElement() { return { type: '', className: '', textContent: '', onclick: null, addEventListener() {}, appendChild() {} }; },
+        querySelectorAll() { return []; },
+        execCommand() { return false; },
+        body: { appendChild() {} },
+        documentElement: { setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      },
+      localStorage: { getItem() { return null; }, setItem() {} },
+      navigator: {
+        clipboard: {
+          readText: async () => {
+            readTextCalls += 1;
+            return 'COD   NOME\n===   ====\n001   Alpha';
+          },
+        },
+      },
+      console: { warn() {}, error() {} },
+      setTimeout: (fn, ms) => { scheduled.push({ fn, ms }); return scheduled.length; },
+      clearTimeout() {},
+      setInterval,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(src, ctx);
+
+    // 1. Mesmo evento disparado 2 vezes -> segunda chamada é ignorada
+    const ev = {
+      clipboardData: { getData: () => 'COD   NOME\n===   ====\n001   Alpha' },
+      preventDefault() {},
+    };
+    const first = ctx.window.handleEditorPaste(ev);
+    const second = ctx.window.handleEditorPaste(ev);
+
+    // 2. clipboardData vazio -> aciona fallback navigator.clipboard.readText()
+    const emptyEv = {
+      clipboardData: { getData: () => '' },
+      preventDefault() {},
+    };
+    const emptyRet = ctx.window.handleEditorPaste(emptyEv);
+
+    console.log(JSON.stringify({
+      first, second, handledFlag: Boolean(ev.__tbPasteHandled),
+      emptyRet, readTextCalls,
+    }));
+    """.replace("APP_JS_PATH", json.dumps((ui_dir / "app.js").as_posix()))
+
+    out = _run_node(body_js)
+    assert out["first"] is True
+    assert out["second"] is False
+    assert out["handledFlag"] is True
+    assert out["emptyRet"] is False
+    assert out["readTextCalls"] == 1
+
+
+
 

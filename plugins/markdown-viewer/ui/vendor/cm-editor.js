@@ -5,7 +5,7 @@
  * multi-cursor Ctrl+D + indicador Ln/Col (#326), destaque de tabelas GFM + Modo Foco (#327).
  * Compilado via esbuild em ui/vendor/codemirror.bundle.js -> window.ToolboxCodeEditor.
  */
-import { Compartment, EditorState, RangeSetBuilder } from '@codemirror/state';
+import { Compartment, EditorState, Prec, RangeSetBuilder } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -384,6 +384,26 @@ function computeCursorStatus(state) {
   };
 }
 
+const ptBrPhrases = EditorState.phrases.of({
+  'Go to line': 'Ir para linha',
+  go: 'Ir',
+  Find: 'Buscar',
+  Replace: 'Substituir',
+  next: 'próxima',
+  previous: 'anterior',
+  all: 'todas',
+  'match case': 'maiúsc./minúsc.',
+  'by word': 'palavra inteira',
+  replace: 'substituir',
+  'replace all': 'substituir todas',
+  close: 'fechar',
+  'current match': 'ocorrência atual',
+  'on line': 'na linha',
+  'replaced match on line $': 'ocorrência substituída na linha $',
+  'replaced $ matches': '$ ocorrências substituídas',
+  regexp: 'regex',
+});
+
 function createEditor(container, options = {}) {
   const {
     doc = '',
@@ -404,6 +424,7 @@ function createEditor(container, options = {}) {
 
   function buildExtensions() {
     return [
+      ptBrPhrases,
       EditorState.allowMultipleSelections.of(true),
       lineNumbers(),
       codeFolding({ placeholderText: '⋯' }),
@@ -421,20 +442,22 @@ function createEditor(container, options = {}) {
       cssVarTheme,
       wrapCompartment.of(getWrapExtensions(currentWrapMode)),
       focusModeCompartment.of(getFocusExtensions(currentFocusMode)),
-      EditorView.domEventHandlers({
-        paste(event, view) {
-          if (typeof onPaste === 'function') {
-            return Boolean(onPaste(event, view));
-          }
-          return false;
-        },
-        keydown(event, view) {
-          if (typeof onKeyDown === 'function') {
-            return Boolean(onKeyDown(event, view));
-          }
-          return false;
-        },
-      }),
+      Prec.highest(
+        EditorView.domEventHandlers({
+          paste(event, view) {
+            if (typeof onPaste === 'function') {
+              return Boolean(onPaste(event, view));
+            }
+            return false;
+          },
+          keydown(event, view) {
+            if (typeof onKeyDown === 'function') {
+              return Boolean(onKeyDown(event, view));
+            }
+            return false;
+          },
+        })
+      ),
       keymap.of([
         { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
         ...closeBracketsKeymap,
