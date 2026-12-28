@@ -1,6 +1,8 @@
 import html
 import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Optional, Any, Dict
@@ -490,5 +492,191 @@ def delete_editor_theme(theme_id: str) -> dict:
         return {"success": True, "deleted": False, "id": safe_id}
     except Exception as exc:
         return {"success": False, "error": f"Falha ao remover tema: {str(exc)}"}
+
+
+_INVALID_WINDOWS_NAME_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
+
+
+def _resolve_within_root(target_path: str, root_path: str) -> tuple[Optional[Path], Optional[Path], Optional[str]]:
+    """Valida que target_path reside dentro de root_path (prevenindo path traversal)."""
+    if not root_path or not str(root_path).strip():
+        return None, None, "Pasta raiz não informada."
+    if not target_path or not str(target_path).strip():
+        return None, None, "Caminho alvo não informado."
+    try:
+        root = Path(root_path).resolve()
+        target = Path(target_path).resolve()
+    except Exception as exc:
+        return None, None, f"Caminho inválido: {exc}"
+    if not root.exists() or not root.is_dir():
+        return None, None, "Pasta raiz inválida ou inexistente."
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None, None, "Operação bloqueada: o caminho está fora da pasta aberta no Explorador."
+    return root, target, None
+
+
+def _validate_entry_name(new_name: str) -> Optional[str]:
+    """Valida nome de arquivo/pasta para renomeação segura."""
+    raw = str(new_name or "").strip()
+    if not raw:
+        return "O novo nome não pode estar vazio."
+    if raw in (".", "..") or "/" in raw or "\\" in raw or ".." in raw:
+        return "Nome inválido: não use '/', '\\' ou '..'."
+    if _INVALID_WINDOWS_NAME_RE.search(raw):
+        return 'Nome inválido: não use os caracteres < > : " | ? *.'
+    if raw.endswith(".") or raw.endswith(" "):
+        return "Nome inválido: não termine com ponto ou espaço."
+    return None
+
+
+def delete_path(target_path: str, root_path: str) -> dict:
+    """Remove um arquivo ou diretório confinado dentro de root_path."""
+    root, target, err = _resolve_within_root(target_path, root_path)
+    if err or root is None or target is None:
+        return {"success": False, "error": err or "Caminho inválido."}
+    if target == root:
+        return {"success": False, "error": "Não é permitido apagar a própria pasta raiz aberta no Explorador."}
+    if not target.exists():
+        return {"success": False, "error": f"Item não encontrado: {target.name}"}
+
+    is_dir = target.is_dir()
+    try:
+        if is_dir:
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        return {
+            "success": True,
+            "path": str(target),
+            "name": target.name,
+            "is_dir": is_dir,
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao apagar '{target.name}': {exc}"}
+
+
+def rename_path(target_path: str, new_name: str, root_path: str) -> dict:
+    """Renomeia um arquivo ou diretório dentro de root_path."""
+    root, target, err = _resolve_within_root(target_path, root_path)
+    if err or root is None or target is None:
+        return {"success": False, "error": err or "Caminho inválido."}
+    if target == root:
+        return {"success": False, "error": "Não é permitido renomear a própria pasta raiz aberta no Explorador."}
+    if not target.exists():
+        return {"success": False, "error": f"Item não encontrado: {target.name}"}
+
+    clean_name = str(new_name or "").strip()
+    name_err = _validate_entry_name(clean_name)
+    if name_err:
+        return {"success": False, "error": name_err}
+
+    dest = (target.parent / clean_name).resolve()
+    try:
+        dest.relative_to(root)
+    except ValueError:
+        return {"success": False, "error": "Operação bloqueada: destino fora da pasta raiz."}
+
+    if dest == target:
+        return {"success": True, "old_path": str(target), "new_path": str(dest), "name": dest.name, "is_dir": target.is_dir(), "unchanged": True}
+
+    if dest.exists() and str(dest).lower() != str(target).lower():
+        return {"success": False, "error": f"Já existe um item chamado '{clean_name}' nesta pasta."}
+
+    is_dir = target.is_dir()
+    try:
+        target.rename(dest)
+        return {
+            "success": True,
+            "old_path": str(target),
+            "new_path": str(dest),
+            "name": dest.name,
+            "is_dir": is_dir,
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao renomear '{target.name}': {exc}"}
+
+
+def move_path(source_path: str, dest_dir: str, root_path: str) -> dict:
+    """Move um arquivo ou diretório para outra pasta dentro de root_path."""
+    root, source, err = _resolve_within_root(source_path, root_path)
+    if err or root is None or source is None:
+        return {"success": False, "error": err or "Caminho de origem inválido."}
+    if source == root:
+        return {"success": False, "error": "Não é permitido mover a própria pasta raiz."}
+    if not source.exists():
+        return {"success": False, "error": f"Item não encontrado: {source.name}"}
+
+    _, target_dir, d_err = _resolve_within_root(dest_dir, root_path)
+    if d_err or target_dir is None:
+        return {"success": False, "error": d_err or "Pasta de destino inválida."}
+    if not target_dir.exists() or not target_dir.is_dir():
+        return {"success": False, "error": "A pasta de destino não existe ou não é um diretório."}
+
+    is_dir = source.is_dir()
+    if is_dir:
+        if target_dir == source:
+            return {"success": False, "error": "Não é possível mover uma pasta para dentro de si mesma."}
+        try:
+            target_dir.relative_to(source)
+            return {"success": False, "error": "Não é possível mover uma pasta para um de seus subdiretórios."}
+        except ValueError:
+            pass
+
+    dest = (target_dir / source.name).resolve()
+    if dest == source:
+        return {"success": True, "old_path": str(source), "new_path": str(dest), "name": source.name, "is_dir": is_dir, "unchanged": True}
+    if dest.exists():
+        return {"success": False, "error": f"Já existe '{source.name}' na pasta de destino."}
+
+    try:
+        shutil.move(str(source), str(dest))
+        return {
+            "success": True,
+            "old_path": str(source),
+            "new_path": str(dest),
+            "name": dest.name,
+            "is_dir": is_dir,
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao mover '{source.name}': {exc}"}
+
+
+def read_clipboard_text() -> dict:
+    """Lê texto da área de transferência do sistema como fallback nativo confiável."""
+    if sys.platform == "win32":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=5,
+                creationflags=creationflags,
+            )
+            if proc.returncode == 0:
+                return {"success": True, "text": proc.stdout or ""}
+        except Exception as exc:
+            return {"success": False, "error": f"Falha ao ler clipboard (Windows): {exc}", "text": ""}
+    else:
+        for cmd in (["wl-paste", "-n"], ["xclip", "-selection", "clipboard", "-o"], ["xsel", "--clipboard", "--output"]):
+            if shutil.which(cmd[0]):
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=5,
+                    )
+                    if proc.returncode == 0:
+                        return {"success": True, "text": proc.stdout or ""}
+                except Exception:
+                    continue
+    return {"success": False, "error": "Nenhum leitor nativo de área de transferência disponível.", "text": ""}
 
 

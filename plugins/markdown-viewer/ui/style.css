@@ -565,13 +565,6 @@ ol.tb-ordered-list ol ol,
   margin: 4px 0;
 }
 
-.task-list-item input[type="checkbox"] {
-  accent-color: var(--accent);
-  width: 14px;
-  height: 14px;
-  cursor: default;
-}
-
 /* Código & Syntax Highlighting */
 .code-block-wrapper {
   background: var(--bg-surface);
@@ -753,10 +746,6 @@ p code, li code {
   gap: 8px;
   margin: 6px 0;
   font-size: 13px;
-}
-
-.task-list-item input[type="checkbox"] {
-  cursor: default;
 }
 
 /* Barra de Status Inferior */
@@ -1652,23 +1641,34 @@ p code, li code {
   white-space: nowrap;
 }
 
-/* Checkboxes interativos no modo Leitor/Dividido (#338 / #341) */
+/* Checkboxes interativos no modo Leitor/Dividido (#338 / #341 / #344) */
 #previewContent input.tb-checkbox,
 #previewContent input.tb-task-checkbox {
   appearance: none;
   -webkit-appearance: none;
   width: 15px;
   height: 15px;
-  border: 1.5px solid var(--border-subtle, #64748b);
+  border: 1.75px solid var(--fg-muted, #94a3b8);
   border-radius: 4px;
-  background: transparent;
+  background: var(--bg-input);
   vertical-align: middle;
   cursor: pointer;
   position: relative;
   display: inline-grid;
   place-content: center;
   margin: 0 4px 0 0;
-  transition: background var(--transition-fast), border-color var(--transition-fast);
+  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+#previewContent input.tb-checkbox:hover,
+#previewContent input.tb-task-checkbox:hover {
+  border-color: #22c55e;
+}
+
+#previewContent input.tb-checkbox:focus-visible,
+#previewContent input.tb-task-checkbox:focus-visible {
+  outline: 2px solid #22c55e;
+  outline-offset: 2px;
 }
 
 #previewContent input.tb-checkbox:checked,
@@ -1889,5 +1889,84 @@ p code, li code {
 [data-theme="light"] .cm-searchMatch.cm-searchMatch-selected {
   background-color: rgba(245, 158, 11, 0.65);
   outline: 1px solid rgba(180, 83, 9, 0.8);
+}
+
+/* Ações inline do Explorador de Arquivos (#344) */
+.file-tree-row {
+  position: relative;
+}
+
+.file-tree-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.file-tree-row:hover .file-tree-actions,
+.file-tree-row:focus-within .file-tree-actions {
+  display: inline-flex;
+}
+
+.file-tree-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.file-tree-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.file-tree-action-btn--danger:hover {
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+
+.file-tree-action-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.context-menu-item--danger:hover {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+}
+
+.explorer-modal-field {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.explorer-modal-field:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.btn-danger {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #dc2626;
+}
+
+.btn-danger:hover {
+  background: #b91c1c;
 }
 

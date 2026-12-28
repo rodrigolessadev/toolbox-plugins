@@ -1446,6 +1446,32 @@ function dismissAllContextMenus() {
   if (edMenu) edMenu.style.display = 'none';
   const pvMenu = document.getElementById('previewContextMenu');
   if (pvMenu) pvMenu.style.display = 'none';
+  const exMenu = document.getElementById('explorerContextMenu');
+  if (exMenu) exMenu.style.display = 'none';
+}
+
+async function readClipboardTextWithFallback() {
+  let clipText = '';
+  try {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      clipText = await navigator.clipboard.readText();
+    }
+  } catch (err) {
+    console.warn('navigator.clipboard.readText falhou, usando fallback nativo:', err);
+  }
+  if (!clipText && window.pywebview && window.pywebview.api && window.pywebview.api.get_clipboard_text) {
+    try {
+      const res = await window.pywebview.api.get_clipboard_text();
+      if (res && res.success && res.text) {
+        clipText = res.text;
+      } else if (res && res.error) {
+        console.error('Fallback nativo de clipboard retornou erro:', res.error);
+      }
+    } catch (err) {
+      console.error('Erro ao acionar get_clipboard_text nativo:', err);
+    }
+  }
+  return clipText || '';
 }
 
 function isCursorOnGfmTableLine() {
@@ -1533,29 +1559,51 @@ async function handleEditorContextAction(action) {
         showToast('Use Ctrl+V para colar conteúdo da área de transferência.');
       }
       break;
-    case 'paste-cbds':
+    case 'paste-cbds': {
       try {
-        if (navigator.clipboard && navigator.clipboard.readText) {
-          const clipText = await navigator.clipboard.readText();
-          if (clipText && looksLikeCbdsSample(clipText)) {
-            const cbdsRes = convertCbdsToMarkdownTable(clipText);
-            if (cbdsRes.changed) {
-              if (cmEditor) {
-                cmEditor.focus();
-                cmEditor.replaceSelection(cbdsRes.text);
-              } else {
-                const ta = document.getElementById('editorTextarea');
-                if (ta) insertTextPreservingUndo(ta, cbdsRes.text);
-              }
-              syncEditorStateAfterChange();
-              showToast('Tabela CBDS convertida para Markdown!');
-              break;
+        const clipText = await readClipboardTextWithFallback();
+        if (!clipText) {
+          showToast('Área de transferência vazia ou inacessível. Cole o texto CBDS no modal.');
+          openCbdsModal('');
+          break;
+        }
+        const value = getEditorValue();
+        const sel = getEditorSelection();
+        if (typeof isInsideFencedCodeBlock === 'function' && isInsideFencedCodeBlock(value, sel.start)) {
+          showToast('Cursor dentro de bloco de código: conversão automática ignorada. Use o modal CBDS se desejar converter.');
+          openCbdsModal(clipText);
+          break;
+        }
+        const lineCount = clipText.split(/\r?\n/).length;
+        if (clipText.length > CBDS_AUTO_PASTE_MAX_CHARS || lineCount > CBDS_AUTO_PASTE_MAX_LINES) {
+          showToast('Conteúdo acima do limite automático. Pré-carregado no conversor CBDS.');
+          openCbdsModal(clipText);
+          break;
+        }
+        if (looksLikeCbdsSample(clipText)) {
+          const cbdsRes = convertCbdsToMarkdownTable(clipText);
+          if (cbdsRes.changed) {
+            if (cmEditor) {
+              cmEditor.focus();
+              cmEditor.replaceSelection(cbdsRes.text);
+            } else {
+              const ta = document.getElementById('editorTextarea');
+              if (ta) insertTextPreservingUndo(ta, cbdsRes.text);
             }
+            syncEditorStateAfterChange();
+            showToast('Tabela CBDS convertida para Markdown!');
+            break;
           }
         }
-      } catch { /* fallback modal */ }
-      openCbdsModal();
+        showToast('Conteúdo não reconhecido automaticamente como CBDS. Revise no conversor.');
+        openCbdsModal(clipText);
+      } catch (err) {
+        console.error('Erro em paste-cbds:', err);
+        showToast('Falha ao ler/converter conteúdo CBDS da área de transferência.');
+        openCbdsModal('');
+      }
       break;
+    }
     case 'bold':
     case 'italic':
     case 'strike':
@@ -3668,7 +3716,7 @@ function setCbdsProcessingUi(isBusy) {
   if (btnCancel) btnCancel.classList.toggle('hidden', !isBusy);
 }
 
-function openCbdsModal() {
+function openCbdsModal(prefillText = '') {
   pendingCbdsCursor = getEditorSelection();
   cbdsProcessingCancelled = false;
   setCbdsModalError('');
@@ -3678,7 +3726,12 @@ function openCbdsModal() {
   const modal = document.getElementById('modalCbdsConverter');
   if (modal) modal.style.display = 'flex';
   const input = document.getElementById('cbdsRawInput');
-  if (input) input.focus();
+  if (input) {
+    if (typeof prefillText === 'string') {
+      input.value = prefillText;
+    }
+    input.focus();
+  }
   if (window.renderIcons && modal) window.renderIcons(modal);
 }
 
@@ -3953,6 +4006,14 @@ function renderFileTree() {
   const activePath = activeTab && activeTab.filePath ? activeTab.filePath.toLowerCase() : '';
   const rows = [];
 
+  const buildActionButtons = (itemPath, itemName, isDir) => (
+    `<span class="file-tree-actions">` +
+      `<button type="button" class="file-tree-action-btn" data-explorer-action="rename" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="${isDir ? '1' : '0'}" title="Renomear"><span data-icon="edit-3"></span></button>` +
+      `<button type="button" class="file-tree-action-btn" data-explorer-action="move" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="${isDir ? '1' : '0'}" title="Mover"><span data-icon="corner-down-right"></span></button>` +
+      `<button type="button" class="file-tree-action-btn file-tree-action-btn--danger" data-explorer-action="delete" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="${isDir ? '1' : '0'}" title="Apagar"><span data-icon="trash-2"></span></button>` +
+    `</span>`
+  );
+
   const renderNodes = (nodes, depth) => {
     for (const node of nodes) {
       const padLeft = 6 + depth * 12;
@@ -3960,9 +4021,10 @@ function renderFileTree() {
         const isExpanded = Boolean(query) || explorerExpandedDirs.has(node.path);
         const iconName = isExpanded ? 'chevron-down' : 'chevron-right';
         rows.push(
-          `<div class="file-tree-row file-tree-dir" role="treeitem" aria-expanded="${isExpanded}" style="padding-left:${padLeft}px" data-dir-path="${escapeHtml(node.path)}" title="${escapeHtml(node.path)}">` +
+          `<div class="file-tree-row file-tree-dir" role="treeitem" aria-expanded="${isExpanded}" style="padding-left:${padLeft}px" data-dir-path="${escapeHtml(node.path)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="1" title="${escapeHtml(node.path)}">` +
             `<span data-icon="${iconName}"></span>` +
             `<span class="file-tree-label">${escapeHtml(node.name)}</span>` +
+            buildActionButtons(node.path, node.name, true) +
           `</div>`
         );
         if (isExpanded) {
@@ -3971,9 +4033,10 @@ function renderFileTree() {
       } else {
         const isActive = activePath && node.path.toLowerCase() === activePath;
         rows.push(
-          `<div class="file-tree-row file-tree-file${isActive ? ' is-active' : ''}" role="treeitem" style="padding-left:${padLeft + 14}px" data-file-path="${escapeHtml(node.path)}" data-file-name="${escapeHtml(node.name)}" title="${escapeHtml(node.path)}">` +
+          `<div class="file-tree-row file-tree-file${isActive ? ' is-active' : ''}" role="treeitem" style="padding-left:${padLeft + 14}px" data-file-path="${escapeHtml(node.path)}" data-file-name="${escapeHtml(node.name)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="0" title="${escapeHtml(node.path)}">` +
             `<span data-icon="file-text"></span>` +
             `<span class="file-tree-label">${escapeHtml(node.name)}</span>` +
+            buildActionButtons(node.path, node.name, false) +
           `</div>`
         );
       }
@@ -3984,6 +4047,18 @@ function renderFileTree() {
   container.innerHTML = rows.join('');
 
   container.onclick = async (e) => {
+    const actionBtn = e.target.closest('[data-explorer-action]');
+    if (actionBtn) {
+      e.stopPropagation();
+      const action = actionBtn.getAttribute('data-explorer-action');
+      const target = {
+        path: actionBtn.getAttribute('data-target-path'),
+        name: actionBtn.getAttribute('data-target-name'),
+        isDir: actionBtn.getAttribute('data-target-is-dir') === '1',
+      };
+      triggerExplorerAction(action, target);
+      return;
+    }
     const dirRow = e.target.closest('[data-dir-path]');
     if (dirRow) {
       const dPath = dirRow.getAttribute('data-dir-path');
@@ -4012,7 +4087,230 @@ function renderFileTree() {
     }
   };
 
+  container.oncontextmenu = (e) => {
+    const row = e.target.closest('.file-tree-row');
+    if (!row) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const isDir = row.getAttribute('data-item-is-dir') === '1';
+    const path = isDir ? row.getAttribute('data-dir-path') : row.getAttribute('data-file-path');
+    const name = row.getAttribute('data-item-name') || '';
+    explorerContextTarget = { path, name, isDir };
+    openExplorerContextMenu(e.clientX, e.clientY);
+  };
+
   if (window.renderIcons) window.renderIcons(container);
+}
+
+let explorerContextTarget = null;
+
+function openExplorerContextMenu(x, y) {
+  dismissAllContextMenus();
+  hideReaderSelectionToolbar();
+  const menu = document.getElementById('explorerContextMenu');
+  if (!menu) return;
+  positionContextMenu(menu, x, y);
+  if (window.renderIcons) window.renderIcons(menu);
+}
+
+function handleExplorerContextAction(action) {
+  const target = explorerContextTarget;
+  dismissAllContextMenus();
+  if (!target || !target.path) return;
+  triggerExplorerAction(action, target);
+}
+
+function triggerExplorerAction(action, target) {
+  explorerContextTarget = target;
+  if (action === 'rename') openExplorerRenameModal(target);
+  else if (action === 'move') openExplorerMoveModal(target);
+  else if (action === 'delete') openExplorerDeleteModal(target);
+}
+
+function _normalizePathCmp(p) {
+  return String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+}
+
+function _syncTabsAfterPathChange(oldPath, newPath, isDir) {
+  const oldNorm = _normalizePathCmp(oldPath);
+  const oldPrefix = oldNorm + (oldPath.includes('\\') ? '\\' : '/');
+  for (const tab of tabs) {
+    if (!tab.filePath) continue;
+    const tNorm = _normalizePathCmp(tab.filePath);
+    if (!isDir && tNorm === oldNorm) {
+      tab.filePath = newPath;
+      const parts = newPath.split(/[\\/]/);
+      tab.title = parts[parts.length - 1] || tab.title;
+    } else if (isDir && (tNorm === oldNorm || tNorm.startsWith(oldPrefix))) {
+      const suffix = tab.filePath.slice(oldPath.replace(/[\\/]+$/, '').length);
+      tab.filePath = newPath.replace(/[\\/]+$/, '') + suffix;
+    }
+  }
+  renderTabs();
+  scheduleSessionSave(150);
+}
+
+function _syncTabsAfterDelete(deletedPath, isDir) {
+  const delNorm = _normalizePathCmp(deletedPath);
+  const delPrefix = delNorm + (deletedPath.includes('\\') ? '\\' : '/');
+  let affected = 0;
+  for (const tab of tabs) {
+    if (!tab.filePath) continue;
+    const tNorm = _normalizePathCmp(tab.filePath);
+    const match = isDir ? (tNorm === delNorm || tNorm.startsWith(delPrefix)) : tNorm === delNorm;
+    if (match) {
+      tab.filePath = '';
+      tab.isDirty = true;
+      affected += 1;
+    }
+  }
+  if (affected > 0) {
+    renderTabs();
+    scheduleSessionSave(150);
+    showToast(`${affected} aba(s) desvinculada(s) do item removido.`);
+  }
+}
+
+function _collectDirsFromTree(nodes, out = []) {
+  for (const node of nodes || []) {
+    if (node.type === 'dir') {
+      out.push({ path: node.path, name: node.name });
+      _collectDirsFromTree(node.children || [], out);
+    }
+  }
+  return out;
+}
+
+function openExplorerRenameModal(target) {
+  const modal = document.getElementById('modalExplorerRename');
+  const label = document.getElementById('explorerRenameLabel');
+  const input = document.getElementById('explorerRenameInput');
+  if (!modal || !input) return;
+  if (label) label.textContent = `Renomear ${target.isDir ? 'pasta' : 'arquivo'} "${target.name}":`;
+  input.value = target.name || '';
+  modal.style.display = 'flex';
+  input.focus();
+  input.select();
+  if (window.renderIcons) window.renderIcons(modal);
+}
+
+function closeExplorerRenameModal() {
+  const modal = document.getElementById('modalExplorerRename');
+  if (modal) modal.style.display = 'none';
+}
+
+async function confirmExplorerRename() {
+  const target = explorerContextTarget;
+  const input = document.getElementById('explorerRenameInput');
+  if (!target || !input) return;
+  const newName = input.value.trim();
+  if (!newName) {
+    showToast('Informe um nome válido.');
+    return;
+  }
+  try {
+    const res = await window.pywebview.api.rename_path(target.path, newName, globalState.openedFolder);
+    if (res && res.success) {
+      closeExplorerRenameModal();
+      if (!res.unchanged) {
+        _syncTabsAfterPathChange(res.old_path, res.new_path, Boolean(res.is_dir));
+      }
+      await refreshExplorerFolder();
+      showToast(`Renomeado para "${res.name}".`);
+    } else {
+      showToast((res && res.error) || 'Falha ao renomear.');
+    }
+  } catch (err) {
+    console.error('Erro ao renomear:', err);
+    showToast('Erro ao renomear item.');
+  }
+}
+
+function openExplorerMoveModal(target) {
+  const modal = document.getElementById('modalExplorerMove');
+  const label = document.getElementById('explorerMoveLabel');
+  const select = document.getElementById('explorerMoveSelect');
+  if (!modal || !select) return;
+  if (label) label.textContent = `Mover "${target.name}" para:`;
+  const rootPath = globalState.openedFolder || '';
+  const dirs = [{ path: rootPath, name: '(Raiz)' }, ..._collectDirsFromTree(explorerTree)];
+  const srcNorm = _normalizePathCmp(target.path);
+  select.innerHTML = dirs
+    .filter((d) => {
+      if (!target.isDir) return true;
+      const dNorm = _normalizePathCmp(d.path);
+      return dNorm !== srcNorm && !dNorm.startsWith(srcNorm + '\\') && !dNorm.startsWith(srcNorm + '/');
+    })
+    .map((d) => `<option value="${escapeHtml(d.path)}">${escapeHtml(d.name)} — ${escapeHtml(d.path)}</option>`)
+    .join('');
+  modal.style.display = 'flex';
+  select.focus();
+  if (window.renderIcons) window.renderIcons(modal);
+}
+
+function closeExplorerMoveModal() {
+  const modal = document.getElementById('modalExplorerMove');
+  if (modal) modal.style.display = 'none';
+}
+
+async function confirmExplorerMove() {
+  const target = explorerContextTarget;
+  const select = document.getElementById('explorerMoveSelect');
+  if (!target || !select) return;
+  const destDir = select.value;
+  try {
+    const res = await window.pywebview.api.move_path(target.path, destDir, globalState.openedFolder);
+    if (res && res.success) {
+      closeExplorerMoveModal();
+      if (!res.unchanged) {
+        _syncTabsAfterPathChange(res.old_path, res.new_path, Boolean(res.is_dir));
+      }
+      await refreshExplorerFolder();
+      showToast(`"${res.name}" movido com sucesso.`);
+    } else {
+      showToast((res && res.error) || 'Falha ao mover.');
+    }
+  } catch (err) {
+    console.error('Erro ao mover:', err);
+    showToast('Erro ao mover item.');
+  }
+}
+
+function openExplorerDeleteModal(target) {
+  const modal = document.getElementById('modalExplorerDelete');
+  const msg = document.getElementById('explorerDeleteMessage');
+  if (!modal) return;
+  if (msg) {
+    msg.textContent = target.isDir
+      ? `Tem certeza de que deseja apagar a pasta "${target.name}" e todo o seu conteúdo?`
+      : `Tem certeza de que deseja apagar o arquivo "${target.name}"?`;
+  }
+  modal.style.display = 'flex';
+  if (window.renderIcons) window.renderIcons(modal);
+}
+
+function closeExplorerDeleteModal() {
+  const modal = document.getElementById('modalExplorerDelete');
+  if (modal) modal.style.display = 'none';
+}
+
+async function confirmExplorerDelete() {
+  const target = explorerContextTarget;
+  if (!target) return;
+  try {
+    const res = await window.pywebview.api.delete_path(target.path, globalState.openedFolder);
+    if (res && res.success) {
+      closeExplorerDeleteModal();
+      _syncTabsAfterDelete(res.path, Boolean(res.is_dir));
+      await refreshExplorerFolder();
+      showToast(`"${res.name}" removido.`);
+    } else {
+      showToast((res && res.error) || 'Falha ao apagar.');
+    }
+  } catch (err) {
+    console.error('Erro ao apagar:', err);
+    showToast('Erro ao apagar item.');
+  }
 }
 
 const CODE_BLOCK_LANGUAGES = [
@@ -4774,3 +5072,14 @@ window.toggleTaskCheckboxInMarkdown = toggleTaskCheckboxInMarkdown;
 window.enableInteractiveCheckboxes = enableInteractiveCheckboxes;
 window.decorateSemanticCallouts = decorateSemanticCallouts;
 window.CODE_BLOCK_LANGUAGES = CODE_BLOCK_LANGUAGES;
+window.readClipboardTextWithFallback = readClipboardTextWithFallback;
+window.handleExplorerContextAction = handleExplorerContextAction;
+window.openExplorerRenameModal = openExplorerRenameModal;
+window.closeExplorerRenameModal = closeExplorerRenameModal;
+window.confirmExplorerRename = confirmExplorerRename;
+window.openExplorerMoveModal = openExplorerMoveModal;
+window.closeExplorerMoveModal = closeExplorerMoveModal;
+window.confirmExplorerMove = confirmExplorerMove;
+window.openExplorerDeleteModal = openExplorerDeleteModal;
+window.closeExplorerDeleteModal = closeExplorerDeleteModal;
+window.confirmExplorerDelete = confirmExplorerDelete;

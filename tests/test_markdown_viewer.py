@@ -2241,6 +2241,110 @@ def test_checkbox_white_check_and_editor_theme_disk_persistence(tmp_path: Path, 
         assert snippet in app_js, f"Integração ausente em app.js: {snippet}"
 
 
+def test_explorer_delete_rename_move_and_security(tmp_path: Path):
+    """Valida operações de escrita no Explorador (#344): delete, rename, move e proteções de segurança."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Fora", encoding="utf-8")
+
+    sub = root / "docs"
+    sub.mkdir()
+    nested = sub / "sub2"
+    nested.mkdir()
+    note = root / "nota.md"
+    note.write_text("# Nota", encoding="utf-8")
+
+    # Path traversal bloqueado
+    assert md_domain.delete_path(str(outside), str(root))["success"] is False
+    assert md_domain.rename_path(str(outside), "x.md", str(root))["success"] is False
+    assert md_domain.move_path(str(outside), str(sub), str(root))["success"] is False
+    assert md_domain.move_path(str(note), str(tmp_path), str(root))["success"] is False
+
+    # Não pode apagar/renomear/mover a raiz
+    assert md_domain.delete_path(str(root), str(root))["success"] is False
+    assert md_domain.rename_path(str(root), "outra", str(root))["success"] is False
+    assert md_domain.move_path(str(root), str(sub), str(root))["success"] is False
+
+    # Nomes inválidos
+    for bad in ("", "a/b.md", "a\\b.md", "../x.md", "bad:name.md", "trailing."):
+        assert md_domain.rename_path(str(note), bad, str(root))["success"] is False
+
+    # Renomear arquivo
+    r_ren = md_domain.rename_path(str(note), "nota-nova.md", str(root))
+    assert r_ren["success"] is True
+    assert Path(r_ren["new_path"]).exists()
+    assert not note.exists()
+
+    # Colisão de nome
+    dup = root / "dup.md"
+    dup.write_text("# Dup", encoding="utf-8")
+    assert md_domain.rename_path(r_ren["new_path"], "dup.md", str(root))["success"] is False
+
+    # Mover pasta para dentro de si mesma / subdiretório bloqueado
+    assert md_domain.move_path(str(sub), str(sub), str(root))["success"] is False
+    assert md_domain.move_path(str(sub), str(nested), str(root))["success"] is False
+
+    # Mover arquivo para subpasta
+    r_mov = md_domain.move_path(r_ren["new_path"], str(sub), str(root))
+    assert r_mov["success"] is True
+    assert (sub / "nota-nova.md").exists()
+
+    # Apagar arquivo e diretório
+    assert md_domain.delete_path(str(sub / "nota-nova.md"), str(root))["success"] is True
+    assert not (sub / "nota-nova.md").exists()
+    assert md_domain.delete_path(str(sub), str(root))["success"] is True
+    assert not sub.exists()
+
+
+def test_clipboard_fallback_and_issue_344_ui_contracts():
+    """Valida API get_clipboard_text, contraste do checkbox, spellcheck, menu Explorador e paste-cbds (#344)."""
+    import importlib.util
+
+    main_path = ROOT / "plugins" / "markdown-viewer" / "main.py"
+    spec = importlib.util.spec_from_file_location("md_viewer_main_344", main_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    api = mod.MarkdownViewerApi()
+    for method in ("delete_path", "rename_path", "move_path", "get_clipboard_text"):
+        assert hasattr(api, method) and callable(getattr(api, method))
+
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    assert "border: 1.75px solid var(--fg-muted, #94a3b8);" in css
+    assert "background: var(--bg-input);" in css
+    assert "#previewContent input.tb-task-checkbox:hover" in css
+    assert "#previewContent input.tb-task-checkbox:focus-visible" in css
+    assert ".task-list-item input[type=\"checkbox\"]" not in css
+    assert ".file-tree-actions" in css
+
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    assert 'id="editorTextarea" class="editor-textarea" spellcheck="true"' in html
+    for dom_id in ("explorerContextMenu", "modalExplorerRename", "modalExplorerMove", "modalExplorerDelete"):
+        assert f'id="{dom_id}"' in html
+
+    cm_src = (ui_dir / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    assert "EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on' })" in cm_src
+    cm_bundle = (ui_dir / "vendor" / "codemirror.bundle.js").read_text(encoding="utf-8")
+    assert 'contentAttributes.of({spellcheck:"true",autocorrect:"on"})' in cm_bundle
+
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+    for snippet in (
+        "readClipboardTextWithFallback",
+        "get_clipboard_text",
+        "isInsideFencedCodeBlock",
+        "openCbdsModal(clipText)",
+        "explorerContextMenu",
+        "handleExplorerContextAction",
+        "confirmExplorerRename",
+        "confirmExplorerMove",
+        "confirmExplorerDelete",
+    ):
+        assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
+    assert "catch { /* fallback modal */ }" not in app_js
+
+
+
 
 
 
