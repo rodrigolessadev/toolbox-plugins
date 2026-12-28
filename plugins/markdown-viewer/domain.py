@@ -374,3 +374,121 @@ def list_directory_tree(root_path: str, md_only: bool = True, max_depth: int = 8
         "tree": _scan_dir(resolved_root, 0),
     }
 
+
+# ─────────────────────── Persistência de Temas do Editor (#341) ───────────────────────
+
+def get_themes_dir() -> Path:
+    """Retorna o diretório persistente de temas importados (fora da pasta de atualização do plugin)."""
+    themes_dir = get_session_dir() / "themes"
+    themes_dir.mkdir(parents=True, exist_ok=True)
+    return themes_dir
+
+
+def _sanitize_theme_id(raw_id: Any, fallback_name: str = "tema") -> str:
+    """Sanitiza o identificador do tema impedindo path traversal."""
+    candidate = str(raw_id or "").strip() or str(fallback_name or "tema").strip()
+    cleaned = re.sub(r"[^a-zA-Z0-9_\-]", "_", candidate).strip("_-")
+    if not cleaned:
+        cleaned = "tema"
+    return cleaned[:80]
+
+
+def save_editor_theme(theme_data: dict) -> dict:
+    """Salva uma cópia persistente de um tema do editor em get_session_dir()/themes/<id>.json."""
+    import json
+
+    if not isinstance(theme_data, dict):
+        return {"success": False, "error": "Dados do tema inválidos."}
+
+    colors = theme_data.get("colors")
+    if not isinstance(colors, dict) or not colors:
+        return {"success": False, "error": "Tema sem mapa de cores válido."}
+
+    name = str(theme_data.get("name") or "Tema Importado").strip()[:60] or "Tema Importado"
+    base = "light" if theme_data.get("base") == "light" else "dark"
+    source = "vscode" if theme_data.get("source") == "vscode" else "toolbox"
+    theme_id = _sanitize_theme_id(theme_data.get("id"), name.lower())
+
+    clean_colors = {
+        str(k): str(v).strip()
+        for k, v in colors.items()
+        if isinstance(k, str) and isinstance(v, str) and v.strip()
+    }
+    if not clean_colors:
+        return {"success": False, "error": "Nenhuma cor válida encontrada no tema."}
+
+    entry = {
+        "id": theme_id,
+        "name": name,
+        "base": base,
+        "source": source,
+        "colors": clean_colors,
+        "recognizedCount": int(theme_data.get("recognizedCount") or len(clean_colors)),
+    }
+
+    try:
+        themes_dir = get_themes_dir().resolve()
+        target = (themes_dir / f"{theme_id}.json").resolve()
+        if target.parent != themes_dir:
+            return {"success": False, "error": "Identificador de tema inválido."}
+
+        tmp_target = (themes_dir / f"{theme_id}.json.tmp").resolve()
+        tmp_target.write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_target.replace(target)
+        return {"success": True, "theme": entry, "path": str(target)}
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao salvar tema: {str(exc)}"}
+
+
+def list_editor_themes() -> dict:
+    """Lista todos os temas JSON válidos salvos em get_session_dir()/themes/."""
+    import json
+
+    try:
+        themes_dir = get_themes_dir()
+        themes: list[dict] = []
+        for f in sorted(themes_dir.glob("*.json"), key=lambda p: p.name.lower()):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or not isinstance(data.get("colors"), dict):
+                    continue
+                theme_id = _sanitize_theme_id(data.get("id") or f.stem)
+                themes.append({
+                    "id": theme_id,
+                    "name": str(data.get("name") or f.stem).strip()[:60] or f.stem,
+                    "base": "light" if data.get("base") == "light" else "dark",
+                    "source": "vscode" if data.get("source") == "vscode" else "toolbox",
+                    "colors": data["colors"],
+                    "recognizedCount": int(data.get("recognizedCount") or len(data["colors"])),
+                })
+            except Exception:
+                continue
+        themes.sort(key=lambda t: t["name"].lower())
+        return {"success": True, "themes": themes}
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao listar temas: {str(exc)}", "themes": []}
+
+
+def delete_editor_theme(theme_id: str) -> dict:
+    """Remove um tema salvo em get_session_dir()/themes/ de forma segura."""
+    if not theme_id or not str(theme_id).strip():
+        return {"success": False, "error": "Identificador de tema vazio."}
+
+    raw = str(theme_id).strip()
+    if "/" in raw or "\\" in raw or ".." in raw:
+        return {"success": False, "error": "Identificador de tema inválido."}
+
+    safe_id = _sanitize_theme_id(raw)
+    try:
+        themes_dir = get_themes_dir().resolve()
+        target = (themes_dir / f"{safe_id}.json").resolve()
+        if target.parent != themes_dir:
+            return {"success": False, "error": "Identificador de tema inválido."}
+        if target.exists():
+            target.unlink()
+            return {"success": True, "deleted": True, "id": safe_id}
+        return {"success": True, "deleted": False, "id": safe_id}
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao remover tema: {str(exc)}"}
+
+

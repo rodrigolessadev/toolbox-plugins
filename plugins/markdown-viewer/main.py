@@ -180,6 +180,18 @@ class MarkdownViewerApi(BasePluginApi):
         """Limpa todos os snapshots e histórico da sessão."""
         return domain.clear_all_session()
 
+    def save_editor_theme(self, theme_data: dict) -> dict:
+        """Salva um tema importado/customizado do editor em disco (get_session_dir()/themes)."""
+        return domain.save_editor_theme(theme_data)
+
+    def list_editor_themes(self) -> dict:
+        """Lista todos os temas do editor salvos em disco."""
+        return domain.list_editor_themes()
+
+    def delete_editor_theme(self, theme_id: str) -> dict:
+        """Remove um tema do editor salvo em disco."""
+        return domain.delete_editor_theme(theme_id)
+
     def set_window_title(self, title: str) -> dict:
         """Atualiza o título da janela nativa do pywebview se disponível."""
         try:
