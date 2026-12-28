@@ -1784,7 +1784,43 @@ function handleSelectTabByIndex(idx) {
 
 // ─────────────────────── Event Listeners & Editor ───────────────────────
 
+function reportPasteError(flow, err, meta = {}) {
+  const normFlow = flow === 'cbds' || flow === 'pipe-table' || flow === 'list' ? flow : 'paste';
+  const errName = err && err.name ? String(err.name) : 'Error';
+  const errMsg = err && err.message ? String(err.message) : String(err || '');
+  const payload = {
+    flow: normFlow,
+    errorName: errName,
+    errorMessage: errMsg,
+    textLength: Number(meta.textLength) || 0,
+    lineCount: Number(meta.lineCount) || 0,
+    hasCrlf: Boolean(meta.hasCrlf),
+    cursorFrom: Number(meta.cursorFrom) || 0,
+    cursorTo: Number(meta.cursorTo) || 0,
+    docLength: Number(meta.docLength) || 0,
+  };
+  logPluginEvent('ERROR', 'plugin::markdown-viewer::paste', JSON.stringify(payload));
+  if (normFlow === 'cbds') {
+    showToast(`Erro ao colar CBDS: ${errMsg}`, { label: 'Abrir CBDS', onClick: () => openCbdsModal() });
+  } else if (normFlow === 'pipe-table') {
+    showToast(`Erro ao converter tabela Markdown: ${errMsg}`);
+  } else if (normFlow === 'list') {
+    showToast(`Erro ao colar lista: ${errMsg}`);
+  } else {
+    showToast(`Erro ao processar colagem: ${errMsg}`);
+  }
+}
+
 function handleEditorPaste(e) {
+  let currentFlow = 'paste';
+  let meta = {
+    textLength: 0,
+    lineCount: 0,
+    hasCrlf: false,
+    cursorFrom: 0,
+    cursorTo: 0,
+    docLength: 0,
+  };
   try {
     if (e && e.__tbPasteHandled) return false;
     if (e) e.__tbPasteHandled = true;
@@ -1797,9 +1833,18 @@ function handleEditorPaste(e) {
       if (navigator?.clipboard?.readText) {
         const savedSel = getEditorSelection();
         navigator.clipboard.readText().then((clipText) => {
+          const fbMeta = {
+            textLength: clipText ? clipText.length : 0,
+            lineCount: clipText ? clipText.split(/\r?\n/).length : 0,
+            hasCrlf: Boolean(clipText && clipText.includes('\r')),
+            cursorFrom: savedSel.start,
+            cursorTo: savedSel.end,
+            docLength: getEditorValue().length,
+          };
           try {
             if (!clipText || !looksLikeCbdsSample(clipText)) return;
             const curVal = getEditorValue();
+            fbMeta.docLength = curVal.length;
             const curLineIdx = curVal.substring(0, savedSel.start).split(/\r?\n/).length - 1;
             if (isInsideFencedCodeBlock(curVal.split(/\r?\n/), curLineIdx)) {
               showToast('Conversão automática CBDS ignorada: o cursor está dentro de um bloco de código.');
@@ -1844,13 +1889,7 @@ function handleEditorPaste(e) {
                 : 'Tabela CBDS convertida para Markdown!';
             showToast(label);
           } catch (fbErr) {
-            if (console && console.error) {
-              console.error('[MarkdownViewer] Erro no fallback readText CBDS:', fbErr);
-            }
-            showToast(
-              `Erro ao colar CBDS: ${fbErr?.message || fbErr}`,
-              { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
-            );
+            reportPasteError('cbds', fbErr, fbMeta);
           }
         }).catch((readErr) => {
           if (console && console.warn) {
@@ -1863,6 +1902,14 @@ function handleEditorPaste(e) {
 
     const value = getEditorValue();
     const sel = getEditorSelection();
+    meta = {
+      textLength: pasted.length,
+      lineCount: pasted.split(/\r?\n/).length,
+      hasCrlf: pasted.includes('\r'),
+      cursorFrom: sel.start,
+      cursorTo: sel.end,
+      docLength: value.length,
+    };
     const beforeCursor = value.substring(0, sel.start);
     const currentLineIdx = beforeCursor.split(/\r?\n/).length - 1;
     const isCbds = looksLikeCbdsSample(pasted);
@@ -1875,6 +1922,7 @@ function handleEditorPaste(e) {
     }
 
     if (isCbds) {
+      currentFlow = 'cbds';
       const pastedLineCount = pasted.split(/\r?\n/).length;
       if (pasted.length > CBDS_AUTO_PASTE_MAX_CHARS || pastedLineCount > CBDS_AUTO_PASTE_MAX_LINES) {
         e.preventDefault();
@@ -1890,6 +1938,7 @@ function handleEditorPaste(e) {
       if (cbdsRes.changed) {
         e.preventDefault();
         const savedSel = { start: sel.start, end: sel.end };
+        const savedMeta = { ...meta };
         setTimeout(() => {
           try {
             if (cmEditor) {
@@ -1915,19 +1964,14 @@ function handleEditorPaste(e) {
                 : 'Tabela CBDS convertida para Markdown!';
             showToast(label);
           } catch (innerErr) {
-            if (console && console.error) {
-              console.error('[MarkdownViewer] Erro no paste CBDS:', innerErr);
-            }
-            showToast(
-              `Erro ao colar CBDS: ${innerErr?.message || innerErr}`,
-              { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
-            );
+            reportPasteError('cbds', innerErr, savedMeta);
           }
         }, 0);
         return true;
       }
     }
 
+    currentFlow = 'pipe-table';
     const { changed, text } = fixPipeDelimitedTable(pasted);
     if (changed) {
       e.preventDefault();
@@ -1943,6 +1987,7 @@ function handleEditorPaste(e) {
     }
 
     if (window.EditorLists) {
+      currentFlow = 'list';
       const listRes = window.EditorLists.handleListPaste(value, sel.start, sel.end, pasted);
       if (listRes.handled) {
         e.preventDefault();
@@ -1958,13 +2003,7 @@ function handleEditorPaste(e) {
     }
     return false;
   } catch (err) {
-    if (console && console.error) {
-      console.error('[MarkdownViewer] Erro no paste CBDS:', err);
-    }
-    showToast(
-      `Erro ao colar CBDS: ${err?.message || err}`,
-      { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
-    );
+    reportPasteError(currentFlow, err, meta);
     return false;
   }
 }

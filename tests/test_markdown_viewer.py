@@ -2420,6 +2420,146 @@ def test_log_event_api_and_frontend_integration(tmp_path: Path, monkeypatch):
         assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
 
 
+def test_cm6_crlf_paste_normalization_and_error_isolation():
+    """Issue #348: normalização CRLF→LF no CM6, isolamento de erros no paste e log estruturado."""
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    cm_src = (ui_dir / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    cm_bundle = (ui_dir / "vendor" / "codemirror.bundle.js").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    # 1. Helper normalizeNewlines em cm-editor.js e presente nos 3 métodos
+    assert "function normalizeNewlines(text)" in cm_src
+    assert cm_src.count("normalizeNewlines(") >= 4
+    assert r"/\r\n?/g" in cm_src
+    assert r"\r\n?" in cm_bundle
+
+    # 2. Execução real com tabela CRLF + isolamento de erros e logging seguro (sem texto do usuário)
+    body_js = r"""
+    const fs = require('fs');
+    const vm = require('vm');
+    const src = fs.readFileSync(APP_JS_PATH, 'utf8');
+    const toasts = [];
+    const logs = [];
+    const mockTa = {
+      value: '',
+      selectionStart: 0,
+      selectionEnd: 0,
+      classList: { add() {}, remove() {}, toggle() {} },
+      setAttribute() {},
+      addEventListener() {},
+      appendChild() {},
+      focus() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+    };
+    const mockToast = { textContent: '', innerHTML: '', className: '', classList: { add() {}, remove() {}, toggle() {} }, appendChild() {} };
+    const ctx = {
+      window: {},
+      pywebview: {
+        api: {
+          log_event: (lvl, target, msg) => { logs.push({ lvl, target, msg }); },
+        },
+      },
+      document: {
+        addEventListener() {},
+        getElementById(id) {
+          if (id === 'editorTextarea') return mockTa;
+          if (id === 'toast') return mockToast;
+          return null;
+        },
+        createElement() { return { type: '', className: '', textContent: '', onclick: null, addEventListener() {}, appendChild() {} }; },
+        querySelectorAll() { return []; },
+        execCommand() { return false; },
+        body: { appendChild() {} },
+        documentElement: { setAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+      },
+      localStorage: { getItem() { return null; }, setItem() {} },
+      navigator: {},
+      console: { warn() {}, error() {} },
+      setTimeout: (fn) => { fn(); return 1; },
+      clearTimeout() {},
+      setInterval,
+    };
+    ctx.window = ctx;
+    vm.runInNewContext(src, ctx);
+
+    // Captura showToast real
+    const origShowToast = ctx.window.showToast;
+    ctx.window.showToast = (msg, action) => {
+      toasts.push({ msg: String(msg), actionLabel: action ? action.label : null });
+    };
+    // Redireciona referência interna showToast via vm
+    vm.runInContext("showToast = (m, a) => { window.__toasts.push({ msg: String(m), actionLabel: a ? a.label : null }); };", ctx);
+    ctx.window.__toasts = toasts;
+
+    // A) Tabela delimitada por '|' sem pipe inicial com CRLF
+    const crlfTable = [
+      'person_name                  |employee_id                     |',
+      '-----------------------------|--------------------------------|',
+      'HELENA DA SILVA PRADO BIANCAO|B50218C66A5041429BE4620CFF27E0B1|',
+    ].join('\r\n');
+    const fixed = ctx.window.fixPipeDelimitedTable(crlfTable);
+    const normFixed = fixed.text.replace(/\r\n?/g, '\n');
+
+    // Simula erro em pipe-table (via fixPipeDelimitedTable lançando exceção)
+    const origFix = ctx.window.fixPipeDelimitedTable;
+    vm.runInContext("fixPipeDelimitedTable = () => { throw new RangeError('Selection points outside of document'); };", ctx);
+    ctx.window.handleEditorPaste({
+      clipboardData: { getData: () => 'SEGREDO_PIPE\r\na|b\r\n-|-|' },
+      preventDefault() {},
+    });
+
+    // Simula erro em list
+    vm.runInContext("fixPipeDelimitedTable = () => ({ changed: false, text: '' });", ctx);
+    ctx.window.EditorLists = {
+      handleListPaste: () => { throw new Error('falha na lista'); },
+    };
+    ctx.window.handleEditorPaste({
+      clipboardData: { getData: () => 'SEGREDO_LISTA\r\n- item' },
+      preventDefault() {},
+    });
+
+    // Simula erro em cbds
+    vm.runInContext("convertCbdsToMarkdownTable = () => { throw new Error('falha cbds'); };", ctx);
+    ctx.window.handleEditorPaste({
+      clipboardData: { getData: () => 'SEGREDO_CBDS\r\nCOL1   COL2\r\n====   ====\r\nA      B' },
+      preventDefault() {},
+    });
+
+    console.log(JSON.stringify({ fixed, normLen: normFixed.length, rawLen: fixed.text.length, toasts, logs }));
+    """.replace("APP_JS_PATH", json.dumps((ui_dir / "app.js").as_posix()))
+
+    out = _run_node(body_js)
+    assert out["fixed"]["changed"] is True
+    assert out["fixed"]["text"].startswith("|person_name")
+    assert out["normLen"] < out["rawLen"]  # confirma que CRLF realmente encolhe no CM6
+
+    assert len(out["toasts"]) == 3
+    pipe_toast, list_toast, cbds_toast = out["toasts"]
+    assert "Erro ao converter tabela Markdown" in pipe_toast["msg"]
+    assert "CBDS" not in pipe_toast["msg"] and pipe_toast["actionLabel"] is None
+
+    assert "Erro ao colar lista" in list_toast["msg"]
+    assert "CBDS" not in list_toast["msg"] and list_toast["actionLabel"] is None
+
+    assert "Erro ao colar CBDS" in cbds_toast["msg"]
+    assert cbds_toast["actionLabel"] == "Abrir CBDS"
+
+    assert len(out["logs"]) == 3
+    for idx, expected_flow in enumerate(("pipe-table", "list", "cbds")):
+        entry = out["logs"][idx]
+        assert entry["lvl"] == "ERROR"
+        assert entry["target"] == "plugin::markdown-viewer::paste"
+        assert "SEGREDO_" not in entry["msg"]
+        meta = json.loads(entry["msg"])
+        assert meta["flow"] == expected_flow
+        assert meta["hasCrlf"] is True
+        assert meta["textLength"] > 0
+        assert meta["lineCount"] >= 2
+        for key in ("errorName", "errorMessage", "cursorFrom", "cursorTo", "docLength"):
+            assert key in meta
+
+
+
 
 
 
