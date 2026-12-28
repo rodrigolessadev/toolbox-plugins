@@ -2344,6 +2344,83 @@ def test_clipboard_fallback_and_issue_344_ui_contracts():
     assert "catch { /* fallback modal */ }" not in app_js
 
 
+def test_structured_logger_format_rotation_and_retention(tmp_path: Path):
+    """Valida #345: nome diário, parse_log_date, retenção de 7 dias sem tocar em toolbox-*.log e formato de linha."""
+    from datetime import date, datetime
+    import re
+
+    assert md_domain.get_log_filename(date(2026, 12, 28)) == "markdown-viewer-28-12-2026.log"
+    assert md_domain.parse_log_date("markdown-viewer-28-12-2026.log") == date(2026, 12, 28)
+    assert md_domain.parse_log_date("toolbox-28-12-2026.log") is None
+    assert md_domain.parse_log_date("outro-plugin-28-12-2026.log") is None
+    assert md_domain.parse_log_date("markdown-viewer-99-99-2026.log") is None
+
+    # Cria arquivos antigos e recentes + logs que não devem ser tocados
+    old_exact = tmp_path / "markdown-viewer-21-12-2026.log"  # 7 dias antes de 28/12
+    older = tmp_path / "markdown-viewer-15-12-2026.log"
+    recent = tmp_path / "markdown-viewer-22-12-2026.log"  # 6 dias antes de 28/12
+    host_log = tmp_path / "toolbox-01-01-2025.log"
+    other_plugin = tmp_path / "quick-chat-01-01-2025.log"
+    for f in (old_exact, older, recent, host_log, other_plugin):
+        f.write_text("log\n", encoding="utf-8")
+
+    removed = md_domain.cleanup_old_logs(tmp_path, date(2026, 12, 28), retention_days=7)
+    assert removed == 2
+    assert not old_exact.exists()
+    assert not older.exists()
+    assert recent.exists()
+    assert host_log.exists()
+    assert other_plugin.exists()
+
+    # Escrita com formato oficial + normalização de nível + sanitização de quebra de linha
+    ts = datetime(2026, 12, 28, 12, 34, 56, 789000)
+    res = md_domain.write_log_line("warning", "md.test", "Linha 1\nLinha 2", logs_dir=tmp_path, now=ts)
+    assert res["success"] is True
+    log_path = Path(res["path"])
+    assert log_path.name == "markdown-viewer-28-12-2026.log"
+    content = log_path.read_text(encoding="utf-8").strip()
+    assert re.match(
+        r"^\[2026-12-28 12:34:56\.789\] \[WARN\] \[md\.test\] Linha 1 \| Linha 2$",
+        content,
+    )
+
+    # Rotação na virada do dia
+    ts_next = datetime(2026, 12, 29, 0, 0, 1, 5000)
+    res_next = md_domain.write_log_line("info", "md.test", "Novo dia", logs_dir=tmp_path, now=ts_next)
+    assert res_next["success"] is True
+    assert Path(res_next["path"]).name == "markdown-viewer-29-12-2026.log"
+
+
+def test_log_event_api_and_frontend_integration(tmp_path: Path, monkeypatch):
+    """Valida #345: ponte MarkdownViewerApi.log_event, excepthook e integração JS."""
+    import importlib.util
+
+    main_path = ROOT / "plugins" / "markdown-viewer" / "main.py"
+    spec = importlib.util.spec_from_file_location("md_viewer_main_345", main_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.setattr(mod.domain, "get_logs_dir", lambda: tmp_path)
+    api = mod.MarkdownViewerApi()
+    res = api.log_event("ERROR", "markdown-viewer.ui", "Falha simulada")
+    assert res["success"] is True
+    assert Path(res["path"]).exists()
+    assert "[ERROR] [markdown-viewer.ui] Falha simulada" in Path(res["path"]).read_text(encoding="utf-8")
+
+    assert hasattr(mod, "_install_global_excepthook")
+
+    app_js = (ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js").read_text(encoding="utf-8")
+    for snippet in (
+        "function logPluginEvent(",
+        "window.pywebview.api.log_event",
+        "window.addEventListener('error'",
+        "window.addEventListener('unhandledrejection'",
+        "window.logPluginEvent = logPluginEvent;",
+    ):
+        assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
+
+
+
 
 
 
