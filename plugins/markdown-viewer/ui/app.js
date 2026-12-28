@@ -1450,6 +1450,35 @@ function dismissAllContextMenus() {
   if (exMenu) exMenu.style.display = 'none';
 }
 
+function logPluginEvent(level, target, message) {
+  const normLevel = String(level || 'INFO').toUpperCase();
+  const normTarget = String(target || 'markdown-viewer.ui');
+  const normMessage = String(message || '');
+  try {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.log_event === 'function') {
+      const maybePromise = window.pywebview.api.log_event(normLevel, normTarget, normMessage);
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {});
+      }
+      return;
+    }
+  } catch { /* fallback console */ }
+  if (normLevel === 'ERROR') console.error(`[${normTarget}] ${normMessage}`);
+  else if (normLevel === 'WARN') console.warn(`[${normTarget}] ${normMessage}`);
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('error', (event) => {
+    const loc = event && event.filename ? ` (${event.filename}:${event.lineno || 0})` : '';
+    const msg = (event && event.message) ? event.message : 'Erro de runtime não tratado';
+    logPluginEvent('ERROR', 'markdown-viewer.ui.error', `${msg}${loc}`);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event && event.reason ? (event.reason.stack || event.reason.message || String(event.reason)) : 'Promise rejeitada sem tratamento';
+    logPluginEvent('ERROR', 'markdown-viewer.ui.promise', reason);
+  });
+}
+
 async function readClipboardTextWithFallback() {
   let clipText = '';
   try {
@@ -1458,6 +1487,7 @@ async function readClipboardTextWithFallback() {
     }
   } catch (err) {
     console.warn('navigator.clipboard.readText falhou, usando fallback nativo:', err);
+    logPluginEvent('WARN', 'markdown-viewer.clipboard', `navigator.clipboard.readText falhou: ${err && err.message ? err.message : err}`);
   }
   if (!clipText && window.pywebview && window.pywebview.api && window.pywebview.api.get_clipboard_text) {
     try {
@@ -1466,9 +1496,11 @@ async function readClipboardTextWithFallback() {
         clipText = res.text;
       } else if (res && res.error) {
         console.error('Fallback nativo de clipboard retornou erro:', res.error);
+        logPluginEvent('ERROR', 'markdown-viewer.clipboard', `Fallback nativo retornou erro: ${res.error}`);
       }
     } catch (err) {
       console.error('Erro ao acionar get_clipboard_text nativo:', err);
+      logPluginEvent('ERROR', 'markdown-viewer.clipboard', `Erro ao chamar get_clipboard_text: ${err && err.message ? err.message : err}`);
     }
   }
   return clipText || '';
@@ -1599,6 +1631,7 @@ async function handleEditorContextAction(action) {
         openCbdsModal(clipText);
       } catch (err) {
         console.error('Erro em paste-cbds:', err);
+        logPluginEvent('ERROR', 'markdown-viewer.cbds', `Erro em paste-cbds: ${err && err.message ? err.message : err}`);
         showToast('Falha ao ler/converter conteúdo CBDS da área de transferência.');
         openCbdsModal('');
       }
@@ -4222,6 +4255,7 @@ async function confirmExplorerRename() {
     }
   } catch (err) {
     console.error('Erro ao renomear:', err);
+    logPluginEvent('ERROR', 'markdown-viewer.explorer', `Erro ao renomear: ${err && err.message ? err.message : err}`);
     showToast('Erro ao renomear item.');
   }
 }
@@ -4272,6 +4306,7 @@ async function confirmExplorerMove() {
     }
   } catch (err) {
     console.error('Erro ao mover:', err);
+    logPluginEvent('ERROR', 'markdown-viewer.explorer', `Erro ao mover: ${err && err.message ? err.message : err}`);
     showToast('Erro ao mover item.');
   }
 }
@@ -4309,6 +4344,7 @@ async function confirmExplorerDelete() {
     }
   } catch (err) {
     console.error('Erro ao apagar:', err);
+    logPluginEvent('ERROR', 'markdown-viewer.explorer', `Erro ao apagar: ${err && err.message ? err.message : err}`);
     showToast('Erro ao apagar item.');
   }
 }
@@ -5083,3 +5119,4 @@ window.confirmExplorerMove = confirmExplorerMove;
 window.openExplorerDeleteModal = openExplorerDeleteModal;
 window.closeExplorerDeleteModal = closeExplorerDeleteModal;
 window.confirmExplorerDelete = confirmExplorerDelete;
+window.logPluginEvent = logPluginEvent;

@@ -4,6 +4,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import traceback
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional, Any, Dict
 
@@ -678,5 +681,131 @@ def read_clipboard_text() -> dict:
                 except Exception:
                     continue
     return {"success": False, "error": "Nenhum leitor nativo de área de transferência disponível.", "text": ""}
+
+
+LOG_RETENTION_DAYS = 7
+LOG_PREFIX = "markdown-viewer"
+_VALID_LOG_LEVELS = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR"}
+_LOG_FILENAME_RE = re.compile(rf"^{re.escape(LOG_PREFIX)}-(\d{{2}})-(\d{{2}})-(\d{{4}})\.log$")
+_LOG_LOCK = threading.Lock()
+_LAST_LOG_CLEANUP_DATE: Optional[date] = None
+
+
+def get_logs_dir() -> Path:
+    """Resolve o diretório central de logs do Toolbox usando shared.db_utils.get_central_logs_dir()."""
+    try:
+        from shared.db_utils import get_central_logs_dir  # type: ignore
+        return Path(get_central_logs_dir())
+    except Exception:
+        pass
+    try:
+        from plugins.shared.db_utils import get_central_logs_dir  # type: ignore
+        return Path(get_central_logs_dir())
+    except Exception:
+        pass
+    if sys.platform == "win32" and "APPDATA" in os.environ:
+        base_dir = Path(os.environ["APPDATA"]) / "com.toolbox.desktop" / "logs"
+    else:
+        base_dir = Path.home() / ".toolbox" / "logs"
+    base_dir.mkdir(parents=True, exist_ok=True)
+    return base_dir
+
+
+def get_log_filename(target_date: date) -> str:
+    """Retorna o nome do arquivo diário no padrão markdown-viewer-DD-MM-YYYY.log."""
+    return f"{LOG_PREFIX}-{target_date.strftime('%d-%m-%Y')}.log"
+
+
+def parse_log_date(filename: str) -> Optional[date]:
+    """Extrai a data de arquivos markdown-viewer-DD-MM-YYYY.log (retorna None para qualquer outro nome)."""
+    match = _LOG_FILENAME_RE.match(str(filename or ""))
+    if not match:
+        return None
+    day, month, year = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def cleanup_old_logs(logs_dir: Path, reference_date: date, retention_days: int = LOG_RETENTION_DAYS) -> int:
+    """Remove apenas arquivos markdown-viewer-DD-MM-YYYY.log com idade >= retention_days."""
+    if not logs_dir or not logs_dir.exists():
+        return 0
+    cutoff = reference_date - timedelta(days=max(1, int(retention_days)))
+    removed = 0
+    try:
+        for entry in logs_dir.iterdir():
+            if not entry.is_file():
+                continue
+            file_date = parse_log_date(entry.name)
+            if file_date is None:
+                continue
+            if file_date <= cutoff:
+                try:
+                    entry.unlink()
+                    removed += 1
+                except Exception:
+                    continue
+    except Exception:
+        return removed
+    return removed
+
+
+def _normalize_log_level(level: str) -> str:
+    upper = str(level or "INFO").strip().upper()
+    if upper == "WARNING":
+        return "WARN"
+    if upper in _VALID_LOG_LEVELS:
+        return upper
+    return "INFO"
+
+
+def _sanitize_log_field(value: str, fallback: str = "") -> str:
+    text = str(value if value is not None else fallback).replace("\r\n", " ").replace("\r", " ").replace("\n", " | ").strip()
+    return text or fallback
+
+
+def write_log_line(
+    level: str,
+    target: str,
+    message: str,
+    logs_dir: Optional[Path] = None,
+    now: Optional[datetime] = None,
+) -> dict:
+    """Grava linha estruturada no arquivo diário com lock, flush imediato e rotação/expurgo por data."""
+    global _LAST_LOG_CLEANUP_DATE
+
+    ts = now or datetime.now()
+    current_date = ts.date()
+    norm_level = _normalize_log_level(level)
+    norm_target = _sanitize_log_field(target, fallback=LOG_PREFIX)[:80]
+    norm_msg = _sanitize_log_field(message, fallback="")
+    timestamp_str = ts.strftime("%Y-%m-%d %H:%M:%S.") + f"{ts.microsecond // 1000:03d}"
+    line = f"[{timestamp_str}] [{norm_level}] [{norm_target}] {norm_msg}\n"
+
+    try:
+        target_dir = Path(logs_dir) if logs_dir is not None else get_logs_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        log_file = target_dir / get_log_filename(current_date)
+
+        with _LOG_LOCK:
+            if _LAST_LOG_CLEANUP_DATE != current_date or logs_dir is not None:
+                cleanup_old_logs(target_dir, current_date, LOG_RETENTION_DAYS)
+                if logs_dir is None:
+                    _LAST_LOG_CLEANUP_DATE = current_date
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+
+        return {"success": True, "path": str(log_file), "line": line.rstrip("\n")}
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao gravar log: {exc}"}
+
+
+def init_plugin_logger(version: str = "", logs_dir: Optional[Path] = None) -> dict:
+    """Inicializa o logger do plugin executando limpeza de logs antigos e gravando startup."""
+    label = f"v{version}" if version else "versão não informada"
+    return write_log_line("INFO", f"{LOG_PREFIX}.startup", f"Plugin inicializado ({label}).", logs_dir=logs_dir)
 
 

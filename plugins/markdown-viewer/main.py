@@ -1,5 +1,6 @@
 import os
 import sys
+import traceback
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -86,23 +87,48 @@ class MarkdownViewerApi(BasePluginApi):
 
     def list_folder(self, path: str, md_only: bool = True) -> dict:
         """Retorna a árvore de arquivos de uma pasta local."""
-        return domain.list_directory_tree(path, md_only=bool(md_only))
+        res = domain.list_directory_tree(path, md_only=bool(md_only))
+        if not res.get("success"):
+            domain.write_log_line("WARN", "markdown-viewer.explorer", f"list_folder falhou ({path}): {res.get('error', '')}")
+        return res
 
     def delete_path(self, target_path: str, root_path: str) -> dict:
         """Apaga arquivo ou pasta dentro de root_path."""
-        return domain.delete_path(target_path, root_path)
+        res = domain.delete_path(target_path, root_path)
+        if not res.get("success"):
+            domain.write_log_line("WARN", "markdown-viewer.explorer", f"delete_path falhou ({target_path}): {res.get('error', '')}")
+        else:
+            domain.write_log_line("INFO", "markdown-viewer.explorer", f"Item removido: {res.get('path', target_path)}")
+        return res
 
     def rename_path(self, target_path: str, new_name: str, root_path: str) -> dict:
         """Renomeia arquivo ou pasta dentro de root_path."""
-        return domain.rename_path(target_path, new_name, root_path)
+        res = domain.rename_path(target_path, new_name, root_path)
+        if not res.get("success"):
+            domain.write_log_line("WARN", "markdown-viewer.explorer", f"rename_path falhou ({target_path} -> {new_name}): {res.get('error', '')}")
+        elif not res.get("unchanged"):
+            domain.write_log_line("INFO", "markdown-viewer.explorer", f"Item renomeado: {res.get('old_path')} -> {res.get('new_path')}")
+        return res
 
     def move_path(self, source_path: str, dest_dir: str, root_path: str) -> dict:
         """Move arquivo ou pasta para dest_dir dentro de root_path."""
-        return domain.move_path(source_path, dest_dir, root_path)
+        res = domain.move_path(source_path, dest_dir, root_path)
+        if not res.get("success"):
+            domain.write_log_line("WARN", "markdown-viewer.explorer", f"move_path falhou ({source_path} -> {dest_dir}): {res.get('error', '')}")
+        elif not res.get("unchanged"):
+            domain.write_log_line("INFO", "markdown-viewer.explorer", f"Item movido: {res.get('old_path')} -> {res.get('new_path')}")
+        return res
 
     def get_clipboard_text(self) -> dict:
         """Lê texto da área de transferência do sistema como fallback nativo."""
-        return domain.read_clipboard_text()
+        res = domain.read_clipboard_text()
+        if not res.get("success"):
+            domain.write_log_line("WARN", "markdown-viewer.clipboard", f"get_clipboard_text falhou: {res.get('error', '')}")
+        return res
+
+    def log_event(self, level: str, target: str, message: str) -> dict:
+        """Ponte Frontend -> Backend para persistir logs estruturados no arquivo diário do plugin."""
+        return domain.write_log_line(level, target, message)
 
     def save_file_dialog(self, content: str, current_path: str = "", default_filename: str = "documento.md") -> dict:
         """Salva o arquivo atual ou solicita local para salvar novo arquivo."""
@@ -221,7 +247,32 @@ class MarkdownViewerApi(BasePluginApi):
 
 
 
+def _install_global_excepthook() -> None:
+    """Registra exceções Python não tratadas no log estruturado antes de delegar ao hook original."""
+    prev_hook = sys.excepthook
+
+    def _hook(exc_type, exc_value, exc_tb):
+        try:
+            tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+            domain.write_log_line("ERROR", "markdown-viewer.python", f"Exceção não tratada: {tb_text}")
+        except Exception:
+            pass
+        prev_hook(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _hook
+
+
 def main():
+    _install_global_excepthook()
+    version = ""
+    try:
+        import json
+        manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
+        version = str(manifest.get("version") or "")
+    except Exception:
+        pass
+    domain.init_plugin_logger(version=version)
+
     if sys.platform == "win32":
         try:
             import ctypes
