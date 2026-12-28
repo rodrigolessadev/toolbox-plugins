@@ -68,6 +68,10 @@ const TABLE_LINE_RE = /^\s*\|/;
 const GFM_SEP_LINE_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
 const BRACKET_SECTION_RE = /^\[#{5,}\s+/;
 
+function normalizeNewlines(text) {
+  return String(text ?? '').replace(/\r\n?/g, '\n');
+}
+
 /**
  * Code folding customizado para seções `[######### ... #########]` (#323).
  * Dobra até a linha anterior à próxima seção `[#####...` ou fim do documento.
@@ -545,7 +549,7 @@ function createEditor(container, options = {}) {
     },
     replaceSelection(text) {
       const sel = view.state.selection.main;
-      const insert = String(text ?? '');
+      const insert = normalizeNewlines(text);
       view.dispatch({
         changes: { from: sel.from, to: sel.to, insert },
         selection: { anchor: sel.from + insert.length },
@@ -556,7 +560,7 @@ function createEditor(container, options = {}) {
     replaceRange(from, to, text) {
       const a = clampPos(from);
       const b = clampPos(to);
-      const insert = String(text ?? '');
+      const insert = normalizeNewlines(text);
       view.dispatch({
         changes: { from: a, to: b, insert },
         selection: { anchor: a + insert.length },
@@ -564,10 +568,15 @@ function createEditor(container, options = {}) {
       });
     },
     applyFullUpdate(newText, selStart, selEnd) {
-      const nextText = String(newText ?? '');
-      const len = nextText.length;
-      const a = Math.max(0, Math.min(len, Number(selStart) || 0));
-      const b = Math.max(0, Math.min(len, Number(selEnd ?? selStart) || 0));
+      const rawText = String(newText ?? '');
+      const nextText = normalizeNewlines(rawText);
+      const maxLen = nextText.length;
+      const mapOffset = (pos) => {
+        const clampedRaw = Math.max(0, Math.min(rawText.length, Number(pos) || 0));
+        return Math.max(0, Math.min(maxLen, normalizeNewlines(rawText.slice(0, clampedRaw)).length));
+      };
+      const a = mapOffset(selStart);
+      const b = mapOffset(selEnd ?? selStart);
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: nextText },
         selection: { anchor: a, head: b },
