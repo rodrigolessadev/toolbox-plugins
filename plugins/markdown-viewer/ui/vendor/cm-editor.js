@@ -426,6 +426,7 @@ function createEditor(container, options = {}) {
     return [
       ptBrPhrases,
       EditorState.allowMultipleSelections.of(true),
+      EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on' }),
       lineNumbers(),
       codeFolding({ placeholderText: '⋯' }),
       foldGutter(),

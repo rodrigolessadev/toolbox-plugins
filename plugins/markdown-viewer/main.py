@@ -88,6 +88,22 @@ class MarkdownViewerApi(BasePluginApi):
         """Retorna a árvore de arquivos de uma pasta local."""
         return domain.list_directory_tree(path, md_only=bool(md_only))
 
+    def delete_path(self, target_path: str, root_path: str) -> dict:
+        """Apaga arquivo ou pasta dentro de root_path."""
+        return domain.delete_path(target_path, root_path)
+
+    def rename_path(self, target_path: str, new_name: str, root_path: str) -> dict:
+        """Renomeia arquivo ou pasta dentro de root_path."""
+        return domain.rename_path(target_path, new_name, root_path)
+
+    def move_path(self, source_path: str, dest_dir: str, root_path: str) -> dict:
+        """Move arquivo ou pasta para dest_dir dentro de root_path."""
+        return domain.move_path(source_path, dest_dir, root_path)
+
+    def get_clipboard_text(self) -> dict:
+        """Lê texto da área de transferência do sistema como fallback nativo."""
+        return domain.read_clipboard_text()
+
     def save_file_dialog(self, content: str, current_path: str = "", default_filename: str = "documento.md") -> dict:
         """Salva o arquivo atual ou solicita local para salvar novo arquivo."""
         try:
