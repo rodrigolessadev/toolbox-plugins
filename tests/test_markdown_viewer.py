@@ -2047,7 +2047,7 @@ def test_interactive_checkboxes_and_semantic_callouts():
 
     assert "input.tb-checkbox:checked" in css
     assert "input.tb-task-checkbox:checked" in css
-    assert "accent-color: var(--success, #22c55e)" in css
+    assert "#22c55e" in css
     for cls in ("tb-callout-error", "tb-callout-warning", "tb-callout-success", "tb-alert-caution", "tb-alert-warning", "tb-alert-tip"):
         assert cls in css, f"Regra semântica ausente no CSS: {cls}"
     assert "previewContent.addEventListener('change'" in app_js
@@ -2179,6 +2179,67 @@ def test_cm6_search_ptbr_m3_and_cbds_paste_precedence():
     assert out["handledFlag"] is True
     assert out["emptyRet"] is False
     assert out["readTextCalls"] == 1
+
+
+def test_checkbox_white_check_and_editor_theme_disk_persistence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Issue #341: checkbox verde (#22c55e) com ✓ branco e persistência de temas em disco."""
+    monkeypatch.setattr(md_domain, "get_session_dir", lambda: tmp_path)
+
+    # 1. save_editor_theme / list_editor_themes / delete_editor_theme
+    save_res = md_domain.save_editor_theme({
+        "id": "github-dark-1",
+        "name": "GitHub Dark",
+        "base": "dark",
+        "source": "vscode",
+        "colors": {"bg": "#24292e", "fg": "#e1e4e8", "list": "#ffab70"},
+    })
+    assert save_res["success"] is True
+    theme_file = tmp_path / "themes" / "github-dark-1.json"
+    assert theme_file.is_file()
+
+    # JSON corrompido na pasta themes/ deve ser ignorado sem quebrar list_editor_themes
+    (tmp_path / "themes" / "corrupt.json").write_text("{broken", encoding="utf-8")
+
+    list_res = md_domain.list_editor_themes()
+    assert list_res["success"] is True
+    assert len(list_res["themes"]) == 1
+    assert list_res["themes"][0]["name"] == "GitHub Dark"
+    assert list_res["themes"][0]["colors"]["list"] == "#ffab70"
+
+    # Path traversal deve ser bloqueado
+    assert md_domain.delete_editor_theme("../secret")["success"] is False
+    assert md_domain.delete_editor_theme("a/b")["success"] is False
+
+    del_res = md_domain.delete_editor_theme("github-dark-1")
+    assert del_res["success"] is True and del_res["deleted"] is True
+    assert not theme_file.exists()
+
+    # 2. Exposição na MarkdownViewerApi
+    api = md_main.MarkdownViewerApi()
+    for method in ("save_editor_theme", "list_editor_themes", "delete_editor_theme"):
+        assert hasattr(api, method) and callable(getattr(api, method))
+
+    # 3. CSS do checkbox verde com ✓ branco
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    assert "appearance: none;" in css
+    assert "background: #22c55e;" in css
+    assert "border-color: #22c55e;" in css
+    assert "border: solid #ffffff;" in css
+    assert "input.tb-task-checkbox:checked::after" in css
+
+    # 4. Integração no app.js (disco + sessão + restauração após carregar temas)
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+    for snippet in (
+        "syncImportedThemesFromDisk",
+        "save_editor_theme",
+        "list_editor_themes",
+        "delete_editor_theme",
+        "editorTheme: globalState.editorTheme",
+        "deferFallback",
+    ):
+        assert snippet in app_js, f"Integração ausente em app.js: {snippet}"
+
 
 
 

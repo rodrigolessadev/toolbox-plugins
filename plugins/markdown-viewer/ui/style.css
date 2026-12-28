@@ -1652,19 +1652,39 @@ p code, li code {
   white-space: nowrap;
 }
 
-/* Checkboxes interativos no modo Leitor/Dividido (#338) */
+/* Checkboxes interativos no modo Leitor/Dividido (#338 / #341) */
 #previewContent input.tb-checkbox,
 #previewContent input.tb-task-checkbox {
-  cursor: pointer;
-  accent-color: var(--success, #22c55e);
+  appearance: none;
+  -webkit-appearance: none;
   width: 15px;
   height: 15px;
+  border: 1.5px solid var(--border-subtle, #64748b);
+  border-radius: 4px;
+  background: transparent;
   vertical-align: middle;
+  cursor: pointer;
+  position: relative;
+  display: inline-grid;
+  place-content: center;
+  margin: 0 4px 0 0;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 
 #previewContent input.tb-checkbox:checked,
 #previewContent input.tb-task-checkbox:checked {
-  accent-color: var(--success, #22c55e);
+  background: #22c55e;
+  border-color: #22c55e;
+}
+
+#previewContent input.tb-checkbox:checked::after,
+#previewContent input.tb-task-checkbox:checked::after {
+  content: "";
+  width: 4px;
+  height: 8px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translate(-0.5px, -0.5px);
 }
 
 /* Cores semânticas nos Avisos / Callouts do modo Leitor (#338) */

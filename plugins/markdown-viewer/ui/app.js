@@ -124,6 +124,9 @@ function focusEditor() {
   if (textarea) textarea.focus();
 }
 
+let pendingSavedEditorTheme = null;
+let importedThemesCache = null;
+
 function initEditorThemeAndWrap() {
   const savedWrap = localStorage.getItem('mdv_wrap_mode');
   if (savedWrap === 'total' || savedWrap === 'tables' || savedWrap === 'none') {
@@ -139,8 +142,12 @@ function initEditorThemeAndWrap() {
     (savedEditorTheme && savedEditorTheme.startsWith('imported:'))
   ) {
     globalState.editorTheme = savedEditorTheme;
+    if (savedEditorTheme.startsWith('imported:')) {
+      // Preserva o ID até que syncImportedThemesFromDisk() carregue os temas do disco
+      pendingSavedEditorTheme = savedEditorTheme;
+    }
   }
-  applyEditorTheme(globalState.editorTheme);
+  applyEditorTheme(globalState.editorTheme, { deferFallback: Boolean(pendingSavedEditorTheme) });
   updateWrapModeButtons();
   updateFocusModeButton();
 }
@@ -360,21 +367,80 @@ function parseImportedEditorTheme(rawText, fallbackName = 'Tema Importado') {
 }
 
 function loadImportedThemes() {
+  if (Array.isArray(importedThemesCache)) {
+    return importedThemesCache;
+  }
   try {
     const raw = localStorage.getItem(IMPORTED_THEMES_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const list = Array.isArray(parsed) ? parsed : [];
+    importedThemesCache = list;
+    return list;
   } catch (e) {
     return [];
   }
 }
 
 function saveImportedThemes(list) {
+  importedThemesCache = Array.isArray(list) ? list : [];
   try {
-    localStorage.setItem(IMPORTED_THEMES_STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(IMPORTED_THEMES_STORAGE_KEY, JSON.stringify(importedThemesCache));
   } catch (e) {
     // Ignora falha de quota
+  }
+}
+
+async function syncImportedThemesFromDisk() {
+  const api = window.pywebview && window.pywebview.api;
+  const localList = (() => {
+    try {
+      const raw = localStorage.getItem(IMPORTED_THEMES_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  if (!api || typeof api.list_editor_themes !== 'function') {
+    importedThemesCache = localList;
+    refreshEditorThemeSelect();
+    renderImportedThemesList();
+    return localList;
+  }
+
+  try {
+    const res = await api.list_editor_themes();
+    const diskList = res && res.success && Array.isArray(res.themes) ? res.themes : [];
+    const byId = new Map();
+    diskList.forEach((t) => {
+      if (t && t.id && t.colors) byId.set(String(t.id), t);
+    });
+
+    // Migra temas que existiam apenas no localStorage para persistência real em disco
+    for (const lt of localList) {
+      if (lt && lt.id && lt.colors && !byId.has(String(lt.id))) {
+        byId.set(String(lt.id), lt);
+        if (typeof api.save_editor_theme === 'function') {
+          try { await api.save_editor_theme(lt); } catch { /* noop */ }
+        }
+      }
+    }
+
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR', { sensitivity: 'base' })
+    );
+    saveImportedThemes(merged);
+    refreshEditorThemeSelect();
+    renderImportedThemesList();
+    return merged;
+  } catch (err) {
+    console.warn('[MarkdownViewer] Falha ao sincronizar temas do disco:', err);
+    importedThemesCache = localList;
+    refreshEditorThemeSelect();
+    renderImportedThemesList();
+    return localList;
   }
 }
 
@@ -450,14 +516,24 @@ async function handleImportThemeFile(event) {
     const fallbackName = file.name.replace(/\.json$/i, '');
     const parsed = parseImportedEditorTheme(raw, fallbackName);
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const entry = { id, ...parsed };
-    const list = loadImportedThemes();
+    let entry = { id, ...parsed };
+
+    // Persiste uma cópia em disco para sobreviver à exclusão do arquivo original e atualizações
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.save_editor_theme === 'function') {
+      const saveRes = await window.pywebview.api.save_editor_theme(entry);
+      if (saveRes && saveRes.success && saveRes.theme) {
+        entry = saveRes.theme;
+      }
+    }
+
+    const list = loadImportedThemes().filter((t) => t.id !== entry.id);
     list.push(entry);
     saveImportedThemes(list);
     refreshEditorThemeSelect();
-    applyEditorTheme(`imported:${id}`);
+    applyEditorTheme(`imported:${entry.id}`);
     renderImportedThemesList();
-    showToast(`Tema "${entry.name}" importado e aplicado!`);
+    persistCurrentSession();
+    showToast(`Tema "${entry.name}" importado e salvo!`);
   } catch (err) {
     setImportedThemeError(err instanceof Error ? err.message : String(err));
   } finally {
@@ -512,7 +588,10 @@ function handleExportCurrentTheme() {
   showToast(`Tema exportado: ${slug}.toolbox-theme.json`);
 }
 
-function handleRemoveImportedTheme(themeId) {
+async function handleRemoveImportedTheme(themeId) {
+  if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.delete_editor_theme === 'function') {
+    try { await window.pywebview.api.delete_editor_theme(themeId); } catch { /* noop */ }
+  }
   const next = loadImportedThemes().filter((t) => t.id !== themeId);
   saveImportedThemes(next);
   if (globalState.editorTheme === `imported:${themeId}`) {
@@ -520,6 +599,7 @@ function handleRemoveImportedTheme(themeId) {
   }
   refreshEditorThemeSelect();
   renderImportedThemesList();
+  persistCurrentSession();
   showToast('Tema importado removido.');
 }
 
@@ -558,29 +638,37 @@ function applyCustomCmCssVars(colors) {
   });
 }
 
-function applyEditorTheme(themeName) {
+function applyEditorTheme(themeName, options = {}) {
   const raw = String(themeName || 'dracula');
   let mode = 'dracula';
   if (raw === 'm3' || raw === 'dracula' || raw === 'custom' || raw.startsWith('imported:')) {
     mode = raw;
   }
   globalState.editorTheme = mode;
-  localStorage.setItem('mdv_editor_theme', mode);
 
   const root = document.documentElement;
   if (mode.startsWith('imported:')) {
     const targetId = mode.slice('imported:'.length);
     const found = loadImportedThemes().find((t) => t.id === targetId);
     if (found && found.colors) {
+      pendingSavedEditorTheme = null;
+      localStorage.setItem('mdv_editor_theme', mode);
       root.setAttribute('data-editor-theme', found.base === 'light' ? 'm3' : 'dracula');
       applyCustomCmCssVars(found.colors);
+    } else if (options.deferFallback) {
+      // Aguarda carregamento assíncrono dos temas do disco antes de reverter
+      root.setAttribute('data-editor-theme', 'dracula');
+      return;
     } else {
       mode = 'dracula';
       globalState.editorTheme = 'dracula';
+      localStorage.setItem('mdv_editor_theme', 'dracula');
       root.setAttribute('data-editor-theme', 'dracula');
       clearCustomCmCssVars();
     }
   } else {
+    pendingSavedEditorTheme = null;
+    localStorage.setItem('mdv_editor_theme', mode);
     root.setAttribute('data-editor-theme', mode === 'custom' ? 'dracula' : mode);
     if (mode === 'custom') {
       applyCustomCmCssVars(loadCustomEditorColors());
@@ -595,6 +683,7 @@ function applyEditorTheme(themeName) {
 
 function handleEditorThemeChange(themeName) {
   applyEditorTheme(themeName);
+  persistCurrentSession();
 }
 
 function openEditorThemeModal() {
@@ -779,6 +868,7 @@ async function init() {
     const api = await waitForApi();
     if (api) {
       await loadPluginVersion();
+      await syncImportedThemesFromDisk();
     }
 
     let hasInitialFile = false;
@@ -800,6 +890,10 @@ async function init() {
         createTab('sem-titulo-1.md', '', SAMPLE_MARKDOWN, SAMPLE_MARKDOWN, false, 0, true);
       }
     }
+
+    // Reaplica o último tema após os temas importados estarem carregados do disco
+    refreshEditorThemeSelect();
+    applyEditorTheme(pendingSavedEditorTheme || globalState.editorTheme || localStorage.getItem('mdv_editor_theme') || 'dracula');
 
     if (api && globalState.openedFolder) {
       await loadFolderTree(globalState.openedFolder, { silent: true });
@@ -917,6 +1011,8 @@ async function persistCurrentSession() {
       activeTabId: activeTabId,
       viewMode: globalState.viewMode,
       theme: globalState.theme,
+      editorTheme: globalState.editorTheme || 'dracula',
+      customEditorColors: loadCustomEditorColors(),
       isTocCollapsed: globalState.isTocCollapsed,
       openedFolder: globalState.openedFolder || '',
       sidebarSplitRatio: globalState.sidebarSplitRatio || 0.45,
@@ -991,6 +1087,13 @@ async function restoreSession() {
       }
       if (typeof data.explorerMdOnly === 'boolean') {
         globalState.explorerMdOnly = data.explorerMdOnly;
+      }
+      if (data.customEditorColors && typeof data.customEditorColors === 'object') {
+        saveCustomEditorColors({ ...DRACULA_THEME_DEFAULTS, ...data.customEditorColors });
+      }
+      if (typeof data.editorTheme === 'string' && data.editorTheme) {
+        globalState.editorTheme = data.editorTheme;
+        pendingSavedEditorTheme = data.editorTheme.startsWith('imported:') ? data.editorTheme : null;
       }
 
       renderTabs();
@@ -1956,6 +2059,12 @@ function setupEventListeners() {
       }
       syncEditorStateAfterChange();
     });
+  }
+
+  const themeSelectEl = document.getElementById('editorThemeSelect');
+  if (themeSelectEl) {
+    themeSelectEl.addEventListener('focus', () => refreshEditorThemeSelect());
+    themeSelectEl.addEventListener('mousedown', () => refreshEditorThemeSelect());
   }
 
   const cmHost = document.getElementById('codeMirrorHost');
