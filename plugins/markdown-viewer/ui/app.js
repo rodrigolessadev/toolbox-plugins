@@ -1602,10 +1602,77 @@ function handleSelectTabByIndex(idx) {
 
 function handleEditorPaste(e) {
   try {
-    const pasted = e.clipboardData?.getData('text/plain');
+    if (e && e.__tbPasteHandled) return false;
+    if (e) e.__tbPasteHandled = true;
+
+    const pasted = e?.clipboardData?.getData('text/plain');
     if (!pasted) {
       if (console && console.warn) {
         console.warn('[MarkdownViewer] clipboardData text/plain vazio no evento paste.');
+      }
+      if (navigator?.clipboard?.readText) {
+        const savedSel = getEditorSelection();
+        navigator.clipboard.readText().then((clipText) => {
+          try {
+            if (!clipText || !looksLikeCbdsSample(clipText)) return;
+            const curVal = getEditorValue();
+            const curLineIdx = curVal.substring(0, savedSel.start).split(/\r?\n/).length - 1;
+            if (isInsideFencedCodeBlock(curVal.split(/\r?\n/), curLineIdx)) {
+              showToast('Conversão automática CBDS ignorada: o cursor está dentro de um bloco de código.');
+              return;
+            }
+            const lineCount = clipText.split(/\r?\n/).length;
+            if (clipText.length > CBDS_AUTO_PASTE_MAX_CHARS || lineCount > CBDS_AUTO_PASTE_MAX_LINES) {
+              const mb = (clipText.length / 1_000_000).toFixed(2);
+              showToast(
+                `Conteúdo CBDS muito grande para colagem automática (${mb} MB / ${lineCount} linhas). Use o botão CBDS para processar com barra de progresso.`,
+                { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
+              );
+              return;
+            }
+            const cbdsRes = convertCbdsToMarkdownTable(clipText);
+            if (!cbdsRes.changed) return;
+
+            // Se o texto bruto já foi colado antes da leitura assíncrona concluir, substitui o trecho colado
+            const rawEnd = savedSel.start + clipText.length;
+            const hasRawInserted = curVal.slice(savedSel.start, rawEnd) === clipText;
+            const from = savedSel.start;
+            const to = hasRawInserted ? rawEnd : savedSel.end;
+            if (cmEditor) {
+              cmEditor.focus();
+              if (typeof cmEditor.replaceRange === 'function') {
+                cmEditor.replaceRange(from, to, cbdsRes.text);
+              } else {
+                cmEditor.setSelection(from, to);
+                cmEditor.replaceSelection(cbdsRes.text);
+              }
+            } else {
+              const ta = document.getElementById('editorTextarea');
+              if (ta) {
+                ta.setSelectionRange(from, to);
+                insertTextPreservingUndo(ta, cbdsRes.text);
+              }
+            }
+            syncEditorStateAfterChange();
+            const label =
+              cbdsRes.blockCount > 1
+                ? `${cbdsRes.blockCount} tabelas CBDS convertidas para Markdown!`
+                : 'Tabela CBDS convertida para Markdown!';
+            showToast(label);
+          } catch (fbErr) {
+            if (console && console.error) {
+              console.error('[MarkdownViewer] Erro no fallback readText CBDS:', fbErr);
+            }
+            showToast(
+              `Erro ao colar CBDS: ${fbErr?.message || fbErr}`,
+              { label: 'Abrir CBDS', onClick: () => openCbdsModal() }
+            );
+          }
+        }).catch((readErr) => {
+          if (console && console.warn) {
+            console.warn('[MarkdownViewer] Falha no fallback navigator.clipboard.readText():', readErr);
+          }
+        });
       }
       return false;
     }
@@ -1893,6 +1960,7 @@ function setupEventListeners() {
 
   const cmHost = document.getElementById('codeMirrorHost');
   if (cmHost) {
+    cmHost.addEventListener('paste', handleEditorPaste, { capture: true });
     cmHost.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       openEditorContextMenu(e.clientX, e.clientY);
