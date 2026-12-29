@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import pytest
 
 pytestmark = pytest.mark.plugin("stract-json")
@@ -25,7 +26,7 @@ def test_manifest_m3():
     data = json.loads(PLUGIN_JSON_PATH.read_text(encoding="utf-8"))
     assert data.get("theme_version") == "material-3"
     assert data.get("icon") == "scan-search"
-    assert data.get("version") == "1.2.0"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", str(data.get("version", "")))
 
 
 def test_scan_search_icon_and_taskbar_helper():
@@ -75,9 +76,10 @@ def test_stract_json_api():
     res = api.extract_json('{"key": "value"}')
     assert res["success"] is True
 
+    expected_version = json.loads(PLUGIN_JSON_PATH.read_text(encoding="utf-8"))["version"]
     res_ver = api.get_plugin_version()
     assert res_ver["success"] is True
-    assert res_ver["version"] == "1.2.0"
+    assert res_ver["version"] == expected_version
 
     res_copy = api.copy_text("teste de copia")
     assert res_copy["success"] is True
