@@ -17,6 +17,10 @@
       <span class="brand-icon" data-icon="code"></span>
       <span class="brand-name">Stract JSON</span>
       <span id="pluginVersionBadge" class="version-badge">v2.2.2</span>
+      <span id="readOnlyHeaderBadge" class="badge-readonly hidden" title="Apenas arquivos .json podem ser editados">
+        <span class="icon-sm" data-icon="lock"></span>
+        <span>Somente leitura</span>
+      </span>
     </div>
 
     <div class="toolbar-group toolbar-actions" role="group" aria-label="Ações de arquivo e JSON">
@@ -57,7 +61,7 @@
     </div>
 
     <div class="toolbar-group toolbar-right">
-      <div class="mode-switcher" role="group" aria-label="Modo de exibição">
+      <div id="modeSwitcher" class="mode-switcher" role="group" aria-label="Modo de exibição">
         <button id="btnModeSplit" class="mode-btn active" type="button" data-mode="split" title="Modo dividido (Editor + Leitor)">
           <span class="icon-sm" data-icon="columns"></span>
           <span>Dividido</span>
@@ -102,7 +106,7 @@
           <button id="btnNewExplorerDir" class="icon-btn-xs" type="button" title="Nova pasta (suporta aninhada, ex.: a/b/c)">
             <span class="icon-sm" data-icon="folder-plus"></span>
           </button>
-          <button id="btnToggleJsonOnly" class="chip-toggle active" type="button" title="Alternar entre apenas .json/.ndjson/.jsonl e todos os arquivos de texto">
+          <button id="btnToggleJsonOnly" class="chip-toggle active" type="button" title="Alternar entre apenas .json/.ndjson/.jsonl e todos os arquivos suportados (texto, imagens, PDF e Office)">
             .json
           </button>
           <button id="btnRefreshExplorer" class="icon-btn-xs" type="button" title="Atualizar lista de arquivos">
@@ -232,6 +236,118 @@
           </div>
         </div>
       </section>
+
+      <!-- Painel de Pré-visualização Somente Leitura (Imagem, PDF, Office — #369) -->
+      <section id="mediaPreviewPane" class="media-preview-pane hidden" aria-label="Pré-visualização somente leitura">
+        <div class="media-preview-toolbar">
+          <div class="media-toolbar-left">
+            <span class="badge-readonly">
+              <span class="icon-sm" data-icon="lock"></span>
+              <span>Somente leitura</span>
+            </span>
+            <span id="mediaPreviewMeta" class="media-preview-meta"></span>
+          </div>
+          <div class="media-toolbar-right">
+            <div id="mediaImageControls" class="media-control-group hidden">
+              <button id="btnMediaZoomOut" class="tb-btn tb-btn-xs" type="button" title="Reduzir zoom">-</button>
+              <button id="btnMediaZoomReset" class="tb-btn tb-btn-xs" type="button" title="Zoom 100%">100%</button>
+              <button id="btnMediaZoomIn" class="tb-btn tb-btn-xs" type="button" title="Aumentar zoom">+</button>
+              <button id="btnMediaImageFit" class="tb-btn tb-btn-xs active" type="button" title="Ajustar à tela">Ajustar</button>
+            </div>
+            <div id="mediaPdfControls" class="media-control-group hidden">
+              <button id="btnOpenPdfExternal" class="tb-btn tb-btn-xs" type="button">
+                <span class="icon-sm" data-icon="external"></span>
+                <span>Abrir no visualizador do sistema</span>
+              </button>
+            </div>
+            <div id="mediaSheetControls" class="media-control-group hidden">
+              <label id="mediaCsvEncodingWrap" class="media-encoding-wrap hidden">
+                <span>Encoding:</span>
+                <select id="mediaCsvEncodingSelect" class="compact-select">
+                  <option value="auto">Auto</option>
+                  <option value="utf-8">UTF-8</option>
+                  <option value="utf-8-sig">UTF-8 BOM</option>
+                  <option value="cp1252">Windows-1252</option>
+                  <option value="latin-1">Latin-1</option>
+                </select>
+              </label>
+              <input id="mediaSheetSearchInput" class="media-search-input" type="text" placeholder="Filtrar linhas..." autocomplete="off" />
+            </div>
+          </div>
+        </div>
+
+        <div class="media-preview-body">
+          <div id="mediaImageWrap" class="media-stage media-image-stage hidden">
+            <img id="mediaPreviewImg" alt="Pré-visualização de imagem" draggable="false" />
+          </div>
+
+          <div id="mediaPdfWrap" class="media-stage media-pdf-stage hidden">
+            <iframe id="mediaPdfFrame" class="media-pdf-frame" title="Pré-visualização de PDF"></iframe>
+            <div class="media-pdf-fallback-bar">
+              <span>Não está vendo o PDF neste ambiente?</span>
+              <button id="btnOpenPdfFallback" class="tb-btn tb-btn-xs" type="button">
+                <span class="icon-sm" data-icon="external"></span>
+                <span>Abrir no visualizador do sistema</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="mediaSheetWrap" class="media-stage media-sheet-stage hidden">
+            <div id="mediaSheetTabs" class="media-sheet-tabs"></div>
+            <div class="media-sheet-scroll">
+              <table id="mediaSheetTable" class="media-sheet-table">
+                <thead id="mediaSheetThead"></thead>
+                <tbody id="mediaSheetTbody"></tbody>
+              </table>
+              <div id="mediaSheetEmpty" class="media-sheet-empty hidden">Nenhuma linha corresponde ao filtro atual.</div>
+            </div>
+            <div class="media-sheet-footer">
+              <span id="mediaSheetFooterInfo"></span>
+              <div class="media-pagination">
+                <button id="btnMediaPagePrev" class="tb-btn tb-btn-xs" type="button">Anterior</button>
+                <span id="mediaPageIndicator">Pág. 1 / 1</span>
+                <button id="btnMediaPageNext" class="tb-btn tb-btn-xs" type="button">Próxima</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="mediaDocWrap" class="media-stage media-doc-stage hidden">
+            <div id="mediaLegacyDocBanner" class="media-legacy-banner hidden">
+              <span class="icon-sm" data-icon="alert-triangle"></span>
+              <span>Formato legado (.doc): exibindo extração de texto em modo compatibilidade.</span>
+            </div>
+            <article id="mediaDocContent" class="media-doc-paper"></article>
+          </div>
+
+          <div id="mediaMissingOfficeCard" class="media-stage media-info-stage hidden">
+            <div class="media-info-card">
+              <div class="media-info-icon"><span class="icon-md" data-icon="info"></span></div>
+              <h3>Plugin complementar necessário</h3>
+              <p id="mediaMissingOfficeMsg">Instale o plugin Visualizador de Documentos (<code>office-viewer</code>) pelo Marketplace do Toolbox para visualizar este arquivo.</p>
+              <div class="media-info-actions">
+                <button id="btnOpenMissingExternal" class="tb-btn tb-btn-xs" type="button">
+                  <span class="icon-sm" data-icon="external"></span>
+                  <span>Abrir no visualizador do sistema</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="mediaErrorCard" class="media-stage media-info-stage hidden">
+            <div class="media-info-card media-error-card">
+              <div class="media-info-icon"><span class="icon-md" data-icon="alert-circle"></span></div>
+              <h3>Não foi possível pré-visualizar</h3>
+              <p id="mediaErrorMsg"></p>
+              <div class="media-info-actions">
+                <button id="btnOpenErrorExternal" class="tb-btn tb-btn-xs" type="button">
+                  <span class="icon-sm" data-icon="external"></span>
+                  <span>Abrir no visualizador do sistema</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </section>
   </main>
 
@@ -253,7 +369,7 @@
   <div id="dropOverlay" class="drop-overlay hidden">
     <div class="drop-overlay-card">
       <span class="icon-lg" data-icon="upload"></span>
-      <strong>Solte arquivos .json, .log ou .txt para abrir</strong>
+      <strong>Solte arquivos .json, .log, imagens, .pdf ou Office para abrir</strong>
     </div>
   </div>
 

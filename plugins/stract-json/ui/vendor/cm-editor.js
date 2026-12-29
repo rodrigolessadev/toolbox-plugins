@@ -232,10 +232,13 @@ function createEditor(container, options = {}) {
     onSelectionChange = null,
     onKeyDown = null,
     useJsonLanguage = true,
+    readOnly = false,
   } = options;
 
   let suppressChange = false;
+  let currentReadOnly = Boolean(readOnly);
   const languageCompartment = new Compartment();
+  const readOnlyCompartment = new Compartment();
 
   function getLanguageExtension(enableJson) {
     return enableJson ? json() : [];
@@ -258,6 +261,7 @@ function createEditor(container, options = {}) {
       closeBrackets(),
       search({ top: true }),
       languageCompartment.of(getLanguageExtension(useJsonLanguage)),
+      readOnlyCompartment.of(EditorState.readOnly.of(currentReadOnly)),
       syntaxHighlighting(cssVarHighlightStyle),
       bracketPairColorizer,
       cssVarTheme,
@@ -362,6 +366,15 @@ function createEditor(container, options = {}) {
       view.dispatch({
         effects: languageCompartment.reconfigure(getLanguageExtension(Boolean(enabled))),
       });
+    },
+    setReadOnly(enabled) {
+      currentReadOnly = Boolean(enabled);
+      view.dispatch({
+        effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(currentReadOnly)),
+      });
+    },
+    isReadOnly() {
+      return currentReadOnly;
     },
     getScrollTop() {
       return view.scrollDOM.scrollTop;
