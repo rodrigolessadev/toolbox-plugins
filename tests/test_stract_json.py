@@ -528,3 +528,72 @@ console.log('OK');
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"Node #357/#359 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "OK" in proc.stdout
+
+
+# ─────────────────────── Novos testes — Issue #362 ───────────────────────
+
+def test_issue_362_ui_contracts_and_bracket_colorizer():
+    index_html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "Copiar Formatado" in index_html
+    assert "Copiar Todos" not in index_html
+    assert 'id="readerContent" class="reader-content" tabindex="-1"' in index_html
+
+    style_css = (PLUGIN_DIR / "ui" / "style.css").read_text(encoding="utf-8")
+    for i in range(6):
+        assert f"--cm-bracket-{i}:" in style_css
+        assert f".cm-bracket-depth-{i}" in style_css
+        assert f".bracket-depth-{i}" in style_css
+    assert "user-select: none" in style_css
+
+    cm_src = (PLUGIN_DIR / "ui" / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    assert "bracketPairColorizer" in cm_src
+    assert "buildBracketPairDecorations" in cm_src
+    assert "OPEN_BRACKETS" in cm_src
+
+    cm_bundle = (PLUGIN_DIR / "ui" / "vendor" / "codemirror.bundle.js").read_text(encoding="utf-8")
+    assert "cm-bracket-depth-" in cm_bundle
+
+
+def test_format_visual_reader_text_via_node():
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js não disponível")
+
+    app_js_path = (PLUGIN_DIR / "ui" / "app.js").resolve()
+    script = f"""
+const assert = require('assert');
+const H = require({json.dumps(str(app_js_path))});
+
+// 1. JSON válido com string escapada e JSON stringificado aninhado
+const raw = JSON.stringify({{
+  msg: 'linha1\\\\nlinha2\\\\tdetalhe',
+  inner: JSON.stringify({{ a: 1, b: [true, null] }})
+}});
+const res = H.extractJsonClient(raw, '');
+const formatted = H.formatVisualReaderText(res, '');
+assert.ok(formatted.includes('linha1\\n    linha2\\tdetalhe'), 'Escapes expandidos e indentados: ' + formatted);
+assert.ok(formatted.includes('"a": 1'), 'JSON stringificado aninhado expandido: ' + formatted);
+assert.ok(formatted.includes('true'), formatted);
+assert.ok(!formatted.includes('{{\\\\"a\\\\":1}}'), 'Não deve manter JSON aninhado como string bruta');
+
+// 2. Com filtro de campo
+const resField = H.extractJsonClient(raw, 'inner');
+const fmtField = H.formatVisualReaderText(resField, 'inner');
+assert.ok(fmtField.startsWith('{{'));
+assert.ok(fmtField.includes('"a": 1'));
+
+// 3. String escapada isolada
+const resEsc = H.extractJsonClient('oi\\\\nmundo', '');
+assert.strictEqual(H.formatVisualReaderText(resEsc, ''), 'oi\\nmundo');
+
+// 4. Vazio / inválido
+assert.strictEqual(H.formatVisualReaderText(H.extractJsonClient('', ''), ''), '');
+assert.strictEqual(H.formatVisualReaderText(H.extractJsonClient('texto puro', ''), ''), '');
+console.log('OK');
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node #362 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK" in proc.stdout
