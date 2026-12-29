@@ -380,13 +380,43 @@ def list_directory_tree(root_path: str, md_only: bool = True, max_depth: int = 8
     }
 
 
-# ─────────────────────── Persistência de Temas do Editor (#341) ───────────────────────
+# ─────────────────────── Persistência de Temas do Editor (#341 / #352) ───────────────────────
+
+def _get_legacy_themes_dir() -> Path:
+    """Retorna o diretório legado de temas (sem criar) para migração transparente."""
+    if sys.platform == "win32" and "APPDATA" in os.environ:
+        return Path(os.environ["APPDATA"]) / "com.toolbox.desktop" / "markdown_viewer_session" / "themes"
+    return Path.home() / ".toolbox" / "markdown_viewer_session" / "themes"
+
 
 def get_themes_dir() -> Path:
-    """Retorna o diretório persistente de temas importados (fora da pasta de atualização do plugin)."""
-    themes_dir = get_session_dir() / "themes"
+    """Retorna o diretório central compartilhado de temas do editor (editor_themes)."""
+    if sys.platform == "win32" and "APPDATA" in os.environ:
+        themes_dir = Path(os.environ["APPDATA"]) / "com.toolbox.desktop" / "editor_themes"
+    else:
+        themes_dir = Path.home() / ".toolbox" / "editor_themes"
     themes_dir.mkdir(parents=True, exist_ok=True)
     return themes_dir
+
+
+def _migrate_legacy_themes(themes_dir: Path) -> None:
+    """Copia temas *.json legados para editor_themes sem apagar originais nem sobrescrever existentes."""
+    try:
+        legacy_dir = _get_legacy_themes_dir()
+        if not legacy_dir.exists() or not legacy_dir.is_dir():
+            return
+        if legacy_dir.resolve() == themes_dir.resolve():
+            return
+        for src in sorted(legacy_dir.glob("*.json"), key=lambda p: p.name.lower()):
+            try:
+                dest = themes_dir / src.name
+                if dest.exists():
+                    continue
+                shutil.copy2(src, dest)
+            except Exception:
+                continue
+    except Exception:
+        return
 
 
 def _sanitize_theme_id(raw_id: Any, fallback_name: str = "tema") -> str:
@@ -446,11 +476,12 @@ def save_editor_theme(theme_data: dict) -> dict:
 
 
 def list_editor_themes() -> dict:
-    """Lista todos os temas JSON válidos salvos em get_session_dir()/themes/."""
+    """Lista todos os temas JSON válidos salvos no diretório compartilhado editor_themes."""
     import json
 
     try:
         themes_dir = get_themes_dir()
+        _migrate_legacy_themes(themes_dir)
         themes: list[dict] = []
         for f in sorted(themes_dir.glob("*.json"), key=lambda p: p.name.lower()):
             try:
