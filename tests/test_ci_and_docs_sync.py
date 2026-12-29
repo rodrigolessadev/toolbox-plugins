@@ -366,3 +366,143 @@ def test_generate_integrity_artifacts_zip_merge_exe_and_sbom(tmp_path: Path):
     assert "LogonAWS-Setup-1.7.2.exe" in summary_text
     assert "sbom.cdx.json" in summary_text
     assert merged_sums["logon-aws.zip"] in summary_text
+
+
+# ─────────────────────── Issue #374: README Single Source of Truth ───────────────────────
+
+def test_all_catalog_plugins_have_valid_readme_without_frontmatter():
+    catalog = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
+    plugin_ids = [entry["id"] for entry in catalog["plugins"]]
+    assert len(plugin_ids) == 8
+
+    for pid in plugin_ids:
+        readme_path = ROOT / "plugins" / pid / "README.md"
+        assert readme_path.is_file(), f"README.md ausente para o plugin {pid}"
+        text = readme_path.read_text(encoding="utf-8").strip()
+        assert len(text) > 100, f"README.md muito curto para {pid}"
+        assert not text.startswith("---\n"), f"README.md de {pid} não deve conter YAML frontmatter"
+        assert text.startswith("# "), f"README.md de {pid} deve iniciar com título H1"
+
+
+def test_root_readme_lists_all_plugins_with_links_and_active_pytest_markers():
+    catalog = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
+    root_readme = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    for entry in catalog["plugins"]:
+        pid = entry["id"]
+        assert f"plugins/{pid}/README.md" in root_readme, f"Link para plugins/{pid}/README.md ausente no README.md raiz"
+        assert f"`{pid}`" in root_readme, f"ID `{pid}` ausente na tabela do README.md raiz"
+
+    assert "pytest -m safe" not in root_readme
+    assert "pytest -m calc_jornadas" not in root_readme
+    assert "pytest -m stract_json -v" in root_readme
+    assert "pytest -m logon_aws -v" in root_readme
+
+
+def test_extract_changed_plugin_ids_filters_invalid_entries(tmp_path: Path):
+    _write_plugin_fixture(tmp_path, "stract-json", {"name": "Stract JSON", "version": "2.3.0"}, readme="# Stract JSON\n\nOK.")
+    _write_plugin_fixture(tmp_path, "office-viewer", {"name": "Office Viewer", "version": "1.0.0"}, readme="# Office Viewer\n\nOK.")
+    _write_plugin_fixture(tmp_path, "orphan", {"name": "Orphan", "version": "1.0.0"}, readme="# Orphan\n\nOK.")
+    (tmp_path / "plugins" / "shared").mkdir(parents=True)
+    (tmp_path / "plugins" / "shared" / "README.md").write_text("# Shared", encoding="utf-8")
+    (tmp_path / "catalog.json").write_text(
+        json.dumps({"plugins": [{"id": "stract-json"}, {"id": "office-viewer"}]}),
+        encoding="utf-8",
+    )
+
+    changed = [
+        "plugins/stract-json/README.md",
+        "plugins/stract-json/README.md",  # duplicado
+        "plugins/office-viewer/README.md",
+        "plugins/orphan/README.md",  # fora do catalog.json
+        "plugins/shared/README.md",  # pasta compartilhada
+        "plugins/stract-json/ui/README.md",  # subpasta ignorada
+        "plugins/../README.md",  # traversal
+        "README.md",
+    ]
+    assert notify_docs_sync_mod.extract_changed_plugin_ids(changed, repo_root=tmp_path) == [
+        "stract-json",
+        "office-viewer",
+    ]
+
+
+def test_readme_source_sync_payload_and_dispatch(tmp_path: Path, capsys):
+    _write_plugin_fixture(
+        tmp_path,
+        "logon-aws",
+        {"name": "Logon AWS", "version": "1.7.2", "icon": "cloud-cog"},
+        readme="# Logon AWS\n\nConteúdo canônico.",
+    )
+    (tmp_path / "catalog.json").write_text(
+        json.dumps({
+            "plugins": [{
+                "id": "logon-aws",
+                "name": "Logon AWS & Port Forwarding",
+                "version": "1.7.2",
+                "tags": ["aws", "ssm"],
+                "command": "logon-aws",
+                "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/logon-aws-1.7.2/logon-aws.zip",
+            }]
+        }),
+        encoding="utf-8",
+    )
+
+    # Sem token -> emite ::warning:: sem falhar
+    res_warn = notify_docs_sync_mod.run_readme_sync(
+        plugin_ids=["logon-aws"],
+        repo="rodrigolessadev/toolbox-plugins",
+        docs_sync_token="",
+        repo_root=tmp_path,
+    )
+    out = capsys.readouterr().out
+    assert res_warn["dispatched_count"] == 0
+    assert res_warn["results"][0]["reason"] == "missing_token"
+    assert "::warning::" in out
+
+    # Com token -> envia sync_mode='readme_source' e manifest mesclado com catalog.json
+    captured = {}
+
+    def _fake_urlopen(req, timeout=15):
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        resp = MagicMock()
+        resp.status = 204
+        resp.__enter__.return_value = resp
+        return resp
+
+    with patch.object(notify_docs_sync_mod.urllib.request, "urlopen", side_effect=_fake_urlopen):
+        res_ok = notify_docs_sync_mod.run_readme_sync(
+            plugin_ids=["logon-aws"],
+            repo="rodrigolessadev/toolbox-plugins",
+            docs_sync_token="ghp_test",
+            repo_root=tmp_path,
+        )
+
+    assert res_ok["dispatched_count"] == 1
+    assert captured["body"]["event_type"] == "plugin-docs-sync"
+    cp = captured["body"]["client_payload"]
+    assert cp["sync_mode"] == "readme_source"
+    assert cp["plugin_id"] == "logon-aws"
+    assert cp["version"] == "1.7.2"
+    assert cp["bump_type"] == "docs"
+    assert cp["release_notes"] == ""
+    assert cp["readme_markdown"] == "# Logon AWS\n\nConteúdo canônico."
+    assert cp["manifest"]["tags"] == ["aws", "ssm"]
+    assert cp["manifest"]["command"] == "logon-aws"
+
+
+def test_docs_sync_on_readme_workflow_structure_and_sha_pinning():
+    import re
+
+    wf_path = ROOT / ".github" / "workflows" / "docs-sync-on-readme.yml"
+    assert wf_path.is_file()
+    wf_text = wf_path.read_text(encoding="utf-8")
+    assert "plugins/*/README.md" in wf_text
+    assert "contents: read" in wf_text
+    assert "python scripts/notify_docs_sync.py --mode readme-source" in wf_text
+    assert "TOOLBOX_DOCS_SYNC_TOKEN" in wf_text
+
+    uses_re = re.compile(r"uses:\s*([^\s#]+)")
+    refs = uses_re.findall(wf_text)
+    assert len(refs) == 2
+    for ref in refs:
+        assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"Action não pinada por SHA em docs-sync-on-readme.yml: {ref}"

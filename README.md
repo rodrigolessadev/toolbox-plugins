@@ -4,15 +4,18 @@ Repositório oficial de plugins para o [Toolbox](https://github.com/rodrigolessa
 
 ## 📦 Catálogo Oficial de Plugins
 
+A documentação completa de uso de cada plugin é mantida exclusivamente em `plugins/<id>/README.md` (fonte única de verdade, espelhada automaticamente no site via `plugin-docs-sync`).
+
 | Plugin | ID | Ícone Lucide | Descrição |
 | :--- | :--- | :--- | :--- |
-| **Converter Data** | `converter-data` | `calendar-sync` | Conversor de data para serial Excel e formatos ISO |
-| **Logon AWS & Port Forwarding** | `logon-aws` | `cloud-cog` | Logon AWS SSO no navegador padrão e túneis SSM |
-| **Stract JSON** | `stract-json` | `scan-search` | Extrator e formatador de campos JSON |
-| **Tarefas** | `tarefas` | `check-square` | Gerenciador de tarefas com Markdown e anexos |
-| **Credenciais Temporárias** | `temp-secret` | `shield-check` | Credenciais temporárias criptografadas (AES-256-GCM + DPAPI) em pastas de evidências |
-| **Quick Chat** | `quick-chat` | `message-square-code` | Chat de comandos rápidos extensível (datas, CPF e texto) |
-| **Visualizador de Markdown** | `markdown-viewer` | `file-text` | Visualizador e editor de Markdown com abas e GFM |
+| **[Converter Data](plugins/converter-data/README.md)** | `converter-data` | `calendar-sync` | Conversor bidirecional de datas, serial Excel, Epoch Unix e ISO 8601 |
+| **[Logon AWS & Port Forwarding](plugins/logon-aws/README.md)** | `logon-aws` | `cloud-cog` | Logon AWS SSO no navegador padrão, túneis SSM e credenciais IAM RDS |
+| **[Stract JSON](plugins/stract-json/README.md)** | `stract-json` | `scan-search` | Editor e visualizador de JSON & Logs Kibana com preview somente leitura |
+| **[Visualizador de Markdown](plugins/markdown-viewer/README.md)** | `markdown-viewer` | `file-text` | Visualizador e editor de Markdown (GFM) com abas, Hot Exit e preview somente leitura |
+| **[Visualizador de Documentos](plugins/office-viewer/README.md)** | `office-viewer` | `file-spreadsheet` | Visualizador offline e somente leitura para CSV, XLS, XLSX, DOCX e DOC |
+| **[Tarefas](plugins/tarefas/README.md)** | `tarefas` | `check-square` | Gerenciador de tarefas com chat ágil, abas dinâmicas, Markdown e anexos |
+| **[Credenciais Temporárias](plugins/temp-secret/README.md)** | `temp-secret` | `shield-check` | Credenciais temporárias criptografadas (AES-256-GCM + DPAPI) em pastas de evidências |
+| **[Quick Chat](plugins/quick-chat/README.md)** | `quick-chat` | `message-square-code` | Chat de comandos rápidos extensível (datas, CPF e texto) |
 
 ---
 
@@ -62,8 +65,8 @@ pytest tests/test_plugin_<id>.py tests/test_all_plugins_integrity.py -v
 
 # 2. Execução filtrada por marcador de plugin:
 pytest -m tarefas -v
-pytest -m safe -v
-pytest -m calc_jornadas -v
+pytest -m stract_json -v
+pytest -m logon_aws -v
 
 # 3. Execução agnóstica a plataforma (recomendada para Linux/CI):
 pytest -m "not windows_only" -v

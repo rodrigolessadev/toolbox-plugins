@@ -1,0 +1,44 @@
+name: Docs Sync on Plugin README Change
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/*/README.md"
+  workflow_dispatch:
+    inputs:
+      plugin_id:
+        description: "ID do plugin (ou 'all' para sincronizar todos; vazio usa diff do commit)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sync-readme-docs:
+    name: Dispatch plugin-docs-sync (readme_source)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository (full history for diff)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Dispatch plugin-docs-sync for changed README.md files
+        env:
+          PLUGIN_ID: ${{ inputs.plugin_id }}
+          GIT_BEFORE: ${{ github.event.before }}
+          GIT_AFTER: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TOOLBOX_DOCS_SYNC_TOKEN: ${{ secrets.TOOLBOX_DOCS_SYNC_TOKEN }}
+        run: python scripts/notify_docs_sync.py --mode readme-source
