@@ -646,6 +646,120 @@ def move_path(source_path: str, dest_dir: str, root_path: str) -> dict:
         return {"success": False, "error": f"Falha ao mover '{source.name}': {exc}"}
 
 
+def _validate_relative_entry_path(raw_path: str) -> tuple[Optional[list[str]], Optional[str]]:
+    """Valida caminho relativo (simples ou aninhado, ex.: 'teste/teste.md') segmento a segmento."""
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return None, "O caminho não pode estar vazio."
+    if raw.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", raw):
+        return None, "Caminho inválido: informe um caminho relativo (não absoluto)."
+
+    parts = [p for p in re.split(r"[/\\]+", raw) if p != ""]
+    if not parts:
+        return None, "O caminho não pode estar vazio."
+    if raw.endswith(("/", "\\")):
+        # Aceita trailing slash removida, mas valida cada segmento restante normalmente
+        pass
+
+    validated: list[str] = []
+    for seg in parts:
+        err = _validate_entry_name(seg)
+        if err:
+            return None, err
+        validated.append(seg.strip())
+
+    return validated, None
+
+
+def create_file(parent_dir: str, relative_path: str, root_path: str, initial_content: str = "") -> dict:
+    """Cria um arquivo (incluindo pastas intermediárias) confinado dentro de root_path."""
+    root, parent, err = _resolve_within_root(parent_dir, root_path)
+    if err or root is None or parent is None:
+        return {"success": False, "error": err or "Pasta pai inválida."}
+    if not parent.exists() or not parent.is_dir():
+        return {"success": False, "error": "A pasta selecionada não existe ou não é um diretório."}
+
+    segments, seg_err = _validate_relative_entry_path(relative_path)
+    if seg_err or not segments:
+        return {"success": False, "error": seg_err or "Caminho inválido."}
+
+    candidate = parent.joinpath(*segments)
+    try:
+        dest = candidate.resolve()
+        dest.relative_to(root)
+    except ValueError:
+        return {"success": False, "error": "Operação bloqueada: o caminho está fora da pasta aberta no Explorador."}
+    except Exception as exc:
+        return {"success": False, "error": f"Caminho inválido: {exc}"}
+
+    if dest.exists():
+        return {"success": False, "error": f"Já existe um item em '{'/'.join(segments)}'."}
+
+    created_dirs: list[str] = []
+    cur = parent
+    for seg in segments[:-1]:
+        cur = cur / seg
+        if not cur.exists():
+            created_dirs.append(str(cur.resolve()))
+
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(initial_content or "", encoding="utf-8")
+        return {
+            "success": True,
+            "path": str(dest),
+            "name": dest.name,
+            "parent_dir": str(dest.parent),
+            "created_dirs": created_dirs,
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao criar arquivo '{dest.name}': {exc}"}
+
+
+def create_directory(parent_dir: str, relative_path: str, root_path: str) -> dict:
+    """Cria uma pasta (ou hierarquia aninhada, ex.: 'a/b/c') confinada dentro de root_path."""
+    root, parent, err = _resolve_within_root(parent_dir, root_path)
+    if err or root is None or parent is None:
+        return {"success": False, "error": err or "Pasta pai inválida."}
+    if not parent.exists() or not parent.is_dir():
+        return {"success": False, "error": "A pasta selecionada não existe ou não é um diretório."}
+
+    segments, seg_err = _validate_relative_entry_path(relative_path)
+    if seg_err or not segments:
+        return {"success": False, "error": seg_err or "Caminho inválido."}
+
+    candidate = parent.joinpath(*segments)
+    try:
+        dest = candidate.resolve()
+        dest.relative_to(root)
+    except ValueError:
+        return {"success": False, "error": "Operação bloqueada: o caminho está fora da pasta aberta no Explorador."}
+    except Exception as exc:
+        return {"success": False, "error": f"Caminho inválido: {exc}"}
+
+    if dest.exists():
+        return {"success": False, "error": f"Já existe um item em '{'/'.join(segments)}'."}
+
+    created_dirs: list[str] = []
+    cur = parent
+    for seg in segments:
+        cur = cur / seg
+        if not cur.exists():
+            created_dirs.append(str(cur.resolve()))
+
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        return {
+            "success": True,
+            "path": str(dest),
+            "name": dest.name,
+            "parent_dir": str(dest.parent),
+            "created_dirs": created_dirs,
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao criar pasta '{dest.name}': {exc}"}
+
+
 def read_clipboard_text() -> dict:
     """Lê texto da área de transferência do sistema como fallback nativo confiável."""
     if sys.platform == "win32":

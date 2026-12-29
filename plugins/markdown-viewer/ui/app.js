@@ -17,6 +17,7 @@ let globalState = {
   editorTheme: 'dracula', // 'm3' | 'dracula' | 'custom' | 'imported:<id>'
   openedFolder: '',
   sidebarSplitRatio: 0.45,
+  isExplorerCollapsed: false,
   explorerMdOnly: true,
 };
 
@@ -1016,6 +1017,7 @@ async function persistCurrentSession() {
       isTocCollapsed: globalState.isTocCollapsed,
       openedFolder: globalState.openedFolder || '',
       sidebarSplitRatio: globalState.sidebarSplitRatio || 0.45,
+      isExplorerCollapsed: Boolean(globalState.isExplorerCollapsed),
       explorerMdOnly: Boolean(globalState.explorerMdOnly),
       tabs: tabs.map(t => ({
         id: t.id,
@@ -1084,6 +1086,9 @@ async function restoreSession() {
       }
       if (typeof data.sidebarSplitRatio === 'number' && data.sidebarSplitRatio >= 0.15 && data.sidebarSplitRatio <= 0.85) {
         globalState.sidebarSplitRatio = data.sidebarSplitRatio;
+      }
+      if (typeof data.isExplorerCollapsed === 'boolean') {
+        globalState.isExplorerCollapsed = data.isExplorerCollapsed;
       }
       if (typeof data.explorerMdOnly === 'boolean') {
         globalState.explorerMdOnly = data.explorerMdOnly;
@@ -3917,9 +3922,35 @@ function applySidebarSplitRatio(ratio) {
   const safe = Math.max(0.15, Math.min(0.85, Number(ratio) || 0.45));
   globalState.sidebarSplitRatio = safe;
   const explorerPane = document.getElementById('fileExplorerPane');
-  if (explorerPane && !explorerPane.classList.contains('hidden')) {
+  if (explorerPane && !explorerPane.classList.contains('hidden') && !globalState.isExplorerCollapsed) {
     explorerPane.style.height = `${Math.round(safe * 100)}%`;
   }
+}
+
+function applyExplorerCollapseState() {
+  const pane = document.getElementById('fileExplorerPane');
+  const splitter = document.getElementById('sidebarSplitter');
+  const btn = document.getElementById('btnToggleExplorer');
+  const icon = document.getElementById('explorerIconToggle');
+  const hasFolder = Boolean(globalState.openedFolder);
+  const collapsed = Boolean(globalState.isExplorerCollapsed);
+
+  if (pane) pane.classList.toggle('explorer-collapsed', collapsed);
+  if (splitter) splitter.classList.toggle('hidden', !hasFolder || collapsed);
+  if (btn) btn.setAttribute('aria-expanded', String(!collapsed));
+  if (icon) {
+    icon.setAttribute('data-icon', collapsed ? 'chevron-right' : 'chevron-down');
+    if (window.renderIcons && btn) window.renderIcons(btn);
+  }
+  if (hasFolder && !collapsed) {
+    applySidebarSplitRatio(globalState.sidebarSplitRatio);
+  }
+}
+
+function toggleExplorerCollapse() {
+  globalState.isExplorerCollapsed = !globalState.isExplorerCollapsed;
+  applyExplorerCollapseState();
+  scheduleSessionSave(150);
 }
 
 function updateExplorerVisibility() {
@@ -3927,10 +3958,8 @@ function updateExplorerVisibility() {
   const splitter = document.getElementById('sidebarSplitter');
   const hasFolder = Boolean(globalState.openedFolder);
   if (pane) pane.classList.toggle('hidden', !hasFolder);
-  if (splitter) splitter.classList.toggle('hidden', !hasFolder);
-  if (hasFolder) {
-    applySidebarSplitRatio(globalState.sidebarSplitRatio);
-  }
+  if (splitter) splitter.classList.toggle('hidden', !hasFolder || Boolean(globalState.isExplorerCollapsed));
+  applyExplorerCollapseState();
   const mdBtn = document.getElementById('btnToggleMdOnly');
   if (mdBtn) {
     mdBtn.classList.toggle('is-active', Boolean(globalState.explorerMdOnly));
@@ -4080,6 +4109,10 @@ function renderFileTree() {
 
   const buildActionButtons = (itemPath, itemName, isDir) => (
     `<span class="file-tree-actions">` +
+      (isDir
+        ? `<button type="button" class="file-tree-action-btn" data-explorer-action="create-file" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="1" title="Novo Arquivo nesta pasta"><span data-icon="file-plus"></span></button>` +
+          `<button type="button" class="file-tree-action-btn" data-explorer-action="create-dir" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="1" title="Nova Pasta aqui"><span data-icon="folder-plus"></span></button>`
+        : '') +
       `<button type="button" class="file-tree-action-btn" data-explorer-action="rename" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="${isDir ? '1' : '0'}" title="Renomear"><span data-icon="edit-3"></span></button>` +
       `<button type="button" class="file-tree-action-btn" data-explorer-action="move" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="${isDir ? '1' : '0'}" title="Mover"><span data-icon="corner-down-right"></span></button>` +
       `<button type="button" class="file-tree-action-btn file-tree-action-btn--danger" data-explorer-action="delete" data-target-path="${escapeHtml(itemPath)}" data-target-name="${escapeHtml(itemName)}" data-target-is-dir="${isDir ? '1' : '0'}" title="Apagar"><span data-icon="trash-2"></span></button>` +
@@ -4160,14 +4193,19 @@ function renderFileTree() {
   };
 
   container.oncontextmenu = (e) => {
-    const row = e.target.closest('.file-tree-row');
-    if (!row) return;
     e.preventDefault();
     e.stopPropagation();
+    const row = e.target.closest('.file-tree-row');
+    if (!row) {
+      if (!globalState.openedFolder) return;
+      explorerContextTarget = { path: globalState.openedFolder, name: '', isDir: true, isEmptyArea: true };
+      openExplorerContextMenu(e.clientX, e.clientY);
+      return;
+    }
     const isDir = row.getAttribute('data-item-is-dir') === '1';
     const path = isDir ? row.getAttribute('data-dir-path') : row.getAttribute('data-file-path');
     const name = row.getAttribute('data-item-name') || '';
-    explorerContextTarget = { path, name, isDir };
+    explorerContextTarget = { path, name, isDir, isEmptyArea: false };
     openExplorerContextMenu(e.clientX, e.clientY);
   };
 
@@ -4175,12 +4213,28 @@ function renderFileTree() {
 }
 
 let explorerContextTarget = null;
+let explorerCreateState = { kind: 'file', parentDir: '' };
+
+function _resolveParentDirFromPath(target) {
+  const rootPath = globalState.openedFolder || '';
+  if (!target || !target.path || target.isEmptyArea) return rootPath;
+  if (target.isDir) return target.path;
+  const normalized = String(target.path).replace(/[\\/]+$/, '');
+  const idx = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
+  if (idx <= 0) return rootPath;
+  return normalized.slice(0, idx);
+}
 
 function openExplorerContextMenu(x, y) {
   dismissAllContextMenus();
   hideReaderSelectionToolbar();
   const menu = document.getElementById('explorerContextMenu');
   if (!menu) return;
+  const manageSection = document.getElementById('explorerCtxManageSection');
+  if (manageSection) {
+    const showManage = Boolean(explorerContextTarget && !explorerContextTarget.isEmptyArea && explorerContextTarget.path);
+    manageSection.style.display = showManage ? 'block' : 'none';
+  }
   positionContextMenu(menu, x, y);
   if (window.renderIcons) window.renderIcons(menu);
 }
@@ -4188,15 +4242,120 @@ function openExplorerContextMenu(x, y) {
 function handleExplorerContextAction(action) {
   const target = explorerContextTarget;
   dismissAllContextMenus();
+  if (action === 'create-file' || action === 'create-dir') {
+    const parentDir = _resolveParentDirFromPath(target);
+    openExplorerCreateModal(action === 'create-file' ? 'file' : 'dir', parentDir);
+    return;
+  }
   if (!target || !target.path) return;
   triggerExplorerAction(action, target);
 }
 
 function triggerExplorerAction(action, target) {
   explorerContextTarget = target;
-  if (action === 'rename') openExplorerRenameModal(target);
-  else if (action === 'move') openExplorerMoveModal(target);
-  else if (action === 'delete') openExplorerDeleteModal(target);
+  if (action === 'create-file') {
+    openExplorerCreateModal('file', _resolveParentDirFromPath(target));
+  } else if (action === 'create-dir') {
+    openExplorerCreateModal('dir', _resolveParentDirFromPath(target));
+  } else if (action === 'rename') {
+    openExplorerRenameModal(target);
+  } else if (action === 'move') {
+    openExplorerMoveModal(target);
+  } else if (action === 'delete') {
+    openExplorerDeleteModal(target);
+  }
+}
+
+function openExplorerCreateModal(kind, parentDir = '') {
+  if (!globalState.openedFolder) {
+    showToast('Abra uma pasta no Explorador primeiro.');
+    return;
+  }
+  const safeKind = kind === 'dir' ? 'dir' : 'file';
+  const resolvedParent = parentDir || globalState.openedFolder;
+  explorerCreateState = { kind: safeKind, parentDir: resolvedParent };
+
+  const modal = document.getElementById('modalExplorerCreate');
+  const titleEl = document.getElementById('explorerCreateTitle');
+  const labelEl = document.getElementById('explorerCreateLabel');
+  const input = document.getElementById('explorerCreateInput');
+  if (!modal || !input) return;
+
+  if (titleEl) {
+    titleEl.innerHTML = safeKind === 'dir'
+      ? '<span data-icon="folder-plus"></span> Nova Pasta'
+      : '<span data-icon="file-plus"></span> Novo Arquivo';
+  }
+  if (labelEl) {
+    const shortParent = resolvedParent.split(/[\\/]/).filter(Boolean).pop() || resolvedParent;
+    labelEl.textContent = safeKind === 'dir'
+      ? `Criar pasta em "${shortParent}" (suporta caminhos como a/b/c):`
+      : `Criar arquivo em "${shortParent}" (suporta caminhos como teste/teste.md):`;
+  }
+  input.placeholder = safeKind === 'dir' ? 'Ex.: docs ou docs/subpasta' : 'Ex.: nota.md ou teste/teste.md';
+  input.value = '';
+  input.onkeydown = (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      confirmExplorerCreate();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeExplorerCreateModal();
+    }
+  };
+
+  modal.style.display = 'flex';
+  input.focus();
+  if (window.renderIcons) window.renderIcons(modal);
+}
+
+function closeExplorerCreateModal() {
+  const modal = document.getElementById('modalExplorerCreate');
+  if (modal) modal.style.display = 'none';
+}
+
+async function confirmExplorerCreate() {
+  const input = document.getElementById('explorerCreateInput');
+  if (!input) return;
+  const relPath = input.value.trim();
+  if (!relPath) {
+    showToast('Informe um nome ou caminho relativo.');
+    return;
+  }
+  const { kind, parentDir } = explorerCreateState;
+  const rootPath = globalState.openedFolder || '';
+  if (!window.pywebview || !window.pywebview.api) return;
+
+  try {
+    const res = kind === 'dir'
+      ? await window.pywebview.api.create_directory(parentDir, relPath, rootPath)
+      : await window.pywebview.api.create_file(parentDir, relPath, rootPath, '');
+    if (res && res.success) {
+      closeExplorerCreateModal();
+      if (parentDir) explorerExpandedDirs.add(parentDir);
+      if (Array.isArray(res.created_dirs)) {
+        res.created_dirs.forEach((d) => explorerExpandedDirs.add(d));
+      }
+      if (kind === 'dir' && res.path) explorerExpandedDirs.add(res.path);
+      if (globalState.isExplorerCollapsed) {
+        globalState.isExplorerCollapsed = false;
+        applyExplorerCollapseState();
+      }
+      await refreshExplorerFolder();
+      if (kind === 'file' && res.path) {
+        openOrFocusFile(res.name || 'sem-titulo.md', res.path, '', Date.now());
+        showToast(`Arquivo criado: ${res.name}`);
+      } else {
+        showToast(`Pasta criada: ${res.name}`);
+      }
+    } else {
+      showToast((res && res.error) || 'Falha ao criar item.');
+    }
+  } catch (err) {
+    console.error('Erro ao criar item no Explorador:', err);
+    logPluginEvent('ERROR', 'markdown-viewer.explorer', `Erro ao criar item: ${err && err.message ? err.message : err}`);
+    showToast('Erro ao criar item no Explorador.');
+  }
 }
 
 function _normalizePathCmp(p) {
@@ -5149,6 +5308,10 @@ window.decorateSemanticCallouts = decorateSemanticCallouts;
 window.CODE_BLOCK_LANGUAGES = CODE_BLOCK_LANGUAGES;
 window.readClipboardTextWithFallback = readClipboardTextWithFallback;
 window.handleExplorerContextAction = handleExplorerContextAction;
+window.toggleExplorerCollapse = toggleExplorerCollapse;
+window.openExplorerCreateModal = openExplorerCreateModal;
+window.closeExplorerCreateModal = closeExplorerCreateModal;
+window.confirmExplorerCreate = confirmExplorerCreate;
 window.openExplorerRenameModal = openExplorerRenameModal;
 window.closeExplorerRenameModal = closeExplorerRenameModal;
 window.confirmExplorerRename = confirmExplorerRename;
