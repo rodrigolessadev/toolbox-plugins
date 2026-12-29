@@ -1,247 +1,435 @@
 <!DOCTYPE html>
 <html lang="pt-BR" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Stract JSON — Toolbox</title>
-  <link rel="stylesheet" href="toolbox-theme.css">
-  <link rel="stylesheet" href="style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stract JSON</title>
+  <link rel="stylesheet" href="toolbox-theme.css" />
+  <link rel="stylesheet" href="style.css" />
 </head>
-<body>
-  <div class="app-container">
-    <!-- Header M3 -->
-    <header class="header">
-      <div style="display: flex; align-items: center; gap: 8px;">
-        <span class="plugin-header-icon" data-icon="scan-search"></span>
-        <h1 class="header-title">Stract JSON</h1>
-        <span class="badge badge-accent">Material 3</span>
-      </div>
-      <p class="header-desc">
-        Extração, detecção e formatação de estruturas JSON embutidas em logs, mensagens ou textos brutos.
-      </p>
-    </header>
+<body class="layout-split">
+  <!-- Barra de ferramentas superior -->
+  <header class="app-toolbar" role="banner">
+    <div class="toolbar-brand">
+      <button id="btnToggleSidebar" class="icon-btn" type="button" title="Mostrar/Ocultar Explorador" aria-label="Mostrar ou ocultar explorador">
+        <span class="icon-sm" data-icon="panel-left"></span>
+      </button>
+      <span class="brand-icon" data-icon="code"></span>
+      <span class="brand-name">Stract JSON</span>
+      <span id="pluginVersionBadge" class="version-badge">v1.2.0</span>
+    </div>
 
-    <!-- Card: Entrada de Texto e Filtro -->
-    <div class="card">
-      <div style="display: flex; justify-content: space-between; align-items: center;">
-        <div class="card-title"><span data-icon="zap"></span> Texto / Log de Origem</div>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="clearAll()" title="Limpar campos">
-          <span data-icon="trash"></span> Limpar
+    <div class="toolbar-group toolbar-actions" role="group" aria-label="Ações de arquivo e JSON">
+      <button id="btnNewFile" class="tb-btn" type="button" title="Nova aba (Ctrl+N / Ctrl+T)">
+        <span class="icon-sm" data-icon="file-plus"></span>
+        <span>Novo</span>
+      </button>
+      <button id="btnOpenFile" class="tb-btn" type="button" title="Abrir arquivo (Ctrl+O)">
+        <span class="icon-sm" data-icon="folder-open"></span>
+        <span>Abrir</span>
+      </button>
+      <button id="btnOpenFolder" class="tb-btn" type="button" title="Abrir pasta no Explorador">
+        <span class="icon-sm" data-icon="folder"></span>
+        <span>Pasta</span>
+      </button>
+      <button id="btnSaveFile" class="tb-btn" type="button" title="Salvar arquivo (Ctrl+S)">
+        <span class="icon-sm" data-icon="save"></span>
+        <span>Salvar</span>
+      </button>
+
+      <span class="toolbar-sep" aria-hidden="true"></span>
+
+      <button id="btnFormat2" class="tb-btn" type="button" title="Formatar JSON com 2 espaços">
+        <span class="icon-sm" data-icon="code-2"></span>
+        <span>Formatar 2</span>
+      </button>
+      <button id="btnFormat4" class="tb-btn" type="button" title="Formatar JSON com 4 espaços">
+        <span>4 esp.</span>
+      </button>
+      <button id="btnMinify" class="tb-btn" type="button" title="Minificar JSON">
+        <span class="icon-sm" data-icon="minus"></span>
+        <span>Minificar</span>
+      </button>
+      <button id="btnExtractToTab" class="tb-btn tb-btn-accent" type="button" title="Extrair JSON(s) detectados para uma nova aba">
+        <span class="icon-sm" data-icon="zap"></span>
+        <span>Extrair → Nova Aba</span>
+      </button>
+    </div>
+
+    <div class="toolbar-group toolbar-right">
+      <div class="mode-switcher" role="group" aria-label="Modo de exibição">
+        <button id="btnModeSplit" class="mode-btn active" type="button" data-mode="split" title="Modo dividido (Editor + Leitor)">
+          <span class="icon-sm" data-icon="columns"></span>
+          <span>Dividido</span>
+        </button>
+        <button id="btnModeReader" class="mode-btn" type="button" data-mode="reader" title="Somente Leitor JSON &amp; Kibana">
+          <span class="icon-sm" data-icon="eye"></span>
+          <span>Leitor</span>
+        </button>
+        <button id="btnModeEditor" class="mode-btn" type="button" data-mode="editor" title="Somente Editor">
+          <span class="icon-sm" data-icon="edit-3"></span>
+          <span>Editor</span>
         </button>
       </div>
 
-      <textarea
-        id="rawInput"
-        class="json-input-area"
-        placeholder="Cole aqui o log, payload ou texto com estruturas JSON embutidas..."
-        autofocus
-      ></textarea>
-
-      <div class="filter-row">
-        <div style="flex: 1; display: flex; flex-direction: column; gap: 4px;">
-          <label class="form-label" for="targetField">Campo Específico <span style="opacity: 0.5; font-weight: 400;">(opcional — ex: id, token, error, payload)</span></label>
-          <input
-            type="text"
-            id="targetField"
-            class="input input-mono"
-            placeholder="Deixe em branco para extrair a estrutura completa..."
-            onkeydown="if(event.key === 'Enter') handleExtract()"
-          />
-        </div>
-        <div style="align-self: flex-end;">
-          <button type="button" class="btn btn-primary" id="btnExtract" onclick="handleExtract()">
-            <span data-icon="scan-search"></span> Extrair JSON
-          </button>
-        </div>
-      </div>
+      <button id="btnToggleAppTheme" class="icon-btn" type="button" title="Alternar tema Claro/Escuro" aria-label="Alternar tema claro ou escuro">
+        <span id="appThemeIcon" class="icon-sm" data-icon="sun"></span>
+      </button>
     </div>
+  </header>
 
-    <!-- Card: Resultados Extraídos -->
-    <div class="card" style="flex: 1; display: flex; flex-direction: column; overflow: hidden;">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-        <div class="card-title">
-          <span data-icon="check"></span> Estruturas Extraídas
-        </div>
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <span id="resultCountBadge" class="badge badge-muted">0 itens</span>
-          <button type="button" class="btn btn-secondary btn-sm" id="btnCopyAll" style="display: none;" onclick="copyAllResults()">
-            <span data-icon="copy"></span> Copiar Todos
+  <!-- Barra de abas -->
+  <nav class="tabs-bar" aria-label="Abas abertas">
+    <div id="tabsList" class="tabs-list" role="tablist"></div>
+    <button id="btnNewTab" class="tab-add-btn" type="button" title="Nova aba (Ctrl+T)" aria-label="Nova aba">
+      <span class="icon-sm" data-icon="plus"></span>
+    </button>
+  </nav>
+
+  <!-- Workspace principal -->
+  <main id="workspace" class="workspace">
+    <!-- Barra lateral: Explorador de arquivos -->
+    <aside id="fileExplorerPane" class="explorer-sidebar" aria-label="Explorador de arquivos">
+      <div class="explorer-header">
+        <button id="btnToggleExplorer" class="explorer-title-btn" type="button" title="Recolher/Expandir arquivos">
+          <span id="explorerChevron" class="icon-sm" data-icon="chevron-down"></span>
+          <span id="explorerFolderTitle" class="explorer-folder-title">Explorador</span>
+        </button>
+        <div class="explorer-header-actions">
+          <button id="btnNewExplorerFile" class="icon-btn-xs" type="button" title="Novo arquivo (suporta subpastas, ex.: logs/erro.json)">
+            <span class="icon-sm" data-icon="file-plus"></span>
+          </button>
+          <button id="btnNewExplorerDir" class="icon-btn-xs" type="button" title="Nova pasta (suporta aninhada, ex.: a/b/c)">
+            <span class="icon-sm" data-icon="folder-plus"></span>
+          </button>
+          <button id="btnToggleJsonOnly" class="chip-toggle active" type="button" title="Alternar entre apenas .json/.ndjson/.jsonl e todos os arquivos de texto">
+            .json
+          </button>
+          <button id="btnRefreshExplorer" class="icon-btn-xs" type="button" title="Atualizar lista de arquivos">
+            <span class="icon-sm" data-icon="refresh-cw"></span>
+          </button>
+          <button id="btnCloseExplorer" class="icon-btn-xs" type="button" title="Fechar barra lateral">
+            <span class="icon-sm" data-icon="panel-left-close"></span>
           </button>
         </div>
       </div>
 
-      <div id="resultsContainer" style="flex: 1; overflow-y: auto; padding-right: 4px;">
-        <div class="empty-state">
-          <span data-icon="info" style="color: var(--accent-hover); transform: scale(1.4);"></span>
-          <span>Cole um texto ou log acima e clique em <strong>Extrair JSON</strong> para visualizar os blocos estruturados.</span>
+      <div class="explorer-body">
+        <div class="explorer-filter-wrap">
+          <span class="explorer-filter-icon" data-icon="search"></span>
+          <input id="explorerFilterInput" class="explorer-filter-input" type="text" placeholder="Filtrar arquivos..." autocomplete="off" />
         </div>
+        <div id="fileTreeList" class="file-tree-list" role="tree" tabindex="0"></div>
+      </div>
+    </aside>
+
+    <!-- Splitter da sidebar -->
+    <div id="sidebarSplitter" class="splitter splitter-vertical" role="separator" aria-orientation="vertical" title="Redimensionar Explorador"></div>
+
+    <!-- Área de conteúdo (Editor + Leitor) -->
+    <section id="contentArea" class="content-area">
+      <!-- Painel do Editor -->
+      <section id="editorPane" class="pane editor-pane" aria-label="Editor JSON">
+        <div class="pane-header">
+          <div class="pane-title-group">
+            <span class="pane-title">Editor</span>
+            <span id="editorActiveFileLabel" class="pane-subtitle">sem-titulo.json</span>
+          </div>
+          <div class="pane-controls">
+            <label class="theme-select-label" for="editorThemeSelect">Tema:</label>
+            <select id="editorThemeSelect" class="compact-select" aria-label="Tema do editor e sintaxe">
+              <option value="m3">Padrão M3</option>
+              <option value="dracula">Dracula</option>
+              <option value="custom">Customizado</option>
+            </select>
+            <button id="btnOpenThemeModal" class="tb-btn tb-btn-xs" type="button" title="Personalizar cores e importar/exportar temas compartilhados">
+              <span class="icon-sm" data-icon="settings"></span>
+              <span>Cores</span>
+            </button>
+          </div>
+        </div>
+
+        <button id="jsonErrorBanner" class="error-banner hidden" type="button" title="Clique para ir até a linha e coluna do erro">
+          <div class="error-banner-head">
+            <span class="icon-sm" data-icon="alert-circle"></span>
+            <span id="jsonErrorTitle" class="error-banner-title">Erro de sintaxe JSON</span>
+            <span class="error-banner-hint">Clique para ir ao erro</span>
+          </div>
+          <pre id="jsonErrorSnippet" class="error-banner-snippet"></pre>
+        </button>
+
+        <div class="editor-scroll-wrap">
+          <div id="editorGutter" class="editor-gutter" aria-hidden="true">1</div>
+          <textarea
+            id="editorTextarea"
+            class="editor-textarea"
+            spellcheck="false"
+            wrap="off"
+            placeholder="Cole um JSON válido, uma linha/log do Kibana (com \n, \&quot; ou JSON aninhado) ou abra um arquivo..."
+            aria-label="Conteúdo JSON ou log"
+          ></textarea>
+        </div>
+      </section>
+
+      <!-- Splitter Editor / Leitor -->
+      <div id="paneSplitter" class="splitter splitter-vertical" role="separator" aria-orientation="vertical" title="Redimensionar Editor e Leitor"></div>
+
+      <!-- Painel do Leitor Inteligente -->
+      <section id="readerPane" class="pane reader-pane" aria-label="Leitor JSON e Logs Kibana">
+        <div class="pane-header reader-header">
+          <div class="pane-title-group">
+            <span class="pane-title">Leitor Inteligente</span>
+            <span id="readerModeBadge" class="reader-mode-badge">Aguardando</span>
+          </div>
+          <div class="pane-controls reader-controls">
+            <button id="btnExpandAllTree" class="tb-btn tb-btn-xs" type="button" title="Expandir todos os nós da árvore">Expandir</button>
+            <button id="btnCollapseAllTree" class="tb-btn tb-btn-xs" type="button" title="Recolher nós internos">Recolher</button>
+          </div>
+        </div>
+
+        <div class="reader-filter-bar">
+          <div class="reader-filter-input-wrap">
+            <span class="reader-filter-icon" data-icon="filter"></span>
+            <input
+              id="readerFieldFilter"
+              class="reader-filter-input"
+              type="text"
+              placeholder="Campo específico (opcional, ex.: message, contextId, id)"
+              autocomplete="off"
+            />
+          </div>
+          <button id="btnCopyAllReader" class="tb-btn tb-btn-xs" type="button" title="Copiar todos os itens exibidos">
+            <span class="icon-sm" data-icon="copy"></span>
+            <span>Copiar Todos</span>
+          </button>
+          <button id="btnExtractReaderToTab" class="tb-btn tb-btn-xs" type="button" title="Enviar resultado extraído/filtrado para uma nova aba">
+            <span class="icon-sm" data-icon="external"></span>
+            <span>Nova Aba</span>
+          </button>
+        </div>
+
+        <div id="kibanaMetaBar" class="kibana-meta-bar hidden" aria-label="Metadados Kibana detectados"></div>
+
+        <div id="readerContent" class="reader-content">
+          <div class="reader-empty">
+            <span class="reader-empty-icon" data-icon="code"></span>
+            <p>Cole um JSON, log misto do Kibana ou string escapada no Editor.</p>
+            <p class="reader-empty-sub">Strings com <code>\n</code>, <code>\t</code>, <code>\&quot;</code> e JSONs stringificados aninhados serão expandidos automaticamente sem alterar o bruto.</p>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- Barra de status -->
+  <footer class="status-bar" role="contentinfo">
+    <div class="status-left">
+      <span id="statJsonStatus" class="status-pill status-neutral">Vazio</span>
+      <span id="statCursor" class="status-item">Ln 1, Col 1</span>
+      <span id="statLines" class="status-item">1 linha</span>
+      <span id="statChars" class="status-item">0 chars</span>
+    </div>
+    <div class="status-right">
+      <span id="statTabInfo" class="status-item"></span>
+      <span class="status-item">UTF-8</span>
+    </div>
+  </footer>
+
+  <!-- Overlay de Drag & Drop -->
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-overlay-card">
+      <span class="icon-lg" data-icon="upload"></span>
+      <strong>Solte arquivos .json, .log ou .txt para abrir</strong>
+    </div>
+  </div>
+
+  <!-- Menu de contexto das Abas -->
+  <div id="tabContextMenu" class="context-menu hidden" role="menu">
+    <button class="ctx-item" type="button" data-action="save">
+      <span class="icon-sm" data-icon="save"></span><span>Salvar</span>
+    </button>
+    <button class="ctx-item" type="button" data-action="save-as">
+      <span class="icon-sm" data-icon="download"></span><span>Salvar Como...</span>
+    </button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item" type="button" data-action="close">
+      <span class="icon-sm" data-icon="x"></span><span>Fechar</span>
+    </button>
+    <button class="ctx-item" type="button" data-action="close-others">
+      <span>Fechar outras</span>
+    </button>
+    <button class="ctx-item" type="button" data-action="close-right">
+      <span>Fechar à direita</span>
+    </button>
+    <button class="ctx-item ctx-danger" type="button" data-action="close-all">
+      <span class="icon-sm" data-icon="trash-2"></span><span>Fechar todas</span>
+    </button>
+  </div>
+
+  <!-- Menu de contexto do Explorador -->
+  <div id="explorerContextMenu" class="context-menu hidden" role="menu">
+    <button class="ctx-item" type="button" data-action="create-file">
+      <span class="icon-sm" data-icon="file-plus"></span><span>Novo arquivo...</span>
+    </button>
+    <button class="ctx-item" type="button" data-action="create-dir">
+      <span class="icon-sm" data-icon="folder-plus"></span><span>Nova pasta...</span>
+    </button>
+    <div id="explorerCtxManageSection">
+      <div class="ctx-sep"></div>
+      <button class="ctx-item" type="button" data-action="rename">
+        <span class="icon-sm" data-icon="edit"></span><span>Renomear...</span>
+      </button>
+      <button class="ctx-item" type="button" data-action="move">
+        <span class="icon-sm" data-icon="corner-down-right"></span><span>Mover para...</span>
+      </button>
+      <button class="ctx-item ctx-danger" type="button" data-action="delete">
+        <span class="icon-sm" data-icon="trash-2"></span><span>Excluir...</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Modal: Confirmar fechamento de aba suja -->
+  <div id="modalCloseConfirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalCloseTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="icon-md text-warning" data-icon="alert-triangle"></span>
+        <h2 id="modalCloseTitle">Alterações não salvas</h2>
+      </div>
+      <p id="modalCloseText" class="modal-text">Deseja salvar as alterações antes de fechar esta aba?</p>
+      <div class="modal-actions">
+        <button id="btnCloseCancel" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="btnCloseDiscard" class="btn btn-danger" type="button">Descartar</button>
+        <button id="btnCloseSave" class="btn btn-primary" type="button">Salvar e Fechar</button>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast" style="display: none;">
-    <span data-icon="check" style="color: var(--success);"></span>
-    <span id="toastMsg">Copiado!</span>
+  <!-- Modal: Criar arquivo ou pasta no Explorador -->
+  <div id="modalExplorerCreate" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalCreateTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="icon-md" data-icon="file-plus"></span>
+        <h2 id="modalCreateTitle">Novo arquivo</h2>
+      </div>
+      <div class="form-group">
+        <label id="modalCreateLabel" class="form-label" for="explorerCreateInput">Caminho relativo (ex.: logs/erro.json)</label>
+        <input id="explorerCreateInput" class="input input-mono" type="text" autocomplete="off" />
+        <span id="modalCreateParentHint" class="modal-hint"></span>
+      </div>
+      <div class="modal-actions">
+        <button id="btnCreateCancel" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="btnCreateConfirm" class="btn btn-primary" type="button">Criar</button>
+      </div>
+    </div>
   </div>
+
+  <!-- Modal: Renomear item no Explorador -->
+  <div id="modalExplorerRename" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalRenameTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="icon-md" data-icon="edit"></span>
+        <h2 id="modalRenameTitle">Renomear</h2>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="explorerRenameInput">Novo nome</label>
+        <input id="explorerRenameInput" class="input input-mono" type="text" autocomplete="off" />
+      </div>
+      <div class="modal-actions">
+        <button id="btnRenameCancel" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="btnRenameConfirm" class="btn btn-primary" type="button">Renomear</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Mover item no Explorador -->
+  <div id="modalExplorerMove" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalMoveTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="icon-md" data-icon="corner-down-right"></span>
+        <h2 id="modalMoveTitle">Mover para...</h2>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="explorerMoveSelect">Pasta de destino</label>
+        <select id="explorerMoveSelect" class="input input-mono"></select>
+      </div>
+      <div class="modal-actions">
+        <button id="btnMoveCancel" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="btnMoveConfirm" class="btn btn-primary" type="button">Mover</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirmar exclusão no Explorador -->
+  <div id="modalExplorerDelete" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalDeleteTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <span class="icon-md text-danger" data-icon="trash-2"></span>
+        <h2 id="modalDeleteTitle">Confirmar exclusão</h2>
+      </div>
+      <p id="modalDeleteText" class="modal-text">Esta ação removerá o item do disco permanentemente.</p>
+      <div class="modal-actions">
+        <button id="btnDeleteCancel" class="btn btn-secondary" type="button">Cancelar</button>
+        <button id="btnDeleteConfirm" class="btn btn-danger" type="button">Excluir</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Personalização & Temas Compartilhados (editor_themes) -->
+  <div id="modalEditorTheme" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalThemeTitle">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header modal-header-spread">
+        <div class="modal-title-inline">
+          <span class="icon-md" data-icon="settings"></span>
+          <h2 id="modalThemeTitle">Cores &amp; Temas Compartilhados</h2>
+        </div>
+        <button id="btnThemeClose" class="icon-btn-xs" type="button" aria-label="Fechar modal de temas">
+          <span class="icon-sm" data-icon="x"></span>
+        </button>
+      </div>
+
+      <p class="modal-hint">Temas salvos são compartilhados em <code>editor_themes/</code> (com descoberta somente-leitura do Markdown Viewer).</p>
+
+      <div class="theme-colors-grid">
+        <label class="color-field"><span>Fundo</span><input type="color" data-color-key="bg" /></label>
+        <label class="color-field"><span>Texto</span><input type="color" data-color-key="fg" /></label>
+        <label class="color-field"><span>Gutter / Linha</span><input type="color" data-color-key="gutter" /></label>
+        <label class="color-field"><span>Chaves JSON</span><input type="color" data-color-key="key" /></label>
+        <label class="color-field"><span>Strings</span><input type="color" data-color-key="string" /></label>
+        <label class="color-field"><span>Números</span><input type="color" data-color-key="number" /></label>
+        <label class="color-field"><span>Booleanos</span><input type="color" data-color-key="boolean" /></label>
+        <label class="color-field"><span>Null</span><input type="color" data-color-key="null" /></label>
+        <label class="color-field"><span>Pontuação</span><input type="color" data-color-key="punct" /></label>
+        <label class="color-field"><span>Cursor / Acento</span><input type="color" data-color-key="accent" /></label>
+      </div>
+
+      <div class="theme-import-row">
+        <button id="btnImportThemeFile" class="btn btn-secondary btn-sm" type="button">
+          <span class="icon-sm" data-icon="upload"></span>
+          <span>Importar JSON / VS Code</span>
+        </button>
+        <input id="themeFileInput" type="file" accept=".json,.jsonc" class="hidden" />
+        <button id="btnExportThemeFile" class="btn btn-secondary btn-sm" type="button">
+          <span class="icon-sm" data-icon="download"></span>
+          <span>Exportar JSON</span>
+        </button>
+        <button id="btnSaveCustomTheme" class="btn btn-primary btn-sm" type="button">
+          <span class="icon-sm" data-icon="save"></span>
+          <span>Salvar Tema</span>
+        </button>
+        <button id="btnResetCustomTheme" class="btn btn-secondary btn-sm" type="button">Restaurar Padrão</button>
+      </div>
+
+      <div class="saved-themes-section">
+        <div class="form-label">Temas salvos / compartilhados</div>
+        <div id="savedThemesList" class="saved-themes-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="icons.js"></script>
-  <script>
-    let extractedItems = [];
-
-    function showToast(msg) {
-      const toast = document.getElementById('toast');
-      const toastMsg = document.getElementById('toastMsg');
-      toastMsg.textContent = msg;
-      toast.style.display = 'flex';
-      if (window.renderIcons) window.renderIcons();
-      clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => {
-        toast.style.display = 'none';
-      }, 2200);
-    }
-
-    function clearAll() {
-      document.getElementById('rawInput').value = '';
-      document.getElementById('targetField').value = '';
-      extractedItems = [];
-      document.getElementById('resultCountBadge').textContent = '0 itens';
-      document.getElementById('resultCountBadge').className = 'badge badge-muted';
-      document.getElementById('btnCopyAll').style.display = 'none';
-      document.getElementById('resultsContainer').innerHTML = `
-        <div class="empty-state">
-          <span data-icon="info" style="color: var(--accent-hover); transform: scale(1.4);"></span>
-          <span>Cole um texto ou log acima e clique em <strong>Extrair JSON</strong> para visualizar os blocos estruturados.</span>
-        </div>
-      `;
-      if (window.renderIcons) window.renderIcons();
-    }
-
-    async function handleExtract() {
-      const rawText = document.getElementById('rawInput').value.trim();
-      const targetField = document.getElementById('targetField').value.trim();
-
-      if (!rawText) {
-        showToast('Insira um texto para extração.');
-        return;
-      }
-
-      const container = document.getElementById('resultsContainer');
-      container.innerHTML = `
-        <div class="empty-state">
-          <span data-icon="refresh" style="animation: spin 1s infinite linear;"></span>
-          <span>Analisando e extraindo blocos JSON...</span>
-        </div>
-      `;
-      if (window.renderIcons) window.renderIcons();
-
-      try {
-        let res = null;
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.extract_json) {
-          res = await window.pywebview.api.extract_json(rawText, targetField);
-        }
-
-        if (res && res.success) {
-          extractedItems = res.items || [];
-          renderResults(extractedItems, targetField);
-        } else {
-          container.innerHTML = `<div style="color: var(--danger); padding: 16px;">${res?.message || 'Nenhum JSON detectado.'}</div>`;
-          document.getElementById('resultCountBadge').textContent = '0 itens';
-          document.getElementById('resultCountBadge').className = 'badge badge-danger';
-          document.getElementById('btnCopyAll').style.display = 'none';
-        }
-      } catch (err) {
-        container.innerHTML = `<div style="color: var(--danger); padding: 16px;">Erro: ${err}</div>`;
-      }
-    }
-
-    function renderResults(items, targetField) {
-      const container = document.getElementById('resultsContainer');
-      const badge = document.getElementById('resultCountBadge');
-      const btnCopyAll = document.getElementById('btnCopyAll');
-
-      badge.textContent = `${items.length} ${items.length === 1 ? 'item' : 'itens'}`;
-      badge.className = items.length > 0 ? 'badge badge-accent' : 'badge badge-muted';
-      btnCopyAll.style.display = items.length > 0 ? 'inline-flex' : 'none';
-
-      if (!items.length) {
-        container.innerHTML = `
-          <div class="empty-state">
-            <span data-icon="alert" style="color: var(--warning);"></span>
-            <span>Nenhum bloco JSON ou campo correspondente foi encontrado.</span>
-          </div>
-        `;
-        if (window.renderIcons) window.renderIcons();
-        return;
-      }
-
-      container.innerHTML = items.map((item, idx) => {
-        const itemStr = typeof item === 'object' ? JSON.stringify(item, null, 2) : String(item);
-        const safeAttr = itemStr.replace(/"/g, '&quot;');
-        return `
-          <div class="result-card">
-            <div class="result-header">
-              <span class="badge badge-muted">Bloco #${idx + 1}${targetField ? ' · ' + escapeHtml(targetField) : ''}</span>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="copyItemText(this, '${safeAttr}')">
-                <span data-icon="copy"></span> Copiar
-              </button>
-            </div>
-            <pre class="result-code-block">${escapeHtml(itemStr)}</pre>
-          </div>
-        `;
-      }).join('');
-
-      if (window.renderIcons) window.renderIcons();
-    }
-
-    async function copyItemText(btn, text) {
-      if (!text) return;
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.copy_text) {
-          await window.pywebview.api.copy_text(text);
-        } else {
-          await navigator.clipboard.writeText(text);
-        }
-        showToast('Copiado para a Área de Transferência!');
-        const origHtml = btn.innerHTML;
-        btn.innerHTML = '<span data-icon="check"></span> Copiado!';
-        btn.classList.add('btn-primary');
-        btn.classList.remove('btn-secondary');
-        if (window.renderIcons) window.renderIcons();
-        setTimeout(() => {
-          btn.innerHTML = origHtml;
-          btn.classList.remove('btn-primary');
-          btn.classList.add('btn-secondary');
-          if (window.renderIcons) window.renderIcons();
-        }, 1500);
-      } catch (err) {
-        showToast('Erro ao copiar: ' + err);
-      }
-    }
-
-    async function copyAllResults() {
-      if (!extractedItems.length) return;
-      const fullText = extractedItems.map(it => typeof it === 'object' ? JSON.stringify(it, null, 2) : String(it)).join('\n\n');
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.copy_text) {
-          await window.pywebview.api.copy_text(fullText);
-        } else {
-          await navigator.clipboard.writeText(fullText);
-        }
-        showToast('Todos os itens foram copiados!');
-      } catch (err) {
-        showToast('Erro ao copiar: ' + err);
-      }
-    }
-
-    function escapeHtml(str) {
-      if (!str) return '';
-      return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-    }
-  </script>
+  <script src="app.js"></script>
 </body>
 </html>

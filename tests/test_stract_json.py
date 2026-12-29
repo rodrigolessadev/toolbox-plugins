@@ -93,3 +93,325 @@ def test_handle_ipc():
     assert ipc_res["status"] == "success"
     assert ipc_res["request_id"] == "req_123"
     assert ipc_res["result"]["count"] == 1
+
+
+# ─────────────────────── Novos testes — Issue #353 ───────────────────────
+
+def test_validate_format_minify_json():
+    res_empty = stract_domain.validate_json("   ")
+    assert res_empty["valid"] is False
+    assert res_empty["empty"] is True
+
+    res_ok = stract_domain.validate_json('{"ação": "ok", "n": 42}')
+    assert res_ok["valid"] is True
+    assert res_ok["empty"] is False
+
+    bad = '{\n  "a": 1,\n  "b": [1, 2, ]\n}'
+    res_err = stract_domain.validate_json(bad)
+    assert res_err["valid"] is False
+    assert res_err["line"] >= 1
+    assert res_err["column"] >= 1
+    assert "^" in res_err["snippet"]
+
+    fmt2 = stract_domain.format_json('{"ação":"teste","lista":[1,2]}', indent=2)
+    assert fmt2["success"] is True
+    assert '"ação": "teste"' in fmt2["text"]
+    assert "\n  \"ação\"" in fmt2["text"]
+
+    fmt4 = stract_domain.format_json('{"a":1}', indent=4)
+    assert fmt4["success"] is True
+    assert '\n    "a": 1' in fmt4["text"]
+
+    mini = stract_domain.minify_json('{\n  "ação": "ok",\n  "v": [1, 2]\n}')
+    assert mini["success"] is True
+    assert mini["text"] == '{"ação":"ok","v":[1,2]}'
+
+    fmt_bad = stract_domain.format_json("{invalido}")
+    assert fmt_bad["success"] is False
+    assert "linha" in fmt_bad["error"].lower()
+
+    mini_bad = stract_domain.minify_json("{invalido}")
+    assert mini_bad["success"] is False
+
+
+def test_explorer_tree_and_crud_security(tmp_path: Path):
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "a.json").write_text('{"ok": true}', encoding="utf-8")
+    (root / "nota.log").write_text("INFO linha", encoding="utf-8")
+    (root / "binario.exe").write_text("x", encoding="utf-8")
+
+    tree_json = stract_domain.list_directory_tree(str(root), json_only=True)
+    assert tree_json["success"] is True
+    names_json = [n["name"] for n in tree_json["tree"]]
+    assert "a.json" in names_json
+    assert "nota.log" not in names_json
+    assert "binario.exe" not in names_json
+
+    tree_all = stract_domain.list_directory_tree(str(root), json_only=False)
+    names_all = [n["name"] for n in tree_all["tree"]]
+    assert "a.json" in names_all
+    assert "nota.log" in names_all
+    assert "binario.exe" not in names_all
+
+    # Criação aninhada de pasta e arquivo
+    mk = stract_domain.create_directory(str(root), "logs/2026/kibana", str(root))
+    assert mk["success"] is True
+    assert Path(mk["path"]).is_dir()
+
+    cf = stract_domain.create_file(str(root), "sub/evento.json", str(root), '{"ev": 1}')
+    assert cf["success"] is True
+    assert Path(cf["path"]).read_text(encoding="utf-8") == '{"ev": 1}'
+
+    # Path traversal bloqueado
+    bad_rel = stract_domain.create_file(str(root), "../fora.json", str(root), "{}")
+    assert bad_rel["success"] is False
+
+    outside = tmp_path / "fora.txt"
+    outside.write_text("x", encoding="utf-8")
+    bad_del = stract_domain.delete_path(str(outside), str(root))
+    assert bad_del["success"] is False
+    assert outside.exists()
+
+    # Renomear
+    rn = stract_domain.rename_path(cf["path"], "evento-novo.json", str(root))
+    assert rn["success"] is True
+    assert Path(rn["new_path"]).exists()
+    assert not Path(cf["path"]).exists()
+
+    # Mover
+    mv = stract_domain.move_path(rn["new_path"], mk["path"], str(root))
+    assert mv["success"] is True
+    assert Path(mv["new_path"]).exists()
+    assert not Path(rn["new_path"]).exists()
+
+    # Excluir
+    dl = stract_domain.delete_path(mv["new_path"], str(root))
+    assert dl["success"] is True
+    assert not Path(mv["new_path"]).exists()
+
+
+def test_session_persistence_and_orphan_cleanup(tmp_path: Path, monkeypatch):
+    session_dir = tmp_path / "stract_json_session"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(stract_domain, "get_session_dir", lambda: session_dir)
+
+    # Cria snapshot órfão
+    (session_dir / "orfao_123.tmp").write_text("lixo", encoding="utf-8")
+
+    session_data = {
+        "activeTabId": "tab_1",
+        "viewMode": "reader",
+        "theme": "light",
+        "editorTheme": "dracula",
+        "isExplorerCollapsed": True,
+        "tabs": [
+            {"id": "tab_1", "title": "log.json", "filePath": "", "dirty": True},
+        ],
+    }
+    res_save = stract_domain.save_session(session_data, {"tab_1": '{"a": 1}'})
+    assert res_save["success"] is True
+    assert not (session_dir / "orfao_123.tmp").exists()
+    assert (session_dir / "tab_1.tmp").exists()
+
+    res_load = stract_domain.load_session()
+    assert res_load["success"] is True
+    assert res_load["hasSession"] is True
+    assert res_load["data"]["viewMode"] == "reader"
+    assert res_load["data"]["isExplorerCollapsed"] is True
+    assert res_load["data"]["tabs"][0]["content"] == '{"a": 1}'
+
+    stract_domain.delete_tab_snapshot("tab_1")
+    assert not (session_dir / "tab_1.tmp").exists()
+
+    stract_domain.clear_all_session()
+    assert list(session_dir.glob("*.*")) == []
+
+
+def test_shared_editor_themes_and_readonly_fallback(tmp_path: Path, monkeypatch):
+    shared_dir = tmp_path / "editor_themes"
+    legacy_dir = tmp_path / "markdown_viewer_session" / "themes"
+    shared_dir.mkdir(parents=True)
+    legacy_dir.mkdir(parents=True)
+
+    monkeypatch.setattr(stract_domain, "get_themes_dir", lambda: shared_dir)
+    monkeypatch.setattr(stract_domain, "_get_markdown_viewer_themes_dir", lambda: legacy_dir)
+
+    legacy_file = legacy_dir / "md_tema.json"
+    legacy_file.write_text(
+        json.dumps({"id": "md_tema", "name": "MD Tema", "base": "dark", "colors": {"bg": "#111111"}}),
+        encoding="utf-8",
+    )
+
+    saved = stract_domain.save_editor_theme({
+        "id": "meu_tema",
+        "name": "Meu Tema",
+        "base": "dark",
+        "source": "vscode",
+        "colors": {"bg": "#101218", "fg": "#f0f2f5", "key": "#79c0ff"},
+    })
+    assert saved["success"] is True
+    assert (shared_dir / "meu_tema.json").exists()
+
+    listed = stract_domain.list_editor_themes()
+    assert listed["success"] is True
+    by_id = {t["id"]: t for t in listed["themes"]}
+    assert "meu_tema" in by_id
+    assert by_id["meu_tema"].get("readonlyFallback") is None
+    assert "md_tema" in by_id
+    assert by_id["md_tema"]["readonlyFallback"] is True
+
+    # delete_editor_theme NUNCA remove arquivo do diretório legado do markdown-viewer
+    del_legacy = stract_domain.delete_editor_theme("md_tema")
+    assert del_legacy["success"] is True
+    assert del_legacy["deleted"] is False
+    assert legacy_file.exists()
+
+    # Path traversal bloqueado
+    assert stract_domain.delete_editor_theme("../md_tema")["success"] is False
+
+    # Remoção no diretório compartilhado funciona
+    del_ok = stract_domain.delete_editor_theme("meu_tema")
+    assert del_ok["success"] is True
+    assert del_ok["deleted"] is True
+    assert not (shared_dir / "meu_tema.json").exists()
+
+
+def test_structured_daily_logger_and_retention(tmp_path: Path):
+    from datetime import date, datetime
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    other_log = logs_dir / "toolbox-01-01-2020.log"
+    old_log = logs_dir / "stract-json-10-12-2026.log"
+    recent_log = logs_dir / "stract-json-25-12-2026.log"
+    other_log.write_text("preservar\n", encoding="utf-8")
+    old_log.write_text("antigo\n", encoding="utf-8")
+    recent_log.write_text("recente\n", encoding="utf-8")
+
+    # Reset cleanup cache to test retention deterministically
+    stract_domain._LAST_LOG_CLEANUP_DATE = None
+    now = datetime(2026, 12, 29, 12, 0, 0, 123000)
+    res = stract_domain.write_log_line("warn", "stract-json.ui", "linha 1\nlinha 2", logs_dir=logs_dir, now=now)
+    assert res["success"] is True
+    expected_file = logs_dir / "stract-json-29-12-2026.log"
+    assert expected_file.exists()
+    content = expected_file.read_text(encoding="utf-8")
+    assert "[2026-12-29 12:00:00.123] [WARN] [stract-json.ui] linha 1 | linha 2" in content
+
+    assert not old_log.exists()
+    assert recent_log.exists()
+    assert other_log.exists()
+    assert stract_domain.parse_log_date("toolbox-29-12-2026.log") is None
+    assert stract_domain.parse_log_date("stract-json-29-12-2026.log") == date(2026, 12, 29)
+
+
+def test_ui_offline_and_icons_integrity():
+    import re
+
+    index_html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "http://" not in index_html
+    assert "https://" not in index_html
+
+    for icons_path in [PLUGIN_DIR / "ui" / "icons.js", ROOT / "plugins" / "shared" / "ui" / "icons.js"]:
+        icons_js = icons_path.read_text(encoding="utf-8")
+        defined_icons = set(re.findall(r'^\s*"?([a-z0-9\-]+)"?\s*:\s*`<svg', icons_js, flags=re.MULTILINE))
+        used_icons = set(re.findall(r'data-icon="([a-z0-9\-]+)"', index_html))
+        missing = used_icons - defined_icons
+        assert not missing, f"Ícones ausentes em {icons_path.name}: {sorted(missing)}"
+
+    required_ids = [
+        "btnToggleExplorer", "btnNewExplorerFile", "btnNewExplorerDir", "btnToggleJsonOnly",
+        "fileTreeList", "editorTextarea", "editorThemeSelect", "jsonErrorBanner",
+        "readerFieldFilter", "kibanaMetaBar", "readerContent", "statJsonStatus",
+        "tabContextMenu", "explorerContextMenu", "modalEditorTheme", "modalCloseConfirm",
+    ]
+    for el_id in required_ids:
+        assert f'id="{el_id}"' in index_html, f"ID ausente em index.html: {el_id}"
+
+
+def test_kibana_frontend_helpers_via_node():
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js não disponível")
+
+    app_js_path = (PLUGIN_DIR / "ui" / "app.js").resolve()
+    script = f"""
+const assert = require('assert');
+const H = require({json.dumps(str(app_js_path))});
+
+// 1. Metadados Kibana
+const meta = H.detectKibanaMetadata({{
+  _source: {{
+    '@timestamp': '2026-12-29T10:00:00Z',
+    level: 'ERROR',
+    tenant: 'acme',
+    contextId: 'ctx-99',
+    requestId: 'req-42',
+    kubernetes: {{ pod_name: 'api-pod-1' }},
+    log: 'falha\\\\nlinha2'
+  }}
+}});
+const map = Object.fromEntries(meta.map(b => [b.label, b]));
+assert.strictEqual(map.level.kind, 'error');
+assert.strictEqual(map.tenant.value, 'acme');
+assert.strictEqual(map.contextId.value, 'ctx-99');
+assert.strictEqual(map.requestId.value, 'req-42');
+assert.strictEqual(map.pod.value, 'api-pod-1');
+assert.ok(map['@timestamp']);
+
+// 2. Strings escapadas
+assert.strictEqual(H.hasEscapedContent('a\\\\nb\\\\tc'), true);
+assert.strictEqual(H.hasEscapedContent('texto simples'), false);
+assert.strictEqual(H.unescapeDisplayString('a\\\\nb\\\\t\\"ok\\"'), 'a\\nb\\t"ok"');
+
+// 3. JSON stringificado aninhado
+const nested = H.tryParseNestedJson('{{"inner": 123, "msg": "oi"}}');
+assert.deepStrictEqual(nested, {{ inner: 123, msg: 'oi' }});
+assert.strictEqual(H.tryParseNestedJson('nao json'), null);
+
+// 4. Extração mista & filtro por campo inclusive dentro de JSON aninhado
+const mixed = H.extractJsonClient('2026-12-29 INFO payload={{"payload": "{{\\"target\\": \\"ACHADO\\"}}"}} fim', 'target');
+assert.strictEqual(mixed.success, true);
+assert.strictEqual(mixed.mode, 'mixed');
+assert.deepStrictEqual(mixed.items, ['ACHADO']);
+
+// 5. Fallback string escapada isolada
+const esc = H.extractJsonClient('linha1\\\\nlinha2\\\\tdetalhe', '');
+assert.strictEqual(esc.success, true);
+assert.strictEqual(esc.mode, 'escaped');
+assert.strictEqual(esc.items[0], 'linha1\\nlinha2\\tdetalhe');
+
+// 6. Importação de tema VS Code JSONC (comentário + vírgula final)
+const vsTheme = `{{
+  // comentario
+  "name": "Meu VSCode",
+  "type": "dark",
+  "colors": {{
+    "editor.background": "#1e1e1e",
+    "editor.foreground": "#d4d4d4",
+    "editorLineNumber.foreground": "#858585",
+  }},
+  "tokenColors": [
+    {{ "scope": "string.quoted.double.json", "settings": {{ "foreground": "#ce9178" }} }},
+    {{ "scope": "constant.numeric", "settings": {{ "foreground": "#b5cea8" }} }},
+  ],
+}}`;
+const parsedTheme = H.parseImportedEditorTheme(vsTheme, 'fallback');
+assert.strictEqual(parsedTheme.source, 'vscode');
+assert.strictEqual(parsedTheme.colors.bg, '#1e1e1e');
+assert.strictEqual(parsedTheme.colors.string, '#ce9178');
+assert.strictEqual(parsedTheme.colors.number, '#b5cea8');
+
+// 7. Validação segura de cores CSS
+assert.strictEqual(H.isSafeCssColor('#3b82f6'), true);
+assert.strictEqual(H.isSafeCssColor('rgba(10, 20, 30, 0.5)'), true);
+assert.strictEqual(H.isSafeCssColor('red; background:url(x)'), false);
+console.log('OK');
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node helper tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK" in proc.stdout
