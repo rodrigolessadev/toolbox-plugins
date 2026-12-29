@@ -884,13 +884,7 @@ body.layout-reader #paneSplitter {
   font-style: italic;
 }
 
-/* ── Bracket Pair Colorization ({}, [], ()) (#362) ── */
-.cm-bracket-depth-0, .bracket-depth-0 { color: var(--cm-bracket-0); font-weight: 600; }
-.cm-bracket-depth-1, .bracket-depth-1 { color: var(--cm-bracket-1); font-weight: 600; }
-.cm-bracket-depth-2, .bracket-depth-2 { color: var(--cm-bracket-2); font-weight: 600; }
-.cm-bracket-depth-3, .bracket-depth-3 { color: var(--cm-bracket-3); font-weight: 600; }
-.cm-bracket-depth-4, .bracket-depth-4 { color: var(--cm-bracket-4); font-weight: 600; }
-.cm-bracket-depth-5, .bracket-depth-5 { color: var(--cm-bracket-5); font-weight: 600; }
+/* Bracket Pair Colorization declarado após .json-punct para maior especificidade (#365) */
 
 /* ── Leitor Inteligente Kibana ── */
 .reader-mode-badge {
@@ -1071,9 +1065,8 @@ body.layout-reader #paneSplitter {
 }
 
 .json-line {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
+  display: block;
+  white-space: nowrap;
   border-radius: 3px;
   padding: 1px 4px;
 }
@@ -1093,8 +1086,11 @@ body.layout-reader #paneSplitter {
   color: var(--cm-punct);
   cursor: pointer;
   padding: 0;
+  margin-right: 4px;
+  vertical-align: middle;
   flex-shrink: 0;
   font-size: 10px;
+  user-select: none;
 }
 
 .json-toggle:hover {
@@ -1104,7 +1100,10 @@ body.layout-reader #paneSplitter {
 .json-toggle-spacer {
   display: inline-block;
   width: 15px;
+  margin-right: 4px;
+  vertical-align: middle;
   flex-shrink: 0;
+  user-select: none;
 }
 
 .json-children {
@@ -1120,6 +1119,14 @@ body.layout-reader #paneSplitter {
 .json-null { color: var(--cm-null); font-style: italic; }
 .json-punct { color: var(--cm-punct); }
 .json-summary { color: var(--cm-gutter); font-style: italic; margin-left: 4px; font-size: 11.5px; }
+
+/* ── Bracket Pair Colorization ({}, [], ()) (#362, #365) ── */
+.json-punct.bracket-depth-0, .cm-bracket-depth-0, .cm-bracket-depth-0 span { color: var(--cm-bracket-0); font-weight: 600; }
+.json-punct.bracket-depth-1, .cm-bracket-depth-1, .cm-bracket-depth-1 span { color: var(--cm-bracket-1); font-weight: 600; }
+.json-punct.bracket-depth-2, .cm-bracket-depth-2, .cm-bracket-depth-2 span { color: var(--cm-bracket-2); font-weight: 600; }
+.json-punct.bracket-depth-3, .cm-bracket-depth-3, .cm-bracket-depth-3 span { color: var(--cm-bracket-3); font-weight: 600; }
+.json-punct.bracket-depth-4, .cm-bracket-depth-4, .cm-bracket-depth-4 span { color: var(--cm-bracket-4); font-weight: 600; }
+.json-punct.bracket-depth-5, .cm-bracket-depth-5, .cm-bracket-depth-5 span { color: var(--cm-bracket-5); font-weight: 600; }
 
 .json-node-actions {
   display: inline-flex;
