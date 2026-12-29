@@ -324,7 +324,8 @@ def test_ui_offline_and_icons_integrity():
 
     required_ids = [
         "btnToggleExplorer", "btnNewExplorerFile", "btnNewExplorerDir", "btnToggleJsonOnly",
-        "fileTreeList", "editorTextarea", "editorThemeSelect", "jsonErrorBanner",
+        "fileTreeList", "editorCmHost", "editorThemeSelect", "jsonErrorBanner",
+        "outlineSection", "btnToggleOutline", "outlineFilterInput", "outlineList",
         "readerFieldFilter", "kibanaMetaBar", "readerContent", "statJsonStatus",
         "tabContextMenu", "explorerContextMenu", "modalEditorTheme", "modalCloseConfirm",
     ]
@@ -416,4 +417,114 @@ console.log('OK');
 """
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"Node helper tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK" in proc.stdout
+
+
+# ─────────────────────── Novos testes — Issues #357 & #359 ───────────────────────
+
+def test_cm6_bundle_offline_and_default_dracula_theme():
+    vendor_dir = PLUGIN_DIR / "ui" / "vendor"
+    cm_editor = vendor_dir / "cm-editor.js"
+    cm_bundle = vendor_dir / "codemirror.bundle.js"
+    assert cm_editor.is_file()
+    assert cm_bundle.is_file()
+    assert cm_bundle.stat().st_size > 100_000
+
+    index_html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert 'src="vendor/codemirror.bundle.js"' in index_html
+    assert 'id="editorCmHost"' in index_html
+    assert 'id="editorTextarea"' not in index_html
+
+    app_js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "editorTheme: 'dracula'" in app_js
+    assert "code: 'string'" in app_js
+    assert "strong: 'null'" in app_js
+    assert "quote: 'gutter'" in app_js
+    assert "list: 'boolean'" in app_js
+    assert "table: 'key'" in app_js
+    assert "caret: 'accent'" in app_js
+
+
+def test_single_pass_escapes_and_outline_entries_via_node():
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js não disponível")
+
+    app_js_path = (PLUGIN_DIR / "ui" / "app.js").resolve()
+    script = f"""
+const assert = require('assert');
+const H = require({json.dumps(str(app_js_path))});
+
+// 1. Parser single-pass de escapes (incl. duplo escape, unicode, barra escapada)
+assert.strictEqual(H.unescapeDisplayString('a\\\\r\\\\nb\\\\tc'), 'a\\nb\\tc');
+assert.strictEqual(H.unescapeDisplayString('\\\\"ok\\\\" \\\\/ \\\\u0041'), '"ok" / A');
+assert.strictEqual(H.unescapeDisplayString('\\\\\\\\n'), '\\\\n');
+assert.strictEqual(H.unescapeDisplayString('\\\\\\\\\\\\\\\\'), '\\\\\\\\');
+
+// 2. shouldExpandStringValue cobre escapes literais e quebras/tabs reais pós-JSON.parse
+assert.strictEqual(H.shouldExpandStringValue('linha1\\nlinha2'), true);
+assert.strictEqual(H.shouldExpandStringValue('col1\\tcol2'), true);
+assert.strictEqual(H.shouldExpandStringValue('a\\\\nb'), true);
+assert.strictEqual(H.shouldExpandStringValue('\\\\u00e7'), true);
+assert.strictEqual(H.shouldExpandStringValue('simples sem escape'), false);
+
+// 3. Mapeamento completo aliasMap de tema do markdown-viewer
+const mdTheme = JSON.stringify({{
+  name: 'MD Dracula Custom',
+  base: 'dark',
+  colors: {{
+    bg: '#1b1d26',
+    fg: '#f8f8f2',
+    heading: '#bd93f9',
+    code: '#50fa7b',
+    comment: '#6272a4',
+    keyword: '#ff79c6',
+    strong: '#ffb86c',
+    link: '#8be9fd',
+    selection: '#44475a'
+  }}
+}});
+const imported = H.parseImportedEditorTheme(mdTheme, 'md');
+assert.strictEqual(imported.colors.key, '#bd93f9');
+assert.strictEqual(imported.colors.string, '#50fa7b');
+assert.strictEqual(imported.colors.gutter, '#6272a4');
+assert.strictEqual(imported.colors.boolean, '#ff79c6');
+assert.strictEqual(imported.colors.null, '#ffb86c');
+assert.strictEqual(imported.colors.accent, '#8be9fd');
+assert.strictEqual(imported.colors.selection, '#44475a');
+
+// 4. buildOutlineEntries — JSON válido (objeto, array e JSON aninhado)
+const rawJson = JSON.stringify({{
+  service: 'auth',
+  items: [{{ id: 1 }}, {{ id: 2 }}],
+  payload: JSON.stringify({{ nestedKey: 'val' }})
+}}, null, 2);
+const olValid = H.buildOutlineEntries(rawJson);
+assert.ok(olValid.length >= 4);
+const serviceEntry = olValid.find(e => e.path === '$.service');
+assert.ok(serviceEntry && serviceEntry.line === 2);
+const payloadEntry = olValid.find(e => e.path === '$.payload');
+assert.ok(payloadEntry && payloadEntry.hasNestedJson === true);
+assert.ok(olValid.some(e => e.path === '$.items[0]'));
+assert.ok(olValid.some(e => e.path === '$.payload__nested.nestedKey'));
+
+// 5. buildOutlineEntries — Log misto Kibana
+const mixedRaw = '2026-12-29 INFO {{"level":"ERROR","contextId":"ctx-1","msg":"falhou"}}';
+const olMixed = H.buildOutlineEntries(mixedRaw);
+assert.ok(olMixed.length >= 1);
+assert.strictEqual(olMixed[0].label, 'JSON #1');
+assert.strictEqual(olMixed[0].kind, 'kibana-log');
+assert.strictEqual(olMixed[0].kibanaLevel.kind, 'error');
+assert.ok(olMixed[0].summary.includes('ctx-1'));
+
+// 6. buildOutlineEntries — vazio / inválido
+assert.deepStrictEqual(H.buildOutlineEntries(''), []);
+assert.deepStrictEqual(H.buildOutlineEntries('{{invalido'), []);
+console.log('OK');
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node #357/#359 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "OK" in proc.stdout

@@ -7,6 +7,7 @@
   --cm-fg: #e6edf3;
   --cm-gutter: #6e7681;
   --cm-gutter-bg: #161a21;
+  --cm-selection: rgba(59, 130, 246, 0.28);
   --cm-key: #79c0ff;
   --cm-string: #a5d6ff;
   --cm-number: #f2cc60;
@@ -24,6 +25,7 @@
   --cm-fg: #1e293b;
   --cm-gutter: #94a3b8;
   --cm-gutter-bg: #f8fafc;
+  --cm-selection: rgba(37, 99, 235, 0.18);
   --cm-key: #0550ae;
   --cm-string: #0a7a42;
   --cm-number: #953800;
@@ -693,55 +695,181 @@ body.layout-reader #paneSplitter {
   border-radius: var(--radius-sm);
 }
 
-/* ── Editor Textarea + Gutter ── */
-.editor-scroll-wrap {
-  display: flex;
+/* ── Editor CodeMirror 6 ── */
+.editor-cm-host {
   flex: 1;
   min-height: 0;
   min-width: 0;
-  background: var(--cm-bg);
+  display: flex;
   overflow: hidden;
-  position: relative;
+  background: var(--cm-bg);
 }
 
-.editor-gutter {
-  width: 46px;
-  padding: 10px 6px 10px 4px;
-  background: var(--cm-gutter-bg);
-  color: var(--cm-gutter);
-  border-right: 1px solid var(--border-subtle);
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.55;
-  text-align: right;
-  overflow: hidden;
-  user-select: none;
-  white-space: pre;
+.editor-cm-host .cm-editor {
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* ── Painel Sumário (Outline) (#359) ── */
+.outline-section {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  min-height: 0;
+  flex: 1 1 42%;
+  max-height: 55%;
+  background: var(--bg-card);
+}
+
+.outline-section.outline-collapsed {
+  flex: 0 0 auto;
+  max-height: none;
+}
+
+.outline-section.outline-collapsed .outline-body {
+  display: none;
+}
+
+.outline-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
 }
 
-.editor-textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  border: none;
-  outline: none;
-  resize: none;
-  padding: 10px 12px;
-  background: var(--cm-bg);
-  color: var(--cm-fg);
-  caret-color: var(--cm-accent);
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.55;
-  tab-size: 2;
-  overflow: auto;
-  white-space: pre;
-  user-select: text;
+.outline-count-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
-.editor-textarea::selection {
+.outline-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.outline-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: auto;
+  padding: 4px 0;
+}
+
+.outline-item {
+  width: 100%;
+  min-width: max-content;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  border-left: 2px solid transparent;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.outline-item:hover {
+  background: var(--bg-hover);
+}
+
+.outline-item.active {
   background: var(--accent-soft);
+  border-left-color: var(--accent);
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+
+.outline-kind-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--cm-gutter);
+  flex-shrink: 0;
+}
+
+.outline-kind-badge.kind-object { color: var(--cm-key); }
+.outline-kind-badge.kind-array { color: var(--cm-punct); }
+.outline-kind-badge.kind-string { color: var(--cm-string); }
+.outline-kind-badge.kind-number { color: var(--cm-number); }
+.outline-kind-badge.kind-boolean { color: var(--cm-boolean); }
+.outline-kind-badge.kind-null { color: var(--cm-null); }
+.outline-kind-badge.kind-kibana-log { color: var(--cm-accent); border-color: rgba(139, 233, 253, 0.4); }
+
+.outline-item-label {
+  color: var(--cm-key);
+  font-weight: 500;
+}
+
+.outline-item-summary {
+  color: var(--cm-gutter);
+  font-size: 11px;
+}
+
+.outline-nested-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+  flex-shrink: 0;
+}
+
+.outline-level-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.outline-level-pill.level-error { background: var(--danger-soft); color: var(--danger); }
+.outline-level-pill.level-warn { background: var(--warning-soft); color: var(--warning); }
+.outline-level-pill.level-info { background: var(--accent-soft); color: var(--accent-hover); }
+
+.outline-empty {
+  padding: 12px 10px;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+
+/* Destaque temporário ao navegar pelo Sumário */
+@keyframes jsonFlashPulse {
+  0% { background: rgba(139, 233, 253, 0.35); box-shadow: inset 0 0 0 1px var(--cm-accent); }
+  100% { background: transparent; box-shadow: none; }
+}
+
+.json-flash-highlight {
+  animation: jsonFlashPulse 1.4s ease-out;
+  border-radius: 4px;
+}
+
+.json-preview-muted {
+  color: var(--cm-string);
+  opacity: 0.82;
+  font-style: italic;
 }
 
 /* ── Leitor Inteligente Kibana ── */
