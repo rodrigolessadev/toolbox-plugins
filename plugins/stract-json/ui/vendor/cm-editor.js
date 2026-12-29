@@ -141,7 +141,7 @@ const cssVarHighlightStyle = HighlightStyle.define([
   { tag: [t.number, t.integer, t.float], color: 'var(--cm-number)' },
   { tag: [t.bool, t.keyword], color: 'var(--cm-boolean)', fontWeight: '600' },
   { tag: [t.null, t.atom], color: 'var(--cm-null)', fontStyle: 'italic' },
-  { tag: [t.punctuation, t.separator, t.brace, t.squareBracket, t.bracket], color: 'var(--cm-punct)' },
+  { tag: [t.punctuation, t.separator], color: 'var(--cm-punct)' },
   { tag: [t.comment], color: 'var(--cm-gutter)', fontStyle: 'italic' },
   { tag: [t.invalid], color: '#ff5555' },
 ]);

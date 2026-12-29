@@ -597,3 +597,45 @@ console.log('OK');
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"Node #362 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "OK" in proc.stdout
+
+
+# ─────────────────────── Novos testes — Issue #365 ───────────────────────
+
+def test_issue_365_reader_copy_and_bracket_specificity():
+    style_css = (PLUGIN_DIR / "ui" / "style.css").read_text(encoding="utf-8")
+
+    # 1. .json-toggle e .json-toggle-spacer com user-select: none (evita copiar ▾/▸)
+    toggle_start = style_css.index(".json-toggle {")
+    toggle_block = style_css[toggle_start:style_css.index("}", toggle_start)]
+    assert "user-select: none" in toggle_block
+
+    spacer_start = style_css.index(".json-toggle-spacer {")
+    spacer_block = style_css[spacer_start:style_css.index("}", spacer_start)]
+    assert "user-select: none" in spacer_block
+
+    # 2. .json-line sem display: flex (evita \n entre tokens na seleção nativa)
+    line_start = style_css.index(".json-line {")
+    line_block = style_css[line_start:style_css.index("}", line_start)]
+    assert "display: flex" not in line_block
+    assert "display: block" in line_block
+
+    # 3. Regras .json-punct.bracket-depth-N e .cm-bracket-depth-N span após .json-punct
+    punct_idx = style_css.index(".json-punct { color: var(--cm-punct); }")
+    for i in range(6):
+        rule = f".json-punct.bracket-depth-{i}, .cm-bracket-depth-{i}, .cm-bracket-depth-{i} span"
+        pos = style_css.index(rule)
+        assert pos > punct_idx, f"Regra {rule} deve vir após .json-punct"
+
+    # 4. cm-editor.js não força --cm-punct em brace/squareBracket/bracket
+    cm_src = (PLUGIN_DIR / "ui" / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    assert "t.brace" not in cm_src
+    assert "t.squareBracket" not in cm_src
+    assert "t.bracket" not in cm_src
+
+    # 5. copyTextSafe prioriza navigator.clipboard.writeText e Ctrl+A/C usa formatVisualReaderText
+    app_js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    copy_fn_start = app_js.index("async function copyTextSafe(")
+    copy_fn_body = app_js[copy_fn_start:app_js.index("function getBasename(")]
+    assert copy_fn_body.index("navigator.clipboard.writeText") < copy_fn_body.index("state.api.copy_text")
+    assert "state.readerSelectAllActive = true" in app_js
+    assert "formatVisualReaderText(state.lastReaderResult, field)" in app_js

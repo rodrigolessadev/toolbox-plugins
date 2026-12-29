@@ -756,6 +756,8 @@
     activeOutlineId: null,
     cmEditor: null,
     lastFocusRegion: 'editor', // 'editor' | 'reader' | 'other'
+    readerSelectAllActive: false,
+    readerSelectAllTs: 0,
     lastValidation: { valid: false, empty: true, line: 0, column: 0, pos: -1, snippet: '', error: '' },
     lastReaderResult: { success: false, mode: 'empty', items: [] },
     contextTabId: null,
@@ -837,6 +839,16 @@
 
   async function copyTextSafe(text, feedbackMsg) {
     const val = text === undefined || text === null ? '' : String(text);
+    // Prioriza navigator.clipboard.writeText (Unicode nativo no WebView2/Chromium)
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+        showToast(feedbackMsg || 'Copiado!', 'success');
+        return true;
+      }
+    } catch (_) {
+      // fallback bridge Python/Win32 CF_UNICODETEXT
+    }
     try {
       if (state.api && typeof state.api.copy_text === 'function') {
         const res = await state.api.copy_text(val);
@@ -844,15 +856,6 @@
           showToast(feedbackMsg || 'Copiado!', 'success');
           return true;
         }
-      }
-    } catch (_) {
-      // fallback navigator
-    }
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(val);
-        showToast(feedbackMsg || 'Copiado!', 'success');
-        return true;
       }
     } catch (_) {
       // ignora
@@ -2753,6 +2756,7 @@
     });
 
     document.addEventListener('pointerdown', (e) => {
+      state.readerSelectAllActive = false;
       const target = e.target;
       if (els.readerContent && els.readerContent.contains(target)) {
         state.lastFocusRegion = 'reader';
@@ -2762,6 +2766,12 @@
         state.lastFocusRegion = 'other';
       }
     }, true);
+
+    document.addEventListener('selectionchange', () => {
+      if (state.readerSelectAllActive && (Date.now() - state.readerSelectAllTs > 80)) {
+        state.readerSelectAllActive = false;
+      }
+    });
 
     // Tema do editor
     els.editorThemeSelect.addEventListener('change', () => applyEditorTheme(els.editorThemeSelect.value));
@@ -3008,6 +3018,8 @@
             sel.removeAllRanges();
             sel.addRange(range);
           }
+          state.readerSelectAllActive = true;
+          state.readerSelectAllTs = Date.now();
           return;
         }
         if (key === 'c' && sel && !sel.isCollapsed) {
@@ -3015,6 +3027,14 @@
           const focusNodeInReader = sel.focusNode && els.readerContent.contains(sel.focusNode);
           if (anchorInReader || focusNodeInReader) {
             e.preventDefault();
+            if (state.readerSelectAllActive) {
+              const field = (els.readerFieldFilter && els.readerFieldFilter.value || '').trim();
+              const formatted = formatVisualReaderText(state.lastReaderResult, field);
+              if (formatted) {
+                copyTextSafe(formatted, 'Copiado!');
+                return;
+              }
+            }
             copyTextSafe(sel.toString(), 'Copiado!');
             return;
           }
