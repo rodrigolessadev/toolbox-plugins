@@ -2931,3 +2931,123 @@ def test_issue_368_ui_readonly_and_xss_sanitizer():
     assert proc.returncode == 0, f"Erro Node anti-XSS: {proc.stderr}\n{proc.stdout}"
     assert "XSS_OK" in proc.stdout
 
+
+def test_issue_376_readonly_tab_close_skips_save_prompt():
+    """Issue #376: abas somente leitura nunca devem perguntar se deseja salvar ao fechar."""
+    app_js_path = ROOT / "plugins" / "markdown-viewer" / "ui" / "app.js"
+    app_js = app_js_path.read_text(encoding="utf-8")
+
+    # Guards defensivos esperados no código-fonte
+    assert "if (isReadOnlyTab(tab)) {" in app_js
+    assert "if (!activeTab || isReadOnlyTab(activeTab)) return;" in app_js
+    assert "const mod = (activeTab && !isReadOnlyTab(activeTab) && activeTab.isDirty) ? ' •' : '';" in app_js
+
+    node_code = f"""
+const fs = require('fs');
+const src = fs.readFileSync({json.dumps(str(app_js_path))}, 'utf8');
+
+function extractBlock(startMarker, endMarker) {{
+  const s = src.indexOf(startMarker);
+  if (s < 0) throw new Error('Start marker not found: ' + startMarker);
+  const e = src.indexOf(endMarker, s);
+  if (e < 0) throw new Error('End marker not found: ' + endMarker);
+  return src.slice(s, e);
+}}
+
+const snippet = [
+  "const READ_ONLY_FILE_TYPES = new Set(['image', 'pdf', 'spreadsheet', 'document']);",
+  extractBlock('function isReadOnlyTab(tab)', 'function getIconForFileType'),
+  extractBlock('function handleCloseTab(tabId)', 'function closeTabImmediately'),
+  extractBlock('function closeOtherTabs(targetTabId)', 'function handleCycleTab'),
+].join('\\n');
+
+let tabs = [];
+let activeTabId = null;
+let closedIds = [];
+let modalIds = [];
+let confirmMessages = [];
+let editorReadCount = 0;
+
+function getEditorValue() {{
+  editorReadCount += 1;
+  return 'CONTEUDO_DE_OUTRA_ABA_MD';
+}}
+function closeTabImmediately(id) {{ closedIds.push(id); }}
+function openCloseConfirmModal(id) {{ modalIds.push(id); }}
+function confirm(msg) {{ confirmMessages.push(msg); return false; }}
+function activateTab() {{}}
+function renderTabs() {{}}
+function createTab() {{}}
+
+eval(snippet);
+
+// 1. Fechar abas somente leitura (image, pdf, spreadsheet, document, readOnly: true)
+const roCases = [
+  {{ id: 'img', fileType: 'image', readOnly: true, content: '', savedContent: 'x', isDirty: false }},
+  {{ id: 'pdf', fileType: 'pdf', readOnly: false, content: '', savedContent: 'x', isDirty: true }},
+  {{ id: 'xls', fileType: 'spreadsheet', readOnly: false, content: '', savedContent: '', isDirty: false }},
+  {{ id: 'doc', fileType: 'document', readOnly: true, content: '', savedContent: 'y', isDirty: true }},
+  {{ id: 'ro', fileType: 'text', readOnly: true, content: '', savedContent: 'z', isDirty: false }},
+];
+
+for (const ro of roCases) {{
+  tabs = [ro];
+  activeTabId = ro.id;
+  closedIds = [];
+  modalIds = [];
+  editorReadCount = 0;
+  handleCloseTab(ro.id);
+  if (closedIds.join(',') !== ro.id) throw new Error('Aba RO nao fechou imediatamente: ' + ro.id);
+  if (modalIds.length !== 0) throw new Error('Modal disparado para aba RO: ' + ro.id);
+  if (editorReadCount !== 0) throw new Error('getEditorValue lido para aba RO: ' + ro.id);
+}}
+
+// 2. Fechar aba .md modificada continua abrindo modal de confirmação
+tabs = [{{ id: 'md1', fileType: 'markdown', readOnly: false, content: 'orig', savedContent: 'orig', isDirty: false }}];
+activeTabId = 'md1';
+closedIds = [];
+modalIds = [];
+handleCloseTab('md1');
+if (modalIds.join(',') !== 'md1' || closedIds.length !== 0) {{
+  throw new Error('Aba .md modificada deveria abrir modal');
+}}
+
+// 3. Fechamentos em lote ignoram abas somente leitura (mesmo com isDirty: true residual)
+tabs = [
+  {{ id: 't1', fileType: 'markdown', readOnly: false, isDirty: false }},
+  {{ id: 'ro1', fileType: 'image', readOnly: true, isDirty: true }},
+  {{ id: 'ro2', fileType: 'pdf', readOnly: false, isDirty: true }},
+];
+activeTabId = 't1';
+confirmMessages = [];
+closeOtherTabs('t1');
+if (confirmMessages.length !== 0) throw new Error('closeOtherTabs contou RO como suja: ' + JSON.stringify(confirmMessages));
+
+tabs = [
+  {{ id: 't1', fileType: 'markdown', readOnly: false, isDirty: false }},
+  {{ id: 'ro1', fileType: 'spreadsheet', readOnly: true, isDirty: true }},
+  {{ id: 'md_dirty', fileType: 'markdown', readOnly: false, isDirty: true }},
+];
+confirmMessages = [];
+closeTabsToRight('t1');
+if (confirmMessages.length !== 1 || !confirmMessages[0].includes('1 aba(s)')) {{
+  throw new Error('closeTabsToRight contagem incorreta: ' + JSON.stringify(confirmMessages));
+}}
+
+tabs = [
+  {{ id: 'ro1', fileType: 'document', readOnly: true, isDirty: true }},
+  {{ id: 'md_dirty', fileType: 'markdown', readOnly: false, isDirty: true }},
+];
+confirmMessages = [];
+closeAllTabs();
+if (confirmMessages.length !== 1 || !confirmMessages[0].includes('1 aba(s)')) {{
+  throw new Error('closeAllTabs contagem incorreta: ' + JSON.stringify(confirmMessages));
+}}
+
+console.log('ISSUE_376_OK');
+"""
+    proc = subprocess.run(["node", "-e", node_code], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, f"Erro Node issue #376: {proc.stderr}\n{proc.stdout}"
+    assert "ISSUE_376_OK" in proc.stdout
+
+
