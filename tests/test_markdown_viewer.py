@@ -2714,3 +2714,220 @@ def test_explorer_scroll_create_nested_and_collapse(tmp_path: Path):
     ):
         assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
 
+
+def test_issue_368_resolve_office_viewer_dir_and_assets(tmp_path: Path, monkeypatch):
+    """Issue #368: resolução dinâmica do office-viewer, status e allowlist de assets."""
+    fake_home = tmp_path / "home"
+    fake_ov = fake_home / ".toolbox" / "plugins" / "office-viewer"
+    vendor_dir = fake_ov / "ui" / "vendor"
+    vendor_dir.mkdir(parents=True)
+    (fake_ov / "domain.py").write_text("def read_document_file(p, encoding='auto', force=False):\n    return {'success': True, 'type': 'csv'}\n", encoding="utf-8")
+    (vendor_dir / "xlsx.full.min.js").write_text("window.XLSX = {};", encoding="utf-8")
+    (vendor_dir / "mammoth.browser.min.js").write_text("window.mammoth = {};", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("APPDATA", raising=False)
+
+    resolved = md_domain.resolve_office_viewer_dir()
+    assert resolved == fake_ov.resolve()
+
+    status = md_domain.get_office_viewer_status()
+    assert status["available"] is True
+    assert status["path"] == str(fake_ov.resolve())
+    assert status["assets"]["xlsx"].endswith("xlsx.full.min.js")
+    assert status["assets"]["mammoth"].endswith("mammoth.browser.min.js")
+
+    asset_ok = md_domain.get_office_viewer_asset("xlsx")
+    assert asset_ok["success"] is True
+    assert "window.XLSX" in asset_ok["content"]
+
+    asset_bad = md_domain.get_office_viewer_asset("../../secret.js")
+    assert asset_bad["success"] is False
+
+    # Confirma que os bundles pesados NÃO foram copiados para dentro de markdown-viewer
+    md_vendor = ROOT / "plugins" / "markdown-viewer" / "ui" / "vendor"
+    assert not (md_vendor / "xlsx.full.min.js").exists()
+    assert not (md_vendor / "mammoth.browser.min.js").exists()
+
+
+def test_issue_368_read_preview_file_and_readonly_guards(tmp_path: Path, monkeypatch):
+    """Issue #368: preview nativo (imagem/SVG/PDF), limite 25MB, Office presente/ausente e trava read-only."""
+    img_path = tmp_path / "diagrama.svg"
+    img_path.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', encoding="utf-8")
+    res_img = md_domain.read_preview_file(str(img_path))
+    assert res_img["success"] is True
+    assert res_img["fileType"] == "image"
+    assert res_img["readOnly"] is True
+    assert res_img["mime"] == "image/svg+xml"
+    assert res_img["data_url"].startswith("data:image/svg+xml;base64,")
+    assert "<script>" not in res_img["data_url"]
+
+    pdf_path = tmp_path / "relatorio.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%fake\n")
+    res_pdf = md_domain.read_preview_file(str(pdf_path))
+    assert res_pdf["success"] is True
+    assert res_pdf["fileType"] == "pdf"
+    assert res_pdf["readOnly"] is True
+    assert res_pdf["mime"] == "application/pdf"
+    assert res_pdf["base64"]
+
+    # Extensão inválida e arquivo ausente
+    exe_path = tmp_path / "app.exe"
+    exe_path.write_bytes(b"MZ")
+    assert md_domain.read_preview_file(str(exe_path))["success"] is False
+    assert md_domain.read_preview_file(str(tmp_path / "nao-existe.png"))["success"] is False
+
+    # Limite de 25 MB
+    big_pdf = tmp_path / "grande.pdf"
+    big_pdf.write_bytes(b"0")
+    monkeypatch.setattr(md_domain, "MAX_FILE_SIZE_BYTES", 0)
+    res_big = md_domain.read_preview_file(str(big_pdf))
+    assert res_big["success"] is False
+    assert "limite" in res_big["error"].lower()
+    monkeypatch.setattr(md_domain, "MAX_FILE_SIZE_BYTES", 25 * 1024 * 1024)
+
+    # Trava de escrita read-only no backend e IPC
+    assert md_domain.save_markdown_file(str(img_path), "x")["success"] is False
+    assert md_domain.save_markdown_file(str(pdf_path), "x")["success"] is False
+    api = md_main.MarkdownViewerApi()
+    res_api_save = api.save_file(str(pdf_path), "x")
+    assert res_api_save["success"] is False
+    assert res_api_save.get("readOnly") is True
+    assert api.save_file_dialog("x", str(pdf_path), "relatorio.pdf")["success"] is False
+
+    # Office com office-viewer presente (pasta irmã real no repo)
+    csv_path = tmp_path / "dados.csv"
+    csv_path.write_text("nome,valor\nAlpha,10\n", encoding="utf-8")
+    res_csv = md_domain.read_preview_file(str(csv_path))
+    assert res_csv["success"] is True
+    assert res_csv["fileType"] == "spreadsheet"
+    assert res_csv["readOnly"] is True
+    assert res_csv["officeViewerAvailable"] is True
+    assert res_csv["type"] == "csv"
+    assert "Alpha" in res_csv["text"]
+
+    # Office com office-viewer ausente -> card amigável sem erro crítico
+    monkeypatch.setattr(md_domain, "resolve_office_viewer_dir", lambda: None)
+    res_missing = md_domain.read_preview_file(str(csv_path))
+    assert res_missing["success"] is True
+    assert res_missing["officeViewerMissing"] is True
+    assert res_missing["readOnly"] is True
+    assert "office-viewer" in res_missing["message"]
+    assert "Marketplace" in res_missing["message"]
+
+
+def test_issue_368_explorer_types_and_hot_exit_no_binary(tmp_path: Path, monkeypatch):
+    """Issue #368: Explorador expõe tipos diferenciados e Hot Exit não persiste base64/binário."""
+    (tmp_path / "nota.md").write_text("# Nota", encoding="utf-8")
+    (tmp_path / "foto.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "doc.pdf").write_bytes(b"%PDF-1.4")
+    (tmp_path / "plan.xlsx").write_bytes(b"PK\x03\x04")
+    (tmp_path / "texto.docx").write_bytes(b"PK\x03\x04")
+
+    res_all = md_domain.list_directory_tree(str(tmp_path), md_only=False)
+    assert res_all["success"] is True
+    by_name = {n["name"]: n["file_type"] for n in res_all["tree"] if n["type"] == "file"}
+    assert by_name == {
+        "doc.pdf": "pdf",
+        "foto.png": "image",
+        "nota.md": "markdown",
+        "plan.xlsx": "spreadsheet",
+        "texto.docx": "document",
+    }
+
+    # Hot Exit isolado
+    session_dir = tmp_path / "session"
+    session_dir.mkdir()
+    monkeypatch.setattr(md_domain, "get_session_dir", lambda: session_dir)
+
+    md_file = tmp_path / "nota.md"
+    session_payload = {
+        "activeTabId": "tab-2",
+        "tabs": [
+            {"id": "tab-1", "title": "nota.md", "filePath": str(md_file), "savedContent": "# Nota", "isDirty": False},
+            {
+                "id": "tab-2",
+                "title": "foto.png",
+                "filePath": str(tmp_path / "foto.png"),
+                "fileType": "image",
+                "readOnly": True,
+                "base64": "SUPER_SECRET_BASE64",
+                "data_url": "data:image/png;base64,SUPER_SECRET_BASE64",
+                "content": "BINARY_LEAK",
+            },
+        ],
+    }
+    snapshots = {
+        "tab-1": "# Nota",
+        "tab-2": "SHOULD_NOT_BE_WRITTEN",
+    }
+    assert md_domain.save_session(session_payload, snapshots)["success"] is True
+
+    raw_session_text = (session_dir / "session.json").read_text(encoding="utf-8")
+    assert "SUPER_SECRET_BASE64" not in raw_session_text
+    assert "BINARY_LEAK" not in raw_session_text
+    assert (session_dir / "tab-1.tmp").exists()
+    assert not (session_dir / "tab-2.tmp").exists()
+
+    loaded = md_domain.load_session()
+    assert loaded["success"] is True
+    assert loaded["hasSession"] is True
+    loaded_tabs = {t["id"]: t for t in loaded["data"]["tabs"]}
+    assert loaded_tabs["tab-1"]["content"] == "# Nota"
+    assert loaded_tabs["tab-2"]["readOnly"] is True
+    assert loaded_tabs["tab-2"]["fileType"] == "image"
+    assert "content" not in loaded_tabs["tab-2"]
+    assert "base64" not in loaded_tabs["tab-2"]
+
+
+def test_issue_368_ui_readonly_and_xss_sanitizer():
+    """Issue #368: valida elementos Somente leitura, SVG via <img> e sanitizador anti-XSS via Node."""
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    for snippet in (
+        'id="readOnlyHeaderBadge"',
+        'id="mediaPreviewPane"',
+        'id="mediaPreviewImg"',
+        'id="mediaPdfFrame"',
+        'id="btnOpenPdfExternal"',
+        'id="mediaSheetWrap"',
+        'id="mediaDocWrap"',
+        'id="mediaMissingOfficeCard"',
+        "Somente leitura",
+    ):
+        assert snippet in html, f"Snippet ausente em index.html: {snippet}"
+
+    assert ".layout-media-preview" in css
+    assert ".badge-readonly" in css
+    assert "applyReadOnlyUiState" in app_js
+    assert "get_office_viewer_asset" in app_js
+    assert "open_preview_external" in app_js
+
+    # Testa o sanitizador anti-XSS diretamente no Node.js
+    node_code = (
+        f"const fs = require('fs');\n"
+        f"const src = fs.readFileSync({json.dumps(str(ui_dir / 'app.js'))}, 'utf8');\n"
+        f"const start = src.indexOf('const PREVIEW_ALLOWED_TAGS');\n"
+        f"const end = src.indexOf('function sanitizePreviewDom');\n"
+        f"if (start < 0 || end < 0) throw new Error('Bloco sanitizador nao encontrado');\n"
+        f"eval(src.slice(start, end));\n"
+        f"const dirty = '<p onclick=\"evil()\" style=\"color:red\">ok</p>' +\n"
+        f"  '<script>alert(1)</script><svg onload=alert(2)><circle/></svg>' +\n"
+        f"  '<a href=\"javascript:alert(3)\">bad</a><a href=\"https://example.com\">good</a>' +\n"
+        f"  '<img src=\"https://evil.com/x.png\"><img src=\"data:image/png;base64,AAAA\">';\n"
+        f"const clean = sanitizePreviewHtml(dirty);\n"
+        f"if (clean.includes('script') || clean.includes('svg') || clean.includes('onclick') || clean.includes('javascript:') || clean.includes('evil.com') || clean.includes('style=')) {{\n"
+        f"  throw new Error('Falha anti-XSS: ' + clean);\n"
+        f"}}\n"
+        f"if (!clean.includes('https://example.com') || !clean.includes('data:image/png;base64,AAAA')) {{\n"
+        f"  throw new Error('Conteudo valido removido: ' + clean);\n"
+        f"}}\n"
+        f"console.log('XSS_OK');\n"
+    )
+    proc = subprocess.run(["node", "-e", node_code], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, f"Erro Node anti-XSS: {proc.stderr}\n{proc.stdout}"
+    assert "XSS_OK" in proc.stdout
+
