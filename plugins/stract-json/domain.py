@@ -533,7 +533,7 @@ def get_file_info(file_path: str) -> dict:
         return {"success": False, "error": str(exc)}
 
 
-def list_directory_tree(root_path: str, json_only: bool = True, max_depth: int = 8) -> dict:
+def list_directory_tree(root_path: str, json_only: bool = False, max_depth: int = 8) -> dict:
     """Lista recursivamente pastas e arquivos suportados para o Explorador lateral."""
     if not root_path or not str(root_path).strip():
         return {"success": False, "error": "Caminho da pasta não fornecido."}
