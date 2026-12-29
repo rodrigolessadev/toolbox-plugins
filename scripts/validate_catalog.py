@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 PARITY_FIELDS = ("version", "name", "icon", "min_toolbox_version")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -54,6 +56,13 @@ def validate_catalog(catalog_path: Path, plugins_dir: Path) -> list[str]:
         download_url = _norm_str(entry.get("download_url"))
         if not download_url.startswith("https://"):
             errors.append(f"[{pid}] download_url inválida (deve iniciar com 'https://'): {download_url!r}")
+
+        if "sha256" in entry and entry.get("sha256") is not None and entry.get("sha256") != "":
+            sha_val = entry.get("sha256")
+            if not isinstance(sha_val, str) or not SHA256_HEX_RE.fullmatch(sha_val):
+                errors.append(
+                    f"[{pid}] Campo 'sha256' inválido (esperado hexadecimal lowercase de 64 caracteres): {sha_val!r}"
+                )
 
         manifest_path = plugins_dir / pid / "plugin.json"
         if not manifest_path.is_file():

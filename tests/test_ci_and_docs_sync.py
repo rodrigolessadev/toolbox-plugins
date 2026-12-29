@@ -23,6 +23,7 @@ def _load_script(name: str):
 
 validate_catalog_mod = _load_script("validate_catalog")
 notify_docs_sync_mod = _load_script("notify_docs_sync")
+integrity_mod = _load_script("generate_integrity_artifacts")
 
 
 def _write_plugin_fixture(tmp_path: Path, plugin_id: str, manifest: dict, readme: str | None = None) -> None:
@@ -243,3 +244,125 @@ def test_ci_and_release_workflows_structure():
     assert "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0" in rel_text
     assert "python scripts/notify_docs_sync.py" in rel_text
     assert "TOOLBOX_DOCS_SYNC_TOKEN" in rel_text
+    assert "python scripts/generate_integrity_artifacts.py" in rel_text
+    assert "dist/SHA256SUMS.txt" in rel_text
+    assert "dist/sbom.cdx.json" in rel_text
+    assert "GITHUB_STEP_SUMMARY" in rel_text
+
+    # Garante que toda GitHub Action usada nos workflows está pinada por SHA completo (40 hex)
+    import re
+    uses_re = re.compile(r"uses:\s*([^\s#]+)")
+    for wf_name in ("ci.yml", "release.yml"):
+        wf_text = (ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+        for ref in uses_re.findall(wf_text):
+            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"Action não pinada por SHA em {wf_name}: {ref}"
+
+
+# ─────────────────────── Issue #372: SHA-256 & SBOM ───────────────────────
+
+@pytest.mark.parametrize(
+    "sha_value,should_pass",
+    [
+        ("a" * 64, True),
+        ("0123456789abcdef" * 4, True),
+        ("", True),
+        (None, True),
+        ("A" * 64, False),  # uppercase proibido
+        ("abc123", False),  # curto demais
+        ("z" * 64, False),  # não-hex
+        (12345, False),     # não-string
+    ],
+)
+def test_validate_catalog_sha256_format(tmp_path: Path, sha_value, should_pass: bool):
+    manifest = {
+        "id": "demo",
+        "name": "Demo",
+        "description": "Descrição válida.",
+        "version": "1.0.0",
+        "icon": "code",
+        "min_toolbox_version": "1.37.0",
+    }
+    _write_plugin_fixture(tmp_path, "demo", manifest)
+    cat_entry = dict(manifest)
+    cat_entry["download_url"] = "https://github.com/org/repo/releases/download/demo-1.0.0/demo.zip"
+    cat_entry["sha256"] = sha_value
+    cat_path = tmp_path / "catalog.json"
+    cat_path.write_text(json.dumps({"plugins": [cat_entry]}), encoding="utf-8")
+
+    errors = validate_catalog_mod.validate_catalog(cat_path, tmp_path / "plugins")
+    if should_pass:
+        assert errors == []
+    else:
+        assert any("sha256" in err for err in errors)
+
+
+def test_generate_integrity_artifacts_zip_merge_exe_and_sbom(tmp_path: Path):
+    import zipfile
+
+    plugin_dir = tmp_path / "plugins" / "logon-aws"
+    pkg_dir = plugin_dir / "packaging"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "requirements-standalone.txt").write_text(
+        "# comentário\nboto3>=1.35,<2\npywebview==5.4\n-r base.txt\n",
+        encoding="utf-8",
+    )
+
+    dist_dir = tmp_path / "dist"
+    dist_dir.mkdir()
+    zip_path = dist_dir / "logon-aws.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("main.py", "print('ok')\n")
+        zf.writestr("plugin.json", '{"name":"Logon AWS","version":"1.7.2"}')
+
+    summary_file = tmp_path / "step_summary.md"
+    rc = integrity_mod.main([
+        "--plugin-id", "logon-aws",
+        "--version", "1.7.2",
+        "--zip", str(zip_path),
+        "--out-dir", str(dist_dir),
+        "--plugin-dir", str(plugin_dir),
+        "--summary-file", str(summary_file),
+    ])
+    assert rc == 0
+
+    sums_path = dist_dir / "SHA256SUMS.txt"
+    sbom_path = dist_dir / "sbom.cdx.json"
+    assert sums_path.is_file()
+    assert sbom_path.is_file()
+
+    sums = integrity_mod.parse_existing_sha256sums(sums_path)
+    assert sums["logon-aws.zip"] == integrity_mod.compute_sha256(zip_path)
+
+    sbom = json.loads(sbom_path.read_text(encoding="utf-8"))
+    assert sbom["bomFormat"] == "CycloneDX"
+    assert sbom["specVersion"] == "1.5"
+    assert sbom["metadata"]["component"]["name"] == "logon-aws"
+    assert sbom["metadata"]["component"]["version"] == "1.7.2"
+    assert sbom["metadata"]["component"]["hashes"][0]["content"] == sums["logon-aws.zip"]
+    comp_names = {c["name"] for c in sbom["components"]}
+    assert "boto3" in comp_names
+    assert "pywebview" in comp_names
+    assert "main.py" in comp_names
+    assert "plugin.json" in comp_names
+
+    # Merge do instalador .exe (como no job build-standalone-windows)
+    exe_path = tmp_path / "LogonAWS-Setup-1.7.2.exe"
+    exe_path.write_bytes(b"MZ_FAKE_INSTALLER")
+    rc2 = integrity_mod.main([
+        "--plugin-id", "logon-aws",
+        "--version", "1.7.2",
+        "--append-artifact", str(exe_path),
+        "--sums-file", str(sums_path),
+        "--summary-file", str(summary_file),
+    ])
+    assert rc2 == 0
+
+    merged_sums = integrity_mod.parse_existing_sha256sums(sums_path)
+    assert merged_sums["logon-aws.zip"] == integrity_mod.compute_sha256(zip_path)
+    assert merged_sums["LogonAWS-Setup-1.7.2.exe"] == integrity_mod.compute_sha256(exe_path)
+
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "logon-aws.zip" in summary_text
+    assert "LogonAWS-Setup-1.7.2.exe" in summary_text
+    assert "sbom.cdx.json" in summary_text
+    assert merged_sums["logon-aws.zip"] in summary_text
