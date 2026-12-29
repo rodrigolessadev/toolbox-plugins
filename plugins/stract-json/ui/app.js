@@ -697,6 +697,122 @@
     return parsedList.map((obj) => formatVisualValue(obj, 0, maxDepth)).join('\n\n');
   }
 
+  // ─────────────────────── Helpers de Pré-visualização Somente Leitura (#369) ───────────────────────
+
+  const MEDIA_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.svg']);
+  const MEDIA_PDF_EXTS = new Set(['.pdf']);
+  const MEDIA_SHEET_EXTS = new Set(['.csv', '.xls', '.xlsx']);
+  const MEDIA_DOC_EXTS = new Set(['.docx', '.doc']);
+  const MEDIA_PREVIEW_TYPES = new Set(['image', 'pdf', 'spreadsheet', 'document']);
+  const MEDIA_PAGE_SIZE = 200;
+
+  const PREVIEW_ALLOWED_TAGS = new Set([
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'p', 'br', 'hr', 'div', 'span',
+    'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup',
+    'code', 'pre', 'blockquote',
+    'ul', 'ol', 'li',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+    'a', 'img',
+  ]);
+  const PREVIEW_DROP_TAGS = new Set([
+    'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form', 'noscript', 'template',
+  ]);
+  const PREVIEW_ALLOWED_ATTRS = {
+    a: new Set(['href', 'title']),
+    img: new Set(['src', 'alt', 'title', 'width', 'height']),
+    th: new Set(['colspan', 'rowspan']),
+    td: new Set(['colspan', 'rowspan']),
+    ol: new Set(['start']),
+  };
+  const PREVIEW_SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
+
+  function getFileExtLower(name) {
+    const s = String(name || '');
+    const idx = s.lastIndexOf('.');
+    return idx >= 0 ? s.slice(idx).toLowerCase() : '';
+  }
+
+  function getClientFileType(name) {
+    const ext = getFileExtLower(name);
+    if (ext === '.json') return 'json';
+    if (MEDIA_IMAGE_EXTS.has(ext)) return 'image';
+    if (MEDIA_PDF_EXTS.has(ext)) return 'pdf';
+    if (MEDIA_SHEET_EXTS.has(ext)) return 'spreadsheet';
+    if (MEDIA_DOC_EXTS.has(ext)) return 'document';
+    return 'text';
+  }
+
+  function isMediaPreviewType(fileType) {
+    return MEDIA_PREVIEW_TYPES.has(String(fileType || '').toLowerCase());
+  }
+
+  function isPreviewFilename(name) {
+    return isMediaPreviewType(getClientFileType(name));
+  }
+
+  function _escapePreviewAttr(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  function _isSafePreviewHref(url) {
+    const trimmed = String(url || '').trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith('#')) return true;
+    const compact = trimmed.replace(/[\x00-\x20]+/g, '').toLowerCase();
+    return compact.startsWith('http:') || compact.startsWith('https:') || compact.startsWith('mailto:');
+  }
+
+  function sanitizePreviewHtml(rawHtml) {
+    if (!rawHtml || typeof rawHtml !== 'string') return '';
+    let input = rawHtml.replace(/<!--[\s\S]*?-->/g, '');
+    for (const tag of PREVIEW_DROP_TAGS) {
+      const pairRe = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi');
+      const openRe = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi');
+      input = input.replace(pairRe, '').replace(openRe, '');
+    }
+    const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^<>]*?)?)\s*(\/?)>/g;
+    const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    return input.replace(tagRe, (fullMatch, rawTagName, rawAttrs, selfClose) => {
+      const isClosing = fullMatch.startsWith('</');
+      const tag = String(rawTagName).toLowerCase();
+      if (!PREVIEW_ALLOWED_TAGS.has(tag)) return '';
+      if (isClosing) return `</${tag}>`;
+      const allowed = PREVIEW_ALLOWED_ATTRS[tag];
+      const safeAttrs = [];
+      if (allowed && rawAttrs) {
+        attrRe.lastIndex = 0;
+        let m;
+        while ((m = attrRe.exec(rawAttrs)) !== null) {
+          const attrName = m[1].toLowerCase();
+          if (attrName.startsWith('on') || attrName === 'style' || !allowed.has(attrName)) continue;
+          const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] || ''));
+          if (attrName === 'href') {
+            if (!_isSafePreviewHref(rawVal)) continue;
+            safeAttrs.push(`href="${_escapePreviewAttr(rawVal)}"`);
+            if (!rawVal.trim().startsWith('#')) safeAttrs.push('rel="noopener noreferrer"');
+          } else if (attrName === 'src') {
+            if (!PREVIEW_SAFE_IMG_DATA_RE.test(rawVal.trim())) continue;
+            safeAttrs.push(`src="${_escapePreviewAttr(rawVal.trim())}"`);
+          } else if (attrName === 'colspan' || attrName === 'rowspan' || attrName === 'start' || attrName === 'width' || attrName === 'height') {
+            const num = parseInt(rawVal, 10);
+            if (!Number.isFinite(num) || num < 0) continue;
+            safeAttrs.push(`${attrName}="${num}"`);
+          } else {
+            safeAttrs.push(`${attrName}="${_escapePreviewAttr(rawVal)}"`);
+          }
+        }
+      }
+      const attrStr = safeAttrs.length ? ` ${safeAttrs.join(' ')}` : '';
+      const closeSlash = (tag === 'br' || tag === 'hr' || tag === 'img') && selfClose ? ' /' : '';
+      return `<${tag}${attrStr}${closeSlash}>`;
+    });
+  }
+
   const StractJsonHelpers = {
     DEFAULT_COLOR_KEYS,
     THEME_PRESETS,
@@ -714,6 +830,10 @@
     buildOutlineEntries,
     computeLineCol,
     lineColToOffset,
+    getClientFileType,
+    isMediaPreviewType,
+    isPreviewFilename,
+    sanitizePreviewHtml,
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -775,8 +895,8 @@
 
   function cacheElements() {
     const ids = [
-      'pluginVersionBadge', 'btnToggleSidebar', 'btnNewFile', 'btnOpenFile', 'btnOpenFolder',
-      'btnSaveFile', 'btnFormat2', 'btnFormat4', 'btnMinify', 'btnExtractToTab',
+      'pluginVersionBadge', 'readOnlyHeaderBadge', 'btnToggleSidebar', 'btnNewFile', 'btnOpenFile', 'btnOpenFolder',
+      'btnSaveFile', 'btnFormat2', 'btnFormat4', 'btnMinify', 'btnExtractToTab', 'modeSwitcher',
       'btnModeSplit', 'btnModeReader', 'btnModeEditor', 'btnToggleAppTheme', 'appThemeIcon',
       'tabsList', 'btnNewTab', 'fileExplorerPane', 'btnToggleExplorer', 'explorerChevron',
       'explorerFolderTitle', 'btnNewExplorerFile', 'btnNewExplorerDir', 'btnToggleJsonOnly',
@@ -788,6 +908,16 @@
       'paneSplitter', 'readerPane', 'readerModeBadge',
       'btnExpandAllTree', 'btnCollapseAllTree', 'readerFieldFilter', 'btnCopyAllReader',
       'btnExtractReaderToTab', 'kibanaMetaBar', 'readerContent',
+      'mediaPreviewPane', 'mediaPreviewMeta', 'mediaImageControls', 'btnMediaZoomOut',
+      'btnMediaZoomReset', 'btnMediaZoomIn', 'btnMediaImageFit', 'mediaPdfControls',
+      'btnOpenPdfExternal', 'mediaSheetControls', 'mediaCsvEncodingWrap', 'mediaCsvEncodingSelect',
+      'mediaSheetSearchInput', 'mediaImageWrap', 'mediaPreviewImg', 'mediaPdfWrap',
+      'mediaPdfFrame', 'btnOpenPdfFallback', 'mediaSheetWrap', 'mediaSheetTabs',
+      'mediaSheetTable', 'mediaSheetThead', 'mediaSheetTbody', 'mediaSheetEmpty',
+      'mediaSheetFooterInfo', 'btnMediaPagePrev', 'mediaPageIndicator', 'btnMediaPageNext',
+      'mediaDocWrap', 'mediaLegacyDocBanner', 'mediaDocContent', 'mediaMissingOfficeCard',
+      'mediaMissingOfficeMsg', 'btnOpenMissingExternal', 'mediaErrorCard', 'mediaErrorMsg',
+      'btnOpenErrorExternal',
       'statJsonStatus', 'statCursor', 'statLines', 'statChars', 'statTabInfo',
       'dropOverlay', 'tabContextMenu', 'explorerContextMenu', 'explorerCtxManageSection',
       'modalCloseConfirm', 'modalCloseText', 'btnCloseCancel', 'btnCloseDiscard', 'btnCloseSave',
@@ -1107,7 +1237,13 @@
   function applyViewMode(mode) {
     const valid = ['split', 'reader', 'editor'].includes(mode) ? mode : 'split';
     state.viewMode = valid;
-    document.body.classList.remove('layout-split', 'layout-reader', 'layout-editor');
+    const activeTab = getActiveTab();
+    if (isMediaPreviewTab(activeTab)) {
+      applyReadOnlyUiState(activeTab);
+      scheduleSessionSave();
+      return;
+    }
+    document.body.classList.remove('layout-split', 'layout-reader', 'layout-editor', 'layout-media-preview');
     document.body.classList.add(`layout-${valid}`);
     [els.btnModeSplit, els.btnModeReader, els.btnModeEditor].forEach((btn) => {
       if (!btn) return;
@@ -1119,6 +1255,544 @@
       els.editorPane.style.width = '';
     }
     scheduleSessionSave();
+  }
+
+  // ─────────────────────── Pré-visualização Somente Leitura (Runtime) ───────────────────────
+
+  const officeAssetLoadPromises = {};
+
+  function isMediaPreviewTab(tab) {
+    if (!tab) return false;
+    return isMediaPreviewType(tab.fileType || (tab.filePath ? getClientFileType(tab.filePath) : ''));
+  }
+
+  function isReadOnlyTab(tab) {
+    if (!tab) return false;
+    if (tab.readOnly) return true;
+    if (isMediaPreviewTab(tab)) return true;
+    if (tab.filePath && getClientFileType(tab.filePath) !== 'json') return true;
+    return false;
+  }
+
+  function getIconForFileType(fileType, filename) {
+    const t = fileType || getClientFileType(filename);
+    if (t === 'image') return 'image';
+    if (t === 'spreadsheet') return 'file-spreadsheet';
+    if (t === 'json') return 'code';
+    return 'file-text';
+  }
+
+  function formatPreviewBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function sanitizePreviewDom(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    for (const el of Array.from(rootEl.querySelectorAll('*'))) {
+      const tag = el.tagName.toLowerCase();
+      if (PREVIEW_DROP_TAGS.has(tag)) { el.remove(); continue; }
+      if (!PREVIEW_ALLOWED_TAGS.has(tag)) {
+        const parent = el.parentNode;
+        if (parent) {
+          while (el.firstChild) parent.insertBefore(el.firstChild, el);
+          parent.removeChild(el);
+        }
+        continue;
+      }
+      const allowed = PREVIEW_ALLOWED_ATTRS[tag] || new Set();
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (name === 'rel' && tag === 'a') continue;
+        if (name.startsWith('on') || name === 'style' || !allowed.has(name)) {
+          el.removeAttribute(attr.name);
+        } else if (name === 'href' && !_isSafePreviewHref(attr.value)) {
+          el.removeAttribute(attr.name);
+        } else if (name === 'src' && !PREVIEW_SAFE_IMG_DATA_RE.test(String(attr.value || '').trim())) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+
+  function base64ToUint8ArrayPreview(b64) {
+    const bin = atob(b64 || '');
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  function createBlobUrlFromBase64(b64, mime) {
+    const bytes = base64ToUint8ArrayPreview(b64);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  }
+
+  function revokeTabBlobUrl(tab) {
+    if (tab && tab.blobUrl) {
+      try { URL.revokeObjectURL(tab.blobUrl); } catch (_) {}
+      tab.blobUrl = '';
+    }
+  }
+
+  function applyReadOnlyUiState(tab) {
+    const isMedia = isMediaPreviewTab(tab);
+    const isRO = isReadOnlyTab(tab);
+
+    if (els.readOnlyHeaderBadge) els.readOnlyHeaderBadge.classList.toggle('hidden', !isRO);
+    if (els.mediaPreviewPane) els.mediaPreviewPane.classList.toggle('hidden', !isMedia);
+
+    const setBtnDisabled = (btn, disabled, hide = false) => {
+      if (!btn) return;
+      btn.disabled = Boolean(disabled);
+      btn.classList.toggle('is-readonly-disabled', Boolean(disabled));
+      btn.classList.toggle('is-readonly-hidden', Boolean(hide));
+    };
+
+    if (isMedia) {
+      document.body.classList.remove('layout-split', 'layout-reader', 'layout-editor');
+      document.body.classList.add('layout-media-preview');
+      setBtnDisabled(els.btnSaveFile, true, true);
+      setBtnDisabled(els.btnFormat2, true, true);
+      setBtnDisabled(els.btnFormat4, true, true);
+      setBtnDisabled(els.btnMinify, true, true);
+      setBtnDisabled(els.btnExtractToTab, true, true);
+      if (els.modeSwitcher) {
+        els.modeSwitcher.classList.add('is-readonly-disabled');
+        els.modeSwitcher.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      }
+      if (els.statJsonStatus) {
+        els.statJsonStatus.textContent = 'Somente leitura';
+        els.statJsonStatus.className = 'status-pill status-neutral';
+      }
+      if (els.statCursor) els.statCursor.textContent = '';
+      if (els.statLines) {
+        const labelMap = { image: 'Imagem', pdf: 'PDF', spreadsheet: 'Planilha', document: 'Documento' };
+        els.statLines.textContent = labelMap[tab.fileType] || 'Pré-visualização';
+      }
+      if (els.statChars) els.statChars.textContent = tab.previewSize ? formatPreviewBytes(tab.previewSize) : '';
+      return;
+    }
+
+    document.body.classList.remove('layout-media-preview');
+    const mode = ['split', 'reader', 'editor'].includes(state.viewMode) ? state.viewMode : 'split';
+    document.body.classList.add(`layout-${mode}`);
+    if (els.modeSwitcher) {
+      els.modeSwitcher.classList.remove('is-readonly-disabled');
+      els.modeSwitcher.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    }
+    if (mode === 'split' && els.editorPane) {
+      els.editorPane.style.width = `${state.editorSplitPercent}%`;
+    } else if (els.editorPane) {
+      els.editorPane.style.width = '';
+    }
+
+    setBtnDisabled(els.btnSaveFile, isRO, false);
+    setBtnDisabled(els.btnFormat2, isRO, false);
+    setBtnDisabled(els.btnFormat4, isRO, false);
+    setBtnDisabled(els.btnMinify, isRO, false);
+    setBtnDisabled(els.btnExtractToTab, false, false);
+
+    if (state.cmEditor && typeof state.cmEditor.setReadOnly === 'function') {
+      state.cmEditor.setReadOnly(isRO);
+    }
+  }
+
+  async function ensureOfficeAssetLoaded(assetName) {
+    if (assetName === 'xlsx' && window.XLSX) return true;
+    if (assetName === 'mammoth' && window.mammoth) return true;
+    if (officeAssetLoadPromises[assetName]) return officeAssetLoadPromises[assetName];
+
+    officeAssetLoadPromises[assetName] = (async () => {
+      if (!state.api || typeof state.api.get_office_viewer_asset !== 'function') {
+        throw new Error('API do office-viewer indisponível.');
+      }
+      const res = await state.api.get_office_viewer_asset(assetName);
+      if (!res || !res.success || !res.content) {
+        throw new Error((res && res.error) || `Falha ao carregar asset ${assetName}.`);
+      }
+      const script = document.createElement('script');
+      script.setAttribute('data-office-asset', assetName);
+      script.textContent = res.content;
+      document.head.appendChild(script);
+      return true;
+    })();
+
+    try {
+      return await officeAssetLoadPromises[assetName];
+    } catch (err) {
+      delete officeAssetLoadPromises[assetName];
+      throw err;
+    }
+  }
+
+  function detectPreviewCsvDelimiter(text) {
+    const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim().length > 0).slice(0, 20);
+    if (!lines.length) return ',';
+    let best = ',', bestScore = -1;
+    for (const delim of [',', ';', '\t']) {
+      const counts = lines.map((line) => {
+        let c = 0, inQ = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') { if (inQ && line[i + 1] === '"') i++; else inQ = !inQ; }
+          else if (ch === delim && !inQ) c++;
+        }
+        return c;
+      });
+      const total = counts.reduce((a, b) => a + b, 0);
+      if (!total) continue;
+      const score = total * 2 + counts.filter((c) => c > 0).length * 10 + counts.filter((c) => c === counts[0]).length * 15;
+      if (score > bestScore) { bestScore = score; best = delim; }
+    }
+    return best;
+  }
+
+  function parsePreviewWorkbook(payload) {
+    let workbook;
+    if (payload.type === 'csv') {
+      const delim = detectPreviewCsvDelimiter(payload.text || '');
+      workbook = window.XLSX.read(payload.text || '', { type: 'string', FS: delim, raw: false, cellDates: true });
+    } else {
+      const bytes = base64ToUint8ArrayPreview(payload.base64 || '');
+      workbook = window.XLSX.read(bytes, { type: 'array', cellDates: true, cellNF: true, cellText: true });
+    }
+    const sheets = {};
+    for (const name of workbook.SheetNames) {
+      const ws = workbook.Sheets[name];
+      if (!ws || !ws['!ref']) { sheets[name] = { headers: [], rows: [] }; continue; }
+      const range = window.XLSX.utils.decode_range(ws['!ref']);
+      const maxR = Math.min(range.e.r, range.s.r + 25000);
+      const maxC = Math.min(range.e.c, range.s.c + 150);
+      const matrix = [];
+      for (let r = range.s.r; r <= maxR; r++) {
+        const row = [];
+        for (let c = range.s.c; c <= maxC; c++) {
+          const cell = ws[window.XLSX.utils.encode_cell({ r, c })];
+          if (!cell) row.push('');
+          else if (cell.w !== undefined && cell.w !== null) row.push(String(cell.w));
+          else if (cell.v instanceof Date && !Number.isNaN(cell.v.getTime())) row.push(cell.v.toLocaleDateString('pt-BR'));
+          else row.push(cell.v !== undefined && cell.v !== null ? String(cell.v) : '');
+        }
+        matrix.push(row);
+      }
+      const headers = matrix.length ? matrix[0].map((v, i) => (String(v).trim() ? String(v) : `Col ${i + 1}`)) : [];
+      const rows = matrix.length > 1 ? matrix.slice(1) : [];
+      sheets[name] = { headers, rows };
+    }
+    return { sheetNames: workbook.SheetNames, sheets };
+  }
+
+  async function applyPreviewPayloadToTab(tab, payload) {
+    revokeTabBlobUrl(tab);
+    tab.needsHydration = false;
+    tab.loadingPreview = false;
+    tab.previewError = '';
+    tab.officeViewerMissing = false;
+    tab.officeViewerMessage = '';
+    tab.previewSize = payload.size || 0;
+    tab.mtime = payload.mtime || tab.mtime || 0;
+    tab.previewSubType = payload.type || '';
+    tab.fileType = payload.fileType || getClientFileType(payload.filename || payload.path);
+    tab.readOnly = true;
+
+    if (!payload.success) {
+      tab.previewError = payload.error || 'Não foi possível pré-visualizar este arquivo.';
+      return;
+    }
+    if (payload.officeViewerMissing) {
+      tab.officeViewerMissing = true;
+      tab.officeViewerMessage = payload.message || 'Instale o plugin Visualizador de Documentos (office-viewer) pelo Marketplace do Toolbox para visualizar este arquivo.';
+      return;
+    }
+    if (tab.fileType === 'image') {
+      tab.dataUrl = payload.data_url || '';
+      tab.imageZoom = tab.imageZoom || 100;
+      tab.imageFit = tab.imageFit !== false;
+      return;
+    }
+    if (tab.fileType === 'pdf') {
+      tab.blobUrl = payload.base64 ? createBlobUrlFromBase64(payload.base64, 'application/pdf') : '';
+      return;
+    }
+    if (tab.fileType === 'spreadsheet') {
+      try {
+        await ensureOfficeAssetLoaded('xlsx');
+        tab.sheetData = parsePreviewWorkbook(payload);
+        tab.detectedEncoding = payload.encoding || tab.csvEncoding || 'auto';
+        if (!tab.activeSheet || !tab.sheetData.sheets[tab.activeSheet]) {
+          tab.activeSheet = tab.sheetData.sheetNames[0] || '';
+        }
+        tab.sheetPage = 1;
+      } catch (err) {
+        tab.previewError = `Falha ao renderizar planilha: ${err.message || err}`;
+      }
+      return;
+    }
+    if (tab.fileType === 'document') {
+      if (payload.type === 'docx') {
+        try {
+          await ensureOfficeAssetLoaded('mammoth');
+          const bytes = base64ToUint8ArrayPreview(payload.base64 || '');
+          const res = await window.mammoth.convertToHtml({ arrayBuffer: bytes.buffer });
+          tab.docHtml = sanitizePreviewHtml(res.value || '');
+          tab.docText = '';
+          tab.legacyWarning = false;
+        } catch (err) {
+          tab.previewError = `Falha ao renderizar documento .docx: ${err.message || err}`;
+        }
+      } else {
+        tab.docHtml = '';
+        tab.docText = payload.text || '(Nenhum texto legível encontrado neste arquivo .doc)';
+        tab.legacyWarning = Boolean(payload.legacyWarning);
+      }
+    }
+  }
+
+  async function openOrFocusPreviewFile(payload) {
+    if (!payload || !payload.path) return null;
+    const existing = state.tabs.find((t) => t.filePath && t.filePath.toLowerCase() === payload.path.toLowerCase());
+    const tab = existing || {
+      id: generateTabId(),
+      title: payload.filename || getBasename(payload.path),
+      filePath: payload.path,
+      fileType: payload.fileType || getClientFileType(payload.filename || payload.path),
+      readOnly: true,
+      content: '',
+      savedContent: '',
+      dirty: false,
+      mtime: payload.mtime || 0,
+      scrollTop: 0,
+      cursorPos: 0,
+      imageZoom: 100,
+      imageFit: true,
+      csvEncoding: 'auto',
+      activeSheet: '',
+      sheetSearch: '',
+      sheetPage: 1,
+      sheetSortCol: null,
+      sheetSortDir: null,
+      dataUrl: '',
+      blobUrl: '',
+      sheetData: null,
+      docHtml: '',
+      docText: '',
+      legacyWarning: false,
+      previewError: '',
+      officeViewerMissing: false,
+      officeViewerMessage: '',
+      previewSize: 0,
+      previewSubType: '',
+      needsHydration: false,
+      loadingPreview: false,
+    };
+    if (!existing) state.tabs.push(tab);
+    await applyPreviewPayloadToTab(tab, payload);
+    renderTabs();
+    activateTab(tab.id);
+    scheduleSessionSave();
+    return tab;
+  }
+
+  async function hydrateReadOnlyTab(tab, encoding = null) {
+    if (!tab || !tab.filePath || !state.api || typeof state.api.read_preview_file !== 'function') return;
+    tab.loadingPreview = true;
+    try {
+      const res = await state.api.read_preview_file(tab.filePath, encoding || tab.csvEncoding || 'auto');
+      await applyPreviewPayloadToTab(tab, res || { success: false, error: 'Resposta vazia ao ler arquivo.' });
+    } catch (err) {
+      tab.loadingPreview = false;
+      tab.previewError = `Falha ao abrir arquivo: ${err.message || err}`;
+    }
+    if (state.activeTabId === tab.id) {
+      renderMediaPreviewTab(tab);
+      applyReadOnlyUiState(tab);
+    }
+  }
+
+  function applyMediaImageZoomUi(tab) {
+    const zoom = Math.min(400, Math.max(20, Number(tab.imageZoom) || 100));
+    tab.imageZoom = zoom;
+    if (els.mediaPreviewImg) {
+      els.mediaPreviewImg.classList.toggle('is-fit', Boolean(tab.imageFit));
+      els.mediaPreviewImg.style.width = tab.imageFit ? '' : `${zoom}%`;
+    }
+    if (els.btnMediaZoomReset) els.btnMediaZoomReset.textContent = `${zoom}%`;
+    if (els.btnMediaImageFit) els.btnMediaImageFit.classList.toggle('active', Boolean(tab.imageFit));
+  }
+
+  function renderMediaSpreadsheet(tab) {
+    const data = tab.sheetData;
+    if (!data || !els.mediaSheetTabs || !els.mediaSheetThead || !els.mediaSheetTbody) return;
+
+    els.mediaSheetTabs.innerHTML = '';
+    for (const name of data.sheetNames) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `media-sheet-tab-btn${name === tab.activeSheet ? ' active' : ''}`;
+      b.textContent = name;
+      b.addEventListener('click', () => {
+        tab.activeSheet = name;
+        tab.sheetPage = 1;
+        tab.sheetSortCol = null;
+        tab.sheetSortDir = null;
+        renderMediaSpreadsheet(tab);
+        scheduleSessionSave();
+      });
+      els.mediaSheetTabs.appendChild(b);
+    }
+
+    const sheet = data.sheets[tab.activeSheet] || { headers: [], rows: [] };
+    els.mediaSheetThead.innerHTML = '';
+    const htr = document.createElement('tr');
+    const numTh = document.createElement('th');
+    numTh.className = 'row-num-col';
+    numTh.textContent = '#';
+    htr.appendChild(numTh);
+
+    sheet.headers.forEach((h, colIdx) => {
+      const th = document.createElement('th');
+      const indicator = tab.sheetSortCol === colIdx ? (tab.sheetSortDir === 'asc' ? ' ▲' : ' ▼') : '';
+      th.textContent = `${h}${indicator}`;
+      th.addEventListener('click', () => {
+        if (tab.sheetSortCol !== colIdx) { tab.sheetSortCol = colIdx; tab.sheetSortDir = 'asc'; }
+        else if (tab.sheetSortDir === 'asc') { tab.sheetSortDir = 'desc'; }
+        else { tab.sheetSortCol = null; tab.sheetSortDir = null; }
+        tab.sheetPage = 1;
+        renderMediaSpreadsheet(tab);
+      });
+      htr.appendChild(th);
+    });
+    els.mediaSheetThead.appendChild(htr);
+
+    const q = String(tab.sheetSearch || '').trim().toLowerCase();
+    let rows = sheet.rows.map((r, i) => ({ row: r, idx: i + 1 }));
+    if (q) rows = rows.filter((item) => item.row.some((cell) => String(cell ?? '').toLowerCase().includes(q)));
+    if (tab.sheetSortCol !== null && tab.sheetSortDir) {
+      const col = tab.sheetSortCol;
+      const mult = tab.sheetSortDir === 'asc' ? 1 : -1;
+      rows.sort((a, b) => mult * String(a.row[col] ?? '').localeCompare(String(b.row[col] ?? ''), 'pt-BR', { numeric: true, sensitivity: 'base' }));
+    }
+
+    const totalPages = Math.max(1, Math.ceil(rows.length / MEDIA_PAGE_SIZE));
+    tab.sheetPage = Math.min(Math.max(1, tab.sheetPage || 1), totalPages);
+    const start = (tab.sheetPage - 1) * MEDIA_PAGE_SIZE;
+    const pageItems = rows.slice(start, start + MEDIA_PAGE_SIZE);
+
+    els.mediaSheetTbody.innerHTML = '';
+    if (els.mediaSheetEmpty) els.mediaSheetEmpty.classList.toggle('hidden', pageItems.length > 0);
+    const frag = document.createDocumentFragment();
+    for (const item of pageItems) {
+      const tr = document.createElement('tr');
+      const nTd = document.createElement('td');
+      nTd.className = 'row-num-cell';
+      nTd.textContent = String(item.idx);
+      tr.appendChild(nTd);
+      for (let c = 0; c < sheet.headers.length; c++) {
+        const td = document.createElement('td');
+        const v = String(item.row[c] ?? '');
+        td.textContent = v;
+        td.title = v;
+        tr.appendChild(td);
+      }
+      frag.appendChild(tr);
+    }
+    els.mediaSheetTbody.appendChild(frag);
+
+    if (els.mediaSheetFooterInfo) {
+      const filteredTxt = rows.length !== sheet.rows.length ? ` (${rows.length} filtradas)` : '';
+      const encTxt = tab.previewSubType === 'csv' ? ` • ${tab.detectedEncoding || tab.csvEncoding || 'auto'}` : '';
+      els.mediaSheetFooterInfo.textContent = `${tab.activeSheet} • ${sheet.rows.length}×${sheet.headers.length}${filteredTxt}${encTxt}`;
+    }
+    if (els.mediaPageIndicator) els.mediaPageIndicator.textContent = `Pág. ${tab.sheetPage} / ${totalPages}`;
+    if (els.btnMediaPagePrev) els.btnMediaPagePrev.disabled = tab.sheetPage <= 1;
+    if (els.btnMediaPageNext) els.btnMediaPageNext.disabled = tab.sheetPage >= totalPages;
+  }
+
+  function renderMediaPreviewTab(tab) {
+    if (!tab) return;
+    [els.mediaImageWrap, els.mediaPdfWrap, els.mediaSheetWrap, els.mediaDocWrap, els.mediaMissingOfficeCard, els.mediaErrorCard]
+      .forEach((el) => { if (el) el.classList.add('hidden'); });
+    [els.mediaImageControls, els.mediaPdfControls, els.mediaSheetControls]
+      .forEach((el) => { if (el) el.classList.add('hidden'); });
+
+    const sizeLabel = tab.previewSize ? ` • ${formatPreviewBytes(tab.previewSize)}` : '';
+    if (els.mediaPreviewMeta) els.mediaPreviewMeta.textContent = `${tab.title}${sizeLabel}`;
+
+    if (tab.loadingPreview) {
+      if (els.mediaErrorMsg) els.mediaErrorMsg.textContent = 'Carregando pré-visualização...';
+      if (els.mediaErrorCard) els.mediaErrorCard.classList.remove('hidden');
+      return;
+    }
+    if (tab.officeViewerMissing) {
+      if (els.mediaMissingOfficeMsg && tab.officeViewerMessage) els.mediaMissingOfficeMsg.textContent = tab.officeViewerMessage;
+      if (els.mediaMissingOfficeCard) els.mediaMissingOfficeCard.classList.remove('hidden');
+      if (typeof window.renderIcons === 'function') window.renderIcons(els.mediaMissingOfficeCard);
+      return;
+    }
+    if (tab.previewError) {
+      if (els.mediaErrorMsg) els.mediaErrorMsg.textContent = tab.previewError;
+      if (els.mediaErrorCard) els.mediaErrorCard.classList.remove('hidden');
+      if (typeof window.renderIcons === 'function') window.renderIcons(els.mediaErrorCard);
+      return;
+    }
+    if (tab.fileType === 'image') {
+      if (els.mediaPreviewImg) {
+        els.mediaPreviewImg.src = tab.dataUrl || '';
+        els.mediaPreviewImg.alt = tab.title;
+        applyMediaImageZoomUi(tab);
+      }
+      if (els.mediaImageWrap) els.mediaImageWrap.classList.remove('hidden');
+      if (els.mediaImageControls) els.mediaImageControls.classList.remove('hidden');
+      return;
+    }
+    if (tab.fileType === 'pdf') {
+      if (els.mediaPdfFrame && els.mediaPdfFrame.src !== (tab.blobUrl || '')) {
+        els.mediaPdfFrame.src = tab.blobUrl || 'about:blank';
+      }
+      if (els.mediaPdfWrap) els.mediaPdfWrap.classList.remove('hidden');
+      if (els.mediaPdfControls) els.mediaPdfControls.classList.remove('hidden');
+      if (typeof window.renderIcons === 'function') window.renderIcons(els.mediaPdfWrap);
+      return;
+    }
+    if (tab.fileType === 'spreadsheet') {
+      if (els.mediaCsvEncodingWrap) {
+        els.mediaCsvEncodingWrap.classList.toggle('hidden', tab.previewSubType !== 'csv' && getFileExtLower(tab.filePath || tab.title) !== '.csv');
+      }
+      if (els.mediaCsvEncodingSelect) els.mediaCsvEncodingSelect.value = tab.csvEncoding || 'auto';
+      if (els.mediaSheetSearchInput) els.mediaSheetSearchInput.value = tab.sheetSearch || '';
+      if (els.mediaSheetControls) els.mediaSheetControls.classList.remove('hidden');
+      if (els.mediaSheetWrap) els.mediaSheetWrap.classList.remove('hidden');
+      renderMediaSpreadsheet(tab);
+      return;
+    }
+    if (tab.fileType === 'document') {
+      if (els.mediaDocContent) {
+        els.mediaDocContent.innerHTML = '';
+        if (tab.docHtml) {
+          els.mediaDocContent.innerHTML = tab.docHtml;
+          sanitizePreviewDom(els.mediaDocContent);
+        } else {
+          const pre = document.createElement('pre');
+          pre.className = 'doc-legacy-text';
+          pre.textContent = tab.docText || '';
+          els.mediaDocContent.appendChild(pre);
+        }
+      }
+      if (els.mediaLegacyDocBanner) els.mediaLegacyDocBanner.classList.toggle('hidden', !tab.legacyWarning);
+      if (els.mediaDocWrap) els.mediaDocWrap.classList.remove('hidden');
+      if (typeof window.renderIcons === 'function') window.renderIcons(els.mediaDocWrap);
+    }
+  }
+
+  async function openActivePreviewExternal() {
+    const tab = getActiveTab();
+    if (!tab || !tab.filePath || !state.api || typeof state.api.open_preview_external !== 'function') return;
+    const res = await state.api.open_preview_external(tab.filePath);
+    if (!res || !res.success) {
+      showToast((res && res.error) || 'Não foi possível abrir no visualizador do sistema.', 'error');
+    }
   }
 
   function applyExplorerCollapsed(collapsed) {
@@ -1156,6 +1830,8 @@
       id,
       title,
       filePath: opts.filePath || '',
+      fileType: opts.fileType || (opts.filePath ? getClientFileType(opts.filePath) : 'json'),
+      readOnly: opts.readOnly !== undefined ? Boolean(opts.readOnly) : (Boolean(opts.filePath) && getClientFileType(opts.filePath) !== 'json'),
       content: opts.content !== undefined ? String(opts.content) : '',
       savedContent: opts.savedContent !== undefined ? String(opts.savedContent) : (opts.filePath ? String(opts.content || '') : ''),
       dirty: opts.dirty !== undefined ? Boolean(opts.dirty) : false,
@@ -1163,7 +1839,9 @@
       scrollTop: opts.scrollTop || 0,
       cursorPos: opts.cursorPos || 0,
     };
-    if (opts.savedContent === undefined && !opts.filePath && tab.content) {
+    if (tab.readOnly) {
+      tab.dirty = false;
+    } else if (opts.savedContent === undefined && !opts.filePath && tab.content) {
       tab.dirty = true;
     }
     state.tabs.push(tab);
@@ -1181,14 +1859,26 @@
       el.className = `tab-item${tab.id === state.activeTabId ? ' active' : ''}`;
       el.setAttribute('role', 'tab');
       el.setAttribute('aria-selected', tab.id === state.activeTabId ? 'true' : 'false');
-      el.title = tab.filePath || tab.title;
+      const isRO = isReadOnlyTab(tab);
+      el.title = isRO ? `${tab.filePath || tab.title} (Somente leitura)` : (tab.filePath || tab.title);
+
+      const iconSpan = document.createElement('span');
+      iconSpan.className = 'icon-sm';
+      iconSpan.setAttribute('data-icon', getIconForFileType(tab.fileType, tab.filePath || tab.title));
+      el.appendChild(iconSpan);
 
       const titleSpan = document.createElement('span');
       titleSpan.className = 'tab-title';
       titleSpan.textContent = tab.title;
       el.appendChild(titleSpan);
 
-      if (tab.dirty) {
+      if (isRO) {
+        const roPill = document.createElement('span');
+        roPill.className = 'tab-readonly-pill';
+        roPill.title = 'Somente leitura';
+        roPill.innerHTML = '<span data-icon="lock"></span>';
+        el.appendChild(roPill);
+      } else if (tab.dirty) {
         const dot = document.createElement('span');
         dot.className = 'tab-dirty-dot';
         dot.title = 'Alterações não salvas';
@@ -1255,7 +1945,7 @@
         useJsonLanguage: true,
         onChange: (nextVal) => {
           const tab = getActiveTab();
-          if (tab) {
+          if (tab && !isReadOnlyTab(tab)) {
             tab.content = nextVal;
             tab.dirty = tab.content !== tab.savedContent;
             renderTabs();
@@ -1287,7 +1977,7 @@
 
   function activateTab(tabId) {
     const current = getActiveTab();
-    if (current && state.cmEditor) {
+    if (current && !isMediaPreviewTab(current) && state.cmEditor) {
       current.content = state.cmEditor.getValue();
       current.scrollTop = state.cmEditor.getScrollTop();
       current.cursorPos = state.cmEditor.getSelection().start || 0;
@@ -1299,8 +1989,26 @@
     state.collapsedPaths.clear();
     state.activeOutlineId = null;
 
+    if (isMediaPreviewTab(next)) {
+      applyReadOnlyUiState(next);
+      renderMediaPreviewTab(next);
+      renderOutline();
+      renderTabs();
+      renderExplorerTree();
+      updateWindowTitle();
+      if (next.needsHydration && !next.loadingPreview && next.filePath) {
+        hydrateReadOnlyTab(next);
+      }
+      scheduleSessionSave();
+      return;
+    }
+
+    applyReadOnlyUiState(next);
     if (state.cmEditor) {
       state.cmEditor.restoreViewState(next.viewState || null, next.content, next.cursorPos || 0, next.scrollTop || 0);
+      if (typeof state.cmEditor.setReadOnly === 'function') {
+        state.cmEditor.setReadOnly(isReadOnlyTab(next));
+      }
     }
     updateGutterAndStats();
     scheduleValidation();
@@ -1313,6 +2021,10 @@
 
   async function saveTab(tab, forceSaveAs = false) {
     if (!tab) return false;
+    if (isReadOnlyTab(tab)) {
+      showToast('Arquivo em modo somente leitura: apenas arquivos .json podem ser salvos.', 'info');
+      return false;
+    }
     if (!state.api) {
       showToast('API desktop indisponível para salvar.', 'error');
       return false;
@@ -1349,7 +2061,8 @@
   function closeTabImmediate(tabId) {
     const idx = state.tabs.findIndex((t) => t.id === tabId);
     if (idx === -1) return;
-    state.tabs.splice(idx, 1);
+    const [removed] = state.tabs.splice(idx, 1);
+    if (removed) revokeTabBlobUrl(removed);
     if (state.api && typeof state.api.delete_tab_snapshot === 'function') {
       Promise.resolve(state.api.delete_tab_snapshot(tabId)).catch(() => {});
     }
@@ -1390,20 +2103,37 @@
   async function saveSessionNow() {
     if (!state.api || typeof state.api.save_session !== 'function') return;
     const current = getActiveTab();
-    if (current && state.cmEditor) {
+    if (current && !isMediaPreviewTab(current) && state.cmEditor) {
       current.content = state.cmEditor.getValue();
       current.scrollTop = state.cmEditor.getScrollTop();
       current.cursorPos = state.cmEditor.getSelection().start || 0;
     }
     const snapshots = {};
     const sessionTabs = state.tabs.map((t) => {
+      if (isMediaPreviewTab(t)) {
+        return {
+          id: t.id,
+          title: t.title,
+          filename: t.title,
+          filePath: t.filePath,
+          path: t.filePath,
+          fileType: t.fileType || getClientFileType(t.filePath || t.title),
+          readOnly: true,
+          mtime: t.mtime || 0,
+          csvEncoding: t.csvEncoding || 'auto',
+          activeSheet: t.activeSheet || '',
+          zoom: Number(t.imageZoom) || 100,
+        };
+      }
       snapshots[t.id] = t.content;
       return {
         id: t.id,
         title: t.title,
         filePath: t.filePath,
-        dirty: t.dirty,
-        savedContent: t.dirty ? t.savedContent : '',
+        fileType: t.fileType || getClientFileType(t.filePath || t.title),
+        readOnly: isReadOnlyTab(t),
+        dirty: isReadOnlyTab(t) ? false : t.dirty,
+        savedContent: (!isReadOnlyTab(t) && t.dirty) ? t.savedContent : '',
         scrollTop: t.scrollTop || 0,
         cursorPos: t.cursorPos || 0,
       };
@@ -1448,7 +2178,10 @@
         if (typeof d.sidebarSplitRatio === 'number') state.editorSplitPercent = Math.max(20, Math.min(80, d.sidebarSplitRatio));
         if (typeof d.jsonOnly === 'boolean') {
           state.jsonOnly = d.jsonOnly;
-          if (els.btnToggleJsonOnly) els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
+          if (els.btnToggleJsonOnly) {
+            els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
+            els.btnToggleJsonOnly.textContent = state.jsonOnly ? '.json' : 'Tudo';
+          }
         }
         if (typeof d.isExplorerCollapsed === 'boolean') applyExplorerCollapsed(d.isExplorerCollapsed);
         if (typeof d.isOutlineCollapsed === 'boolean') applyOutlineCollapsed(d.isOutlineCollapsed);
@@ -1456,17 +2189,59 @@
         if (d.viewMode) applyViewMode(d.viewMode);
 
         for (const t of d.tabs || []) {
-          state.tabs.push({
-            id: t.id || generateTabId(),
-            title: t.title || 'sem-titulo.json',
-            filePath: t.filePath || '',
-            content: t.content !== undefined ? String(t.content) : '',
-            savedContent: t.dirty ? String(t.savedContent || '') : String(t.content || ''),
-            dirty: Boolean(t.dirty),
-            mtime: 0,
-            scrollTop: t.scrollTop || 0,
-            cursorPos: t.cursorPos || 0,
-          });
+          const fp = t.filePath || t.path || '';
+          const ft = String(t.fileType || (fp ? getClientFileType(fp) : 'json'));
+          if (isMediaPreviewType(ft)) {
+            state.tabs.push({
+              id: t.id || generateTabId(),
+              title: t.title || t.filename || getBasename(fp),
+              filePath: fp,
+              fileType: ft,
+              readOnly: true,
+              content: '',
+              savedContent: '',
+              dirty: false,
+              mtime: t.mtime || 0,
+              scrollTop: 0,
+              cursorPos: 0,
+              needsHydration: true,
+              loadingPreview: false,
+              imageZoom: Number(t.zoom) || 100,
+              imageFit: true,
+              csvEncoding: t.csvEncoding || 'auto',
+              activeSheet: t.activeSheet || '',
+              sheetSearch: '',
+              sheetPage: 1,
+              sheetSortCol: null,
+              sheetSortDir: null,
+              dataUrl: '',
+              blobUrl: '',
+              sheetData: null,
+              docHtml: '',
+              docText: '',
+              legacyWarning: false,
+              previewError: '',
+              officeViewerMissing: false,
+              officeViewerMessage: '',
+              previewSize: 0,
+              previewSubType: '',
+            });
+          } else {
+            const isRO = Boolean(t.readOnly) || (Boolean(fp) && getClientFileType(fp) !== 'json');
+            state.tabs.push({
+              id: t.id || generateTabId(),
+              title: t.title || 'sem-titulo.json',
+              filePath: fp,
+              fileType: ft,
+              readOnly: isRO,
+              content: t.content !== undefined ? String(t.content) : '',
+              savedContent: (!isRO && t.dirty) ? String(t.savedContent || '') : String(t.content || ''),
+              dirty: isRO ? false : Boolean(t.dirty),
+              mtime: 0,
+              scrollTop: t.scrollTop || 0,
+              cursorPos: t.cursorPos || 0,
+            });
+          }
         }
         if (d.openedFolder) {
           state.openedFolder = d.openedFolder;
@@ -1498,14 +2273,22 @@
 
   function openLoadedFile(fileRes) {
     if (!fileRes || !fileRes.success) return;
+    if (isMediaPreviewType(fileRes.fileType || getClientFileType(fileRes.filename || fileRes.path))) {
+      openOrFocusPreviewFile(fileRes);
+      return;
+    }
     const existing = state.tabs.find((t) => t.filePath && t.filePath === fileRes.path);
     if (existing) {
       activateTab(existing.id);
       return;
     }
+    const ft = fileRes.fileType || getClientFileType(fileRes.path || fileRes.filename);
+    const isRO = fileRes.readOnly !== undefined ? Boolean(fileRes.readOnly) : (Boolean(fileRes.path) && ft !== 'json');
     createTab({
       title: fileRes.filename || getBasename(fileRes.path),
       filePath: fileRes.path,
+      fileType: ft,
+      readOnly: isRO,
       content: fileRes.content || '',
       savedContent: fileRes.content || '',
       dirty: false,
@@ -1644,7 +2427,7 @@
 
           const icon = document.createElement('span');
           icon.className = 'tree-node-icon';
-          icon.setAttribute('data-icon', node.name.toLowerCase().endsWith('.json') ? 'code' : 'file-text');
+          icon.setAttribute('data-icon', getIconForFileType(node.file_type, node.name));
           row.appendChild(icon);
 
           const name = document.createElement('span');
@@ -1653,7 +2436,14 @@
           row.appendChild(name);
 
           row.addEventListener('click', async () => {
-            if (!state.api || !state.api.read_file) return;
+            if (!state.api) return;
+            if (isPreviewFilename(node.path || node.name) && typeof state.api.read_preview_file === 'function') {
+              const res = await state.api.read_preview_file(node.path);
+              if (res && res.success) await openOrFocusPreviewFile(res);
+              else showToast((res && res.error) || 'Falha ao abrir pré-visualização.', 'error');
+              return;
+            }
+            if (!state.api.read_file) return;
             const res = await state.api.read_file(node.path);
             if (res && res.success) openLoadedFile(res);
             else showToast((res && res.error) || 'Falha ao abrir arquivo.', 'error');
@@ -1952,6 +2742,11 @@
   }
 
   async function runFormat(indent) {
+    const activeTab = getActiveTab();
+    if (isReadOnlyTab(activeTab)) {
+      showToast('Formatação disponível apenas para arquivos .json editáveis.', 'info');
+      return;
+    }
     const raw = getEditorText();
     if (!raw.trim()) return;
     let res = null;
@@ -1974,6 +2769,11 @@
   }
 
   async function runMinify() {
+    const activeTab = getActiveTab();
+    if (isReadOnlyTab(activeTab)) {
+      showToast('Minificação disponível apenas para arquivos .json editáveis.', 'info');
+      return;
+    }
     const raw = getEditorText();
     if (!raw.trim()) return;
     let res = null;
@@ -2335,6 +3135,17 @@
 
   function renderOutline() {
     if (!els.outlineList) return;
+    const activeTab = getActiveTab();
+    if (isMediaPreviewTab(activeTab)) {
+      state.outlineEntries = [];
+      if (els.outlineCountBadge) els.outlineCountBadge.textContent = '0';
+      els.outlineList.innerHTML = '';
+      const info = document.createElement('div');
+      info.className = 'outline-empty';
+      info.textContent = 'Pré-visualização somente leitura (sem estrutura JSON).';
+      els.outlineList.appendChild(info);
+      return;
+    }
     const raw = getEditorText();
     const entries = buildOutlineEntries(raw, state.lastReaderResult);
     state.outlineEntries = entries;
@@ -2716,9 +3527,82 @@
     els.btnToggleJsonOnly.addEventListener('click', async () => {
       state.jsonOnly = !state.jsonOnly;
       els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
+      els.btnToggleJsonOnly.textContent = state.jsonOnly ? '.json' : 'Tudo';
       if (state.openedFolder) await refreshExplorer();
       scheduleSessionSave();
     });
+    if (els.btnMediaZoomOut) {
+      els.btnMediaZoomOut.addEventListener('click', () => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'image') return;
+        t.imageFit = false;
+        t.imageZoom = Math.max(20, (Number(t.imageZoom) || 100) - 20);
+        applyMediaImageZoomUi(t);
+      });
+    }
+    if (els.btnMediaZoomIn) {
+      els.btnMediaZoomIn.addEventListener('click', () => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'image') return;
+        t.imageFit = false;
+        t.imageZoom = Math.min(400, (Number(t.imageZoom) || 100) + 20);
+        applyMediaImageZoomUi(t);
+      });
+    }
+    if (els.btnMediaZoomReset) {
+      els.btnMediaZoomReset.addEventListener('click', () => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'image') return;
+        t.imageFit = false;
+        t.imageZoom = 100;
+        applyMediaImageZoomUi(t);
+      });
+    }
+    if (els.btnMediaImageFit) {
+      els.btnMediaImageFit.addEventListener('click', () => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'image') return;
+        t.imageFit = !t.imageFit;
+        applyMediaImageZoomUi(t);
+      });
+    }
+    [els.btnOpenPdfExternal, els.btnOpenPdfFallback, els.btnOpenMissingExternal, els.btnOpenErrorExternal].forEach((b) => {
+      if (b) b.addEventListener('click', openActivePreviewExternal);
+    });
+    if (els.mediaCsvEncodingSelect) {
+      els.mediaCsvEncodingSelect.addEventListener('change', async (e) => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'spreadsheet') return;
+        t.csvEncoding = e.target.value || 'auto';
+        await hydrateReadOnlyTab(t, t.csvEncoding);
+        scheduleSessionSave();
+      });
+    }
+    if (els.mediaSheetSearchInput) {
+      els.mediaSheetSearchInput.addEventListener('input', (e) => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'spreadsheet') return;
+        t.sheetSearch = String(e.target.value || '');
+        t.sheetPage = 1;
+        renderMediaSpreadsheet(t);
+      });
+    }
+    if (els.btnMediaPagePrev) {
+      els.btnMediaPagePrev.addEventListener('click', () => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'spreadsheet') return;
+        t.sheetPage = Math.max(1, (t.sheetPage || 1) - 1);
+        renderMediaSpreadsheet(t);
+      });
+    }
+    if (els.btnMediaPageNext) {
+      els.btnMediaPageNext.addEventListener('click', () => {
+        const t = getActiveTab();
+        if (!t || t.fileType !== 'spreadsheet') return;
+        t.sheetPage = (t.sheetPage || 1) + 1;
+        renderMediaSpreadsheet(t);
+      });
+    }
     els.btnRefreshExplorer.addEventListener('click', () => refreshExplorer(false));
     els.explorerFilterInput.addEventListener('input', () => renderExplorerTree());
     if (els.btnToggleOutline) {
@@ -2971,8 +3855,27 @@
       const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
       for (const file of files) {
         try {
+          if (file.path && isPreviewFilename(file.path || file.name) && state.api && typeof state.api.read_preview_file === 'function') {
+            const res = await state.api.read_preview_file(file.path);
+            if (res && res.success) await openOrFocusPreviewFile(res);
+            else showToast((res && res.error) || 'Falha ao pré-visualizar arquivo.', 'error');
+            continue;
+          }
+          if (isPreviewFilename(file.name)) {
+            showToast('Use o botão Abrir ou o Explorador para pré-visualizar este arquivo.', 'info');
+            continue;
+          }
           const text = await file.text();
-          createTab({ title: file.name, content: text, savedContent: '', dirty: true });
+          const ft = getClientFileType(file.path || file.name);
+          createTab({
+            title: file.name,
+            filePath: file.path || '',
+            fileType: ft,
+            readOnly: Boolean(file.path) && ft !== 'json',
+            content: text,
+            savedContent: '',
+            dirty: !(Boolean(file.path) && ft !== 'json'),
+          });
         } catch (_) {
           // ignora
         }

@@ -639,3 +639,230 @@ def test_issue_365_reader_copy_and_bracket_specificity():
     assert copy_fn_body.index("navigator.clipboard.writeText") < copy_fn_body.index("state.api.copy_text")
     assert "state.readerSelectAllActive = true" in app_js
     assert "formatVisualReaderText(state.lastReaderResult, field)" in app_js
+
+
+# ─────────────────────── Novos testes — Issue #369 ───────────────────────
+
+def test_issue_369_resolve_office_viewer_dir_and_assets(tmp_path: Path, monkeypatch):
+    """Issue #369: resolução dinâmica do office-viewer, status e allowlist de assets."""
+    fake_home = tmp_path / "home"
+    fake_ov = fake_home / ".toolbox" / "plugins" / "office-viewer"
+    vendor_dir = fake_ov / "ui" / "vendor"
+    vendor_dir.mkdir(parents=True)
+    (fake_ov / "domain.py").write_text("def read_document_file(p, encoding='auto', force=False):\n    return {'success': True, 'type': 'csv'}\n", encoding="utf-8")
+    (vendor_dir / "xlsx.full.min.js").write_text("window.XLSX = {};", encoding="utf-8")
+    (vendor_dir / "mammoth.browser.min.js").write_text("window.mammoth = {};", encoding="utf-8")
+
+    monkeypatch.setattr(Path, "home", lambda: fake_home)
+    monkeypatch.delenv("APPDATA", raising=False)
+
+    assert stract_domain.resolve_office_viewer_dir() == fake_ov.resolve()
+
+    status = stract_domain.get_office_viewer_status()
+    assert status["available"] is True
+    assert status["path"] == str(fake_ov.resolve())
+    assert status["assets"]["xlsx"].endswith("xlsx.full.min.js")
+    assert status["assets"]["mammoth"].endswith("mammoth.browser.min.js")
+
+    ok_asset = stract_domain.get_office_viewer_asset("mammoth")
+    assert ok_asset["success"] is True
+    assert "window.mammoth" in ok_asset["content"]
+
+    assert stract_domain.get_office_viewer_asset("../domain.py")["success"] is False
+
+    # Confirma que os bundles pesados NÃO foram copiados para dentro de stract-json
+    sj_vendor = PLUGIN_DIR / "ui" / "vendor"
+    assert not (sj_vendor / "xlsx.full.min.js").exists()
+    assert not (sj_vendor / "mammoth.browser.min.js").exists()
+
+
+def test_issue_369_read_preview_file_and_readonly_rules(tmp_path: Path, monkeypatch):
+    """Issue #369: preview imagem/SVG/PDF, limite 25MB, Office presente/ausente e trava não-.json."""
+    img_path = tmp_path / "captura.svg"
+    img_path.write_text('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', encoding="utf-8")
+    res_img = stract_domain.read_preview_file(str(img_path))
+    assert res_img["success"] is True
+    assert res_img["fileType"] == "image"
+    assert res_img["readOnly"] is True
+    assert res_img["data_url"].startswith("data:image/svg+xml;base64,")
+    assert "<script>" not in res_img["data_url"]
+
+    pdf_path = tmp_path / "evidencia.pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n%evidencia\n")
+    res_pdf = stract_domain.read_preview_file(str(pdf_path))
+    assert res_pdf["success"] is True
+    assert res_pdf["fileType"] == "pdf"
+    assert res_pdf["readOnly"] is True
+    assert res_pdf["mime"] == "application/pdf"
+    assert res_pdf["base64"]
+
+    # Extensão inválida e arquivo ausente
+    exe_path = tmp_path / "bin.exe"
+    exe_path.write_bytes(b"MZ")
+    assert stract_domain.read_preview_file(str(exe_path))["success"] is False
+    assert stract_domain.read_preview_file(str(tmp_path / "sumiu.png"))["success"] is False
+
+    # Limite 25 MB
+    big_pdf = tmp_path / "enorme.pdf"
+    big_pdf.write_bytes(b"0")
+    monkeypatch.setattr(stract_domain, "MAX_FILE_SIZE_BYTES", 0)
+    res_big = stract_domain.read_preview_file(str(big_pdf))
+    assert res_big["success"] is False
+    assert "limite" in res_big["error"].lower()
+    monkeypatch.setattr(stract_domain, "MAX_FILE_SIZE_BYTES", 25 * 1024 * 1024)
+
+    # Regra estrita: apenas .json permite edição e salvamento
+    json_file = tmp_path / "payload.json"
+    log_file = tmp_path / "app.log"
+    json_file.write_text('{"ok": true}', encoding="utf-8")
+    log_file.write_text("INFO log", encoding="utf-8")
+
+    assert stract_domain.read_text_file(str(json_file))["readOnly"] is False
+    assert stract_domain.read_text_file(str(log_file))["readOnly"] is True
+    assert stract_domain.save_text_file(str(json_file), '{"ok": false}')["success"] is True
+    assert stract_domain.save_text_file(str(log_file), "mutado")["success"] is False
+    assert stract_domain.save_text_file(str(pdf_path), "x")["success"] is False
+
+    api = stract_main.StractJsonApi()
+    res_api_save = api.save_file(str(log_file), "mutado")
+    assert res_api_save["success"] is False
+    assert res_api_save.get("readOnly") is True
+    assert api.save_file_dialog("x", str(pdf_path), "evidencia.pdf")["success"] is False
+
+    # Office com office-viewer presente (pasta irmã real)
+    csv_path = tmp_path / "incidentes.csv"
+    csv_path.write_text("id,sev\n1,HIGH\n", encoding="utf-8")
+    res_csv = stract_domain.read_preview_file(str(csv_path))
+    assert res_csv["success"] is True
+    assert res_csv["fileType"] == "spreadsheet"
+    assert res_csv["readOnly"] is True
+    assert res_csv["officeViewerAvailable"] is True
+    assert "HIGH" in res_csv["text"]
+
+    # Office com office-viewer ausente -> card amigável
+    monkeypatch.setattr(stract_domain, "resolve_office_viewer_dir", lambda: None)
+    res_missing = stract_domain.read_preview_file(str(csv_path))
+    assert res_missing["success"] is True
+    assert res_missing["officeViewerMissing"] is True
+    assert res_missing["readOnly"] is True
+    assert "office-viewer" in res_missing["message"]
+    assert "Marketplace" in res_missing["message"]
+
+
+def test_issue_369_explorer_types_and_hot_exit_no_binary(tmp_path: Path, monkeypatch):
+    """Issue #369: Explorador com tipos diferenciados e Hot Exit sem base64/binário."""
+    (tmp_path / "a.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "ev.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "rel.pdf").write_bytes(b"%PDF-1.4")
+    (tmp_path / "tab.xlsx").write_bytes(b"PK\x03\x04")
+    (tmp_path / "doc.docx").write_bytes(b"PK\x03\x04")
+
+    res_all = stract_domain.list_directory_tree(str(tmp_path), json_only=False)
+    assert res_all["success"] is True
+    by_name = {n["name"]: n["file_type"] for n in res_all["tree"] if n["type"] == "file"}
+    assert by_name == {
+        "a.json": "json",
+        "doc.docx": "document",
+        "ev.png": "image",
+        "rel.pdf": "pdf",
+        "tab.xlsx": "spreadsheet",
+    }
+
+    session_dir = tmp_path / "session"
+    session_dir.mkdir()
+    monkeypatch.setattr(stract_domain, "get_session_dir", lambda: session_dir)
+
+    session_data = {
+        "activeTabId": "tab-2",
+        "tabs": [
+            {"id": "tab-1", "title": "a.json", "filePath": str(tmp_path / "a.json"), "dirty": False},
+            {
+                "id": "tab-2",
+                "title": "ev.png",
+                "filePath": str(tmp_path / "ev.png"),
+                "fileType": "image",
+                "readOnly": True,
+                "base64": "SECRET_B64",
+                "data_url": "data:image/png;base64,SECRET_B64",
+                "content": "BINARY_LEAK",
+            },
+        ],
+    }
+    assert stract_domain.save_session(session_data, {"tab-1": "{}", "tab-2": "NO_TMP"})["success"] is True
+
+    raw_session = (session_dir / "session.json").read_text(encoding="utf-8")
+    assert "SECRET_B64" not in raw_session
+    assert "BINARY_LEAK" not in raw_session
+    assert (session_dir / "tab-1.tmp").exists()
+    assert not (session_dir / "tab-2.tmp").exists()
+
+    loaded = stract_domain.load_session()
+    assert loaded["success"] is True
+    by_id = {t["id"]: t for t in loaded["data"]["tabs"]}
+    assert by_id["tab-1"]["content"] == "{}"
+    assert by_id["tab-2"]["readOnly"] is True
+    assert by_id["tab-2"]["fileType"] == "image"
+    assert "base64" not in by_id["tab-2"]
+    assert "content" not in by_id["tab-2"]
+
+
+def test_issue_369_ui_readonly_cm6_and_xss_sanitizer():
+    """Issue #369: contratos UI, CM6 setReadOnly, Sumário informativo e sanitizador anti-XSS via Node."""
+    import shutil
+    import subprocess
+
+    ui_dir = PLUGIN_DIR / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+    cm_src = (ui_dir / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    cm_bundle = (ui_dir / "vendor" / "codemirror.bundle.js").read_text(encoding="utf-8")
+
+    for snippet in (
+        'id="readOnlyHeaderBadge"',
+        'id="mediaPreviewPane"',
+        'id="mediaPreviewImg"',
+        'id="mediaPdfFrame"',
+        'id="btnOpenPdfExternal"',
+        'id="mediaSheetWrap"',
+        'id="mediaDocWrap"',
+        'id="mediaMissingOfficeCard"',
+        "Somente leitura",
+    ):
+        assert snippet in html, f"Snippet ausente em index.html: {snippet}"
+
+    assert "body.layout-media-preview" in css
+    assert ".badge-readonly" in css
+    assert "readOnlyCompartment" in cm_src
+    assert "setReadOnly" in cm_src
+    assert "setReadOnly" in cm_bundle
+    assert "Pré-visualização somente leitura (sem estrutura JSON)." in app_js
+    assert "get_office_viewer_asset" in app_js
+    assert "open_preview_external" in app_js
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js não disponível")
+
+    app_js_path = (ui_dir / "app.js").resolve()
+    script = f"""
+const assert = require('assert');
+const H = require({json.dumps(str(app_js_path))});
+assert.strictEqual(H.getClientFileType('a.json'), 'json');
+assert.strictEqual(H.getClientFileType('a.log'), 'text');
+assert.strictEqual(H.getClientFileType('a.svg'), 'image');
+assert.strictEqual(H.getClientFileType('a.pdf'), 'pdf');
+assert.strictEqual(H.getClientFileType('a.xlsx'), 'spreadsheet');
+assert.strictEqual(H.getClientFileType('a.docx'), 'document');
+assert.strictEqual(H.isPreviewFilename('a.pdf'), true);
+assert.strictEqual(H.isPreviewFilename('a.json'), false);
+
+const dirty = '<p onclick="evil()" style="color:red">ok</p><script>alert(1)</script><svg onload=alert(2)></svg><a href="javascript:alert(3)">x</a><a href="https://example.com">ok</a><img src="https://evil.com/a.png"><img src="data:image/png;base64,AAAA">';
+const clean = H.sanitizePreviewHtml(dirty);
+assert.ok(!clean.includes('script') && !clean.includes('svg') && !clean.includes('onclick') && !clean.includes('javascript:') && !clean.includes('evil.com') && !clean.includes('style='));
+assert.ok(clean.includes('https://example.com') && clean.includes('data:image/png;base64,AAAA'));
+console.log('OK');
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node #369 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "OK" in proc.stdout

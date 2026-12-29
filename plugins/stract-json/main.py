@@ -111,9 +111,24 @@ class StractJsonApi(BasePluginApi):
     def log_event(self, level: str, target: str, message: str) -> dict:
         return domain.write_log_line(level, target, message)
 
+    # ── Pré-visualização Somente Leitura (Imagem, PDF, Office) ──
+    def get_office_viewer_status(self) -> dict:
+        return domain.get_office_viewer_status()
+
+    def get_office_viewer_asset(self, asset_name: str) -> dict:
+        return domain.get_office_viewer_asset(asset_name)
+
+    def read_preview_file(self, path: str, encoding: str = "auto") -> dict:
+        return domain.read_preview_file(path, encoding=encoding)
+
+    def open_preview_external(self, path: str) -> dict:
+        return domain.open_preview_external(path)
+
     # ── Arquivos & Diálogos ──
     def get_initial_file(self) -> dict:
         if self.initial_file and Path(self.initial_file).is_file():
+            if domain.is_preview_extension(self.initial_file):
+                return domain.read_preview_file(self.initial_file)
             return domain.read_text_file(self.initial_file)
         return {"success": False}
 
@@ -127,6 +142,7 @@ class StractJsonApi(BasePluginApi):
                 allow_multiple=True,
                 file_types=(
                     "JSON e Logs (*.json;*.log;*.txt;*.ndjson;*.jsonl)",
+                    "Pré-visualizações (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.ico;*.svg;*.pdf;*.csv;*.xls;*.xlsx;*.docx;*.doc)",
                     "Arquivos JSON (*.json)",
                     "Logs e Texto (*.log;*.txt)",
                     "Todos os arquivos (*.*)",
@@ -137,7 +153,7 @@ class StractJsonApi(BasePluginApi):
             paths = result if isinstance(result, (list, tuple)) else [result]
             files = []
             for p in paths:
-                res = domain.read_text_file(p)
+                res = domain.read_preview_file(p) if domain.is_preview_extension(p) else domain.read_text_file(p)
                 if res.get("success"):
                     files.append(res)
             if not files:
@@ -149,6 +165,12 @@ class StractJsonApi(BasePluginApi):
 
     def save_file_dialog(self, content: str, current_path: str = "", default_filename: str = "dados.json") -> dict:
         try:
+            if current_path and (domain.is_preview_extension(current_path) or (Path(current_path).exists() and not domain.is_editable_json_path(current_path))):
+                return {
+                    "success": False,
+                    "readOnly": True,
+                    "error": "Este arquivo está em modo somente leitura. Apenas arquivos .json podem ser salvos.",
+                }
             if current_path and Path(current_path).exists():
                 return domain.save_text_file(current_path, content)
             if not webview or not webview.windows:
