@@ -2182,8 +2182,11 @@ def test_cm6_search_ptbr_m3_and_cbds_paste_precedence():
 
 
 def test_checkbox_white_check_and_editor_theme_disk_persistence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Issue #341: checkbox verde (#22c55e) com ✓ branco e persistência de temas em disco."""
-    monkeypatch.setattr(md_domain, "get_session_dir", lambda: tmp_path)
+    """Issue #341 / #352: checkbox verde (#22c55e) com ✓ branco e persistência de temas em editor_themes."""
+    shared_themes = tmp_path / "editor_themes"
+    shared_themes.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(md_domain, "get_themes_dir", lambda: shared_themes)
+    monkeypatch.setattr(md_domain, "_get_legacy_themes_dir", lambda: tmp_path / "legacy_missing")
 
     # 1. save_editor_theme / list_editor_themes / delete_editor_theme
     save_res = md_domain.save_editor_theme({
@@ -2194,11 +2197,11 @@ def test_checkbox_white_check_and_editor_theme_disk_persistence(tmp_path: Path, 
         "colors": {"bg": "#24292e", "fg": "#e1e4e8", "list": "#ffab70"},
     })
     assert save_res["success"] is True
-    theme_file = tmp_path / "themes" / "github-dark-1.json"
+    theme_file = shared_themes / "github-dark-1.json"
     assert theme_file.is_file()
 
-    # JSON corrompido na pasta themes/ deve ser ignorado sem quebrar list_editor_themes
-    (tmp_path / "themes" / "corrupt.json").write_text("{broken", encoding="utf-8")
+    # JSON corrompido na pasta editor_themes/ deve ser ignorado sem quebrar list_editor_themes
+    (shared_themes / "corrupt.json").write_text("{broken", encoding="utf-8")
 
     list_res = md_domain.list_editor_themes()
     assert list_res["success"] is True
@@ -2341,7 +2344,73 @@ def test_clipboard_fallback_and_issue_344_ui_contracts():
         "confirmExplorerDelete",
     ):
         assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
+
     assert "catch { /* fallback modal */ }" not in app_js
+
+
+def test_shared_editor_themes_dir_and_legacy_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Issue #352: diretório central editor_themes e migração transparente sem perda de dados."""
+    # 1. Resolução Linux/macOS (~/.toolbox/editor_themes)
+    monkeypatch.setattr(md_domain.sys, "platform", "linux")
+    monkeypatch.setattr(md_domain.Path, "home", classmethod(lambda cls: tmp_path))
+    lin_dir = md_domain.get_themes_dir()
+    assert lin_dir == tmp_path / ".toolbox" / "editor_themes"
+    assert lin_dir.is_dir()
+
+    # 2. Resolução Windows (%APPDATA%\com.toolbox.desktop\editor_themes)
+    appdata = tmp_path / "AppData" / "Roaming"
+    monkeypatch.setattr(md_domain.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(appdata))
+    win_dir = md_domain.get_themes_dir()
+    assert win_dir == appdata / "com.toolbox.desktop" / "editor_themes"
+    assert win_dir.is_dir()
+
+    # 3. Migração por cópia do diretório legado sem apagar originais nem sobrescrever existentes
+    legacy_dir = appdata / "com.toolbox.desktop" / "markdown_viewer_session" / "themes"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    legacy_only = legacy_dir / "tema-legado.json"
+    legacy_only.write_text(json.dumps({
+        "id": "tema-legado",
+        "name": "Tema Legado",
+        "base": "dark",
+        "source": "toolbox",
+        "colors": {"bg": "#101010", "fg": "#f0f0f0"},
+    }), encoding="utf-8")
+
+    # Tema já existente em editor_themes NÃO pode ser sobrescrito pelo legado
+    legacy_conflict = legacy_dir / "conflito.json"
+    legacy_conflict.write_text(json.dumps({
+        "id": "conflito",
+        "name": "Versao Legada",
+        "base": "dark",
+        "source": "toolbox",
+        "colors": {"bg": "#000000"},
+    }), encoding="utf-8")
+    shared_conflict = win_dir / "conflito.json"
+    shared_conflict.write_text(json.dumps({
+        "id": "conflito",
+        "name": "Versao Nova",
+        "base": "light",
+        "source": "vscode",
+        "colors": {"bg": "#ffffff"},
+    }), encoding="utf-8")
+
+    listed = md_domain.list_editor_themes()
+    assert listed["success"] is True
+    by_id = {t["id"]: t for t in listed["themes"]}
+    assert "tema-legado" in by_id
+    assert by_id["tema-legado"]["name"] == "Tema Legado"
+    assert by_id["conflito"]["name"] == "Versao Nova"
+    assert by_id["conflito"]["colors"]["bg"] == "#ffffff"
+
+    # Original legado preservado intacto
+    assert legacy_only.is_file()
+    assert (win_dir / "tema-legado.json").is_file()
+
+    # Path traversal segue bloqueado no diretório compartilhado
+    assert md_domain.delete_editor_theme("../fora")["success"] is False
+    assert md_domain.delete_editor_theme("tema-legado")["deleted"] is True
+    assert not (win_dir / "tema-legado.json").exists()
 
 
 def test_structured_logger_format_rotation_and_retention(tmp_path: Path):
@@ -2418,6 +2487,8 @@ def test_log_event_api_and_frontend_integration(tmp_path: Path, monkeypatch):
         "window.logPluginEvent = logPluginEvent;",
     ):
         assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
+
+
 
 
 def test_cm6_crlf_paste_normalization_and_error_isolation():
@@ -2642,12 +2713,4 @@ def test_explorer_scroll_create_nested_and_collapse(tmp_path: Path):
         "isEmptyArea",
     ):
         assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
-
-
-
-
-
-
-
-
 
