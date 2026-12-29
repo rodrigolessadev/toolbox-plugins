@@ -1,4 +1,6 @@
+import base64
 import html
+import importlib.util
 import os
 import re
 import shutil
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import threading
 import traceback
+import webbrowser
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional, Any, Dict
@@ -61,6 +64,12 @@ def save_markdown_file(file_path: str, content: str) -> dict:
         return {"success": False, "error": "Caminho de arquivo não fornecido."}
 
     path = Path(file_path)
+    if path.suffix.lower() in PREVIEW_ONLY_EXTENSIONS:
+        return {
+            "success": False,
+            "readOnly": True,
+            "error": f"Arquivo '{path.name}' está em modo somente leitura. Apenas arquivos Markdown (.md) podem ser salvos.",
+        }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content or "", encoding="utf-8")
@@ -205,31 +214,88 @@ def get_session_dir() -> Path:
     return base_dir
 
 
+def _is_readonly_session_tab(tab: dict) -> bool:
+    if not isinstance(tab, dict):
+        return False
+    if tab.get("readOnly"):
+        return True
+    file_type = str(tab.get("fileType") or "").strip().lower()
+    if file_type in READ_ONLY_FILE_TYPES:
+        return True
+    raw_path = tab.get("filePath") or tab.get("path") or ""
+    if raw_path and Path(str(raw_path)).suffix.lower() in PREVIEW_ONLY_EXTENSIONS:
+        return True
+    return False
+
+
+def _sanitize_session_tabs(tabs: Any) -> tuple[list[dict], set[str]]:
+    clean_tabs: list[dict] = []
+    editable_ids: set[str] = set()
+    if not isinstance(tabs, list):
+        return clean_tabs, editable_ids
+
+    for tab in tabs:
+        if not isinstance(tab, dict):
+            continue
+        tab_id = str(tab.get("id") or "")
+        clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", tab_id)
+        if _is_readonly_session_tab(tab):
+            file_path = str(tab.get("filePath") or tab.get("path") or "")
+            if not file_path:
+                continue
+            filename = str(tab.get("filename") or tab.get("title") or Path(file_path).name)
+            file_type = str(tab.get("fileType") or get_file_type(file_path))
+            entry: dict[str, Any] = {
+                "id": tab_id,
+                "title": filename,
+                "filename": filename,
+                "filePath": file_path,
+                "path": file_path,
+                "fileType": file_type,
+                "readOnly": True,
+                "lastMtime": tab.get("lastMtime") or 0,
+            }
+            for optional_key in ("csvEncoding", "zoom", "activeSheet"):
+                if optional_key in tab and isinstance(tab[optional_key], (str, int, float)):
+                    entry[optional_key] = tab[optional_key]
+            for forbidden in _FORBIDDEN_SESSION_TAB_KEYS:
+                entry.pop(forbidden, None)
+            clean_tabs.append(entry)
+        else:
+            entry = {k: v for k, v in tab.items() if k not in _FORBIDDEN_SESSION_TAB_KEYS or k == "savedContent"}
+            clean_tabs.append(entry)
+            if clean_id:
+                editable_ids.add(clean_id)
+    return clean_tabs, editable_ids
+
+
 def save_session(session_data: dict, snapshots: Optional[dict] = None) -> dict:
-    """Salva os metadados de sessão em session.json e o conteúdo de cada aba em snapshots .tmp."""
+    """Salva os metadados de sessão em session.json e snapshots .tmp apenas para abas editáveis."""
     import json
     try:
         s_dir = get_session_dir()
         session_file = s_dir / "session.json"
-        
-        # Salva o arquivo de índice de sessão
-        session_file.write_text(json.dumps(session_data or {}, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        # Salva os snapshots individuais das abas
-        active_snapshot_files = set()
+        safe_session = dict(session_data or {})
+        clean_tabs, editable_ids = _sanitize_session_tabs(safe_session.get("tabs", []))
+        safe_session["tabs"] = clean_tabs
+
+        # Salva o arquivo de índice de sessão (sem base64 ou dados binários)
+        session_file.write_text(json.dumps(safe_session, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        # Salva os snapshots individuais apenas para abas editáveis
         if snapshots and isinstance(snapshots, dict):
             for tab_id, content in snapshots.items():
                 clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(tab_id))
+                if clean_id not in editable_ids:
+                    continue
                 tmp_file = s_dir / f"{clean_id}.tmp"
                 tmp_file.write_text(content or "", encoding="utf-8")
-                active_snapshot_files.add(tmp_file.name)
 
-        # Remove arquivos temporários órfãos que não pertencem mais às abas abertas
-        tabs = (session_data or {}).get("tabs", [])
-        referenced_ids = {re.sub(r"[^a-zA-Z0-9_\-]", "_", str(t.get("id"))) for t in tabs if t.get("id")}
+        # Remove arquivos temporários órfãos ou pertencentes a abas somente leitura
         for f in s_dir.glob("*.tmp"):
             tab_name_prefix = f.stem
-            if tab_name_prefix not in referenced_ids:
+            if tab_name_prefix not in editable_ids:
                 try:
                     f.unlink()
                 except Exception:
@@ -254,6 +320,29 @@ def load_session() -> dict:
 
         restored_tabs = []
         for tab in tabs:
+            if not isinstance(tab, dict):
+                continue
+            if _is_readonly_session_tab(tab):
+                file_path = str(tab.get("filePath") or tab.get("path") or "")
+                if not file_path:
+                    continue
+                filename = str(tab.get("filename") or tab.get("title") or Path(file_path).name)
+                tab_copy: dict[str, Any] = {
+                    "id": tab.get("id", ""),
+                    "title": filename,
+                    "filename": filename,
+                    "filePath": file_path,
+                    "path": file_path,
+                    "fileType": str(tab.get("fileType") or get_file_type(file_path)),
+                    "readOnly": True,
+                    "lastMtime": tab.get("lastMtime") or 0,
+                }
+                for optional_key in ("csvEncoding", "zoom", "activeSheet"):
+                    if optional_key in tab and isinstance(tab[optional_key], (str, int, float)):
+                        tab_copy[optional_key] = tab[optional_key]
+                restored_tabs.append(tab_copy)
+                continue
+
             tab_id = tab.get("id", "")
             clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", str(tab_id))
             tmp_file = s_dir / f"{clean_id}.tmp"
@@ -308,11 +397,302 @@ def clear_all_session() -> dict:
 
 IGNORED_DIRS = {".git", "node_modules", "__pycache__", "dist", ".venv", "venv"}
 MARKDOWN_EXTENSIONS = {".md", ".markdown", ".mdown", ".mkd"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg"}
+PDF_EXTENSIONS = {".pdf"}
+SPREADSHEET_EXTENSIONS = {".csv", ".xls", ".xlsx"}
+DOCUMENT_EXTENSIONS = {".docx", ".doc"}
+OFFICE_EXTENSIONS = SPREADSHEET_EXTENSIONS | DOCUMENT_EXTENSIONS
+PREVIEW_EXTENSIONS = IMAGE_EXTENSIONS | PDF_EXTENSIONS | OFFICE_EXTENSIONS
+PREVIEW_ONLY_EXTENSIONS = IMAGE_EXTENSIONS | PDF_EXTENSIONS | {".xls", ".xlsx", ".docx", ".doc"}
+READ_ONLY_FILE_TYPES = {"image", "pdf", "spreadsheet", "document"}
+MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024
+
+IMAGE_MIME_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".svg": "image/svg+xml",
+}
+OFFICE_VENDOR_ASSETS = {
+    "xlsx": "xlsx.full.min.js",
+    "mammoth": "mammoth.browser.min.js",
+}
+OFFICE_VIEWER_MISSING_MSG = (
+    "Instale o plugin Visualizador de Documentos (office-viewer) pelo Marketplace "
+    "do Toolbox para visualizar este arquivo."
+)
+_FORBIDDEN_SESSION_TAB_KEYS = {
+    "base64",
+    "data_url",
+    "blobUrl",
+    "bytes",
+    "raw",
+    "sheets",
+    "safeHtml",
+    "content",
+    "savedContent",
+    "text",
+    "rows",
+    "workbook",
+    "data",
+}
+_OFFICE_DOMAIN_CACHE: dict[str, Any] = {"key": None, "module": None}
+
 TEXT_EXTENSIONS = MARKDOWN_EXTENSIONS | {
     ".txt", ".sql", ".json", ".yaml", ".yml", ".xml", ".csv",
     ".log", ".ini", ".cfg", ".toml", ".py", ".js", ".ts",
     ".css", ".html", ".sh", ".ps1",
 }
+
+
+def get_file_type(file_path: str) -> str:
+    """Classifica o tipo lógico do arquivo para abertura e ícones do Explorador."""
+    ext = Path(str(file_path or "")).suffix.lower()
+    if ext in MARKDOWN_EXTENSIONS:
+        return "markdown"
+    if ext in IMAGE_EXTENSIONS:
+        return "image"
+    if ext in PDF_EXTENSIONS:
+        return "pdf"
+    if ext in SPREADSHEET_EXTENSIONS:
+        return "spreadsheet"
+    if ext in DOCUMENT_EXTENSIONS:
+        return "document"
+    return "text"
+
+
+def is_preview_extension(file_path: str) -> bool:
+    """Indica se a extensão pertence aos formatos de pré-visualização somente leitura."""
+    return Path(str(file_path or "")).suffix.lower() in PREVIEW_EXTENSIONS
+
+
+def resolve_office_viewer_dir() -> Optional[Path]:
+    """Localiza o plugin office-viewer instalado ou na pasta irmã de desenvolvimento."""
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidates.append(Path(appdata) / "com.toolbox.desktop" / "plugins" / "office-viewer")
+    candidates.append(Path.home() / ".toolbox" / "plugins" / "office-viewer")
+    candidates.append(Path(__file__).resolve().parent.parent / "office-viewer")
+
+    for cand in candidates:
+        try:
+            if cand.is_dir() and (cand / "domain.py").is_file():
+                return cand.resolve()
+        except OSError:
+            continue
+    return None
+
+
+def _load_office_viewer_domain(office_dir: Path) -> Any:
+    domain_file = (office_dir / "domain.py").resolve()
+    mtime = domain_file.stat().st_mtime
+    cache_key = (str(domain_file), mtime)
+    if _OFFICE_DOMAIN_CACHE.get("key") == cache_key and _OFFICE_DOMAIN_CACHE.get("module") is not None:
+        return _OFFICE_DOMAIN_CACHE["module"]
+
+    spec = importlib.util.spec_from_file_location("office_viewer_runtime_domain", domain_file)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Não foi possível carregar o módulo domain.py do office-viewer.")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _OFFICE_DOMAIN_CACHE["key"] = cache_key
+    _OFFICE_DOMAIN_CACHE["module"] = mod
+    return mod
+
+
+def get_office_viewer_status() -> dict:
+    """Retorna disponibilidade e caminhos dos assets offline do office-viewer."""
+    office_dir = resolve_office_viewer_dir()
+    if office_dir is None:
+        return {
+            "available": False,
+            "path": "",
+            "assets": {"xlsx": "", "mammoth": ""},
+        }
+
+    vendor_dir = office_dir / "ui" / "vendor"
+    assets: dict[str, str] = {}
+    for key, filename in OFFICE_VENDOR_ASSETS.items():
+        asset_path = vendor_dir / filename
+        assets[key] = str(asset_path.resolve()) if asset_path.is_file() else ""
+
+    return {
+        "available": True,
+        "path": str(office_dir),
+        "assets": assets,
+    }
+
+
+def get_office_viewer_asset(asset_name: str) -> dict:
+    """Carrega o conteúdo JS de um asset permitido do office-viewer em runtime (sem cópia no .zip)."""
+    key = str(asset_name or "").strip().lower()
+    if key not in OFFICE_VENDOR_ASSETS:
+        return {"success": False, "error": f"Asset não permitido: '{asset_name}'."}
+
+    office_dir = resolve_office_viewer_dir()
+    if office_dir is None:
+        return {"success": False, "officeViewerMissing": True, "error": OFFICE_VIEWER_MISSING_MSG}
+
+    vendor_dir = (office_dir / "ui" / "vendor").resolve()
+    filename = OFFICE_VENDOR_ASSETS[key]
+    target = (vendor_dir / filename).resolve()
+    if target.parent != vendor_dir or not target.is_file():
+        return {"success": False, "error": f"Asset '{filename}' não encontrado no office-viewer."}
+
+    try:
+        content = target.read_text(encoding="utf-8")
+        return {
+            "success": True,
+            "asset": key,
+            "filename": filename,
+            "path": str(target),
+            "content": content,
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao ler asset '{filename}': {exc}"}
+
+
+def read_preview_file(file_path: str, encoding: str = "auto") -> dict:
+    """Lê arquivos de pré-visualização somente leitura (imagem, PDF ou Office)."""
+    if not file_path or not str(file_path).strip():
+        return {"success": False, "error": "Caminho de arquivo não fornecido."}
+
+    path = Path(str(file_path).strip())
+    if not path.exists():
+        return {"success": False, "error": f"Arquivo '{file_path}' não encontrado."}
+    if not path.is_file():
+        return {"success": False, "error": f"O caminho '{file_path}' não é um arquivo válido."}
+
+    ext = path.suffix.lower()
+    if ext not in PREVIEW_EXTENSIONS:
+        return {"success": False, "error": f"Extensão '{ext or '(sem extensão)'}' não suportada para pré-visualização."}
+
+    try:
+        resolved = path.resolve()
+        stat = resolved.stat()
+        size = stat.st_size
+        mtime = stat.st_mtime
+
+        if size > MAX_FILE_SIZE_BYTES:
+            mb = size / (1024 * 1024)
+            limit_mb = MAX_FILE_SIZE_BYTES // (1024 * 1024)
+            return {
+                "success": False,
+                "error": f"O arquivo '{resolved.name}' possui {mb:.1f} MB, acima do limite de {limit_mb} MB para pré-visualização.",
+                "path": str(resolved),
+                "filename": resolved.name,
+                "size": size,
+                "maxSize": MAX_FILE_SIZE_BYTES,
+            }
+
+        file_type = get_file_type(str(resolved))
+        file_url = resolved.as_uri()
+
+        if ext in IMAGE_EXTENSIONS:
+            mime = IMAGE_MIME_TYPES.get(ext, "application/octet-stream")
+            raw = resolved.read_bytes()
+            b64 = base64.b64encode(raw).decode("ascii")
+            return {
+                "success": True,
+                "fileType": "image",
+                "type": ext.lstrip("."),
+                "extension": ext,
+                "readOnly": True,
+                "path": str(resolved),
+                "filename": resolved.name,
+                "mime": mime,
+                "file_url": file_url,
+                "data_url": f"data:{mime};base64,{b64}",
+                "size": size,
+                "mtime": mtime,
+            }
+
+        if ext in PDF_EXTENSIONS:
+            raw = resolved.read_bytes()
+            b64 = base64.b64encode(raw).decode("ascii")
+            return {
+                "success": True,
+                "fileType": "pdf",
+                "type": "pdf",
+                "extension": ext,
+                "readOnly": True,
+                "path": str(resolved),
+                "filename": resolved.name,
+                "mime": "application/pdf",
+                "file_url": file_url,
+                "base64": b64,
+                "size": size,
+                "mtime": mtime,
+            }
+
+        # Office (.csv, .xls, .xlsx, .docx, .doc) — reuso em runtime do office-viewer
+        office_dir = resolve_office_viewer_dir()
+        if office_dir is None:
+            return {
+                "success": True,
+                "officeViewerMissing": True,
+                "officeViewerAvailable": False,
+                "fileType": file_type,
+                "type": ext.lstrip("."),
+                "extension": ext,
+                "readOnly": True,
+                "path": str(resolved),
+                "filename": resolved.name,
+                "file_url": file_url,
+                "size": size,
+                "mtime": mtime,
+                "message": OFFICE_VIEWER_MISSING_MSG,
+            }
+
+        office_domain = _load_office_viewer_domain(office_dir)
+        res = office_domain.read_document_file(str(resolved), encoding=encoding, force=False)
+        if not isinstance(res, dict):
+            return {"success": False, "error": "Resposta inválida do módulo office-viewer."}
+        res = dict(res)
+        res["fileType"] = file_type
+        res["extension"] = ext
+        res["readOnly"] = True
+        res["officeViewerAvailable"] = True
+        res["officeViewerMissing"] = False
+        res.setdefault("file_url", file_url)
+        return res
+    except PermissionError:
+        return {"success": False, "error": f"Permissão negada ao ler '{path.name}'."}
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao ler arquivo de pré-visualização: {exc}"}
+
+
+def open_preview_external(file_path: str) -> dict:
+    """Abre um arquivo local de pré-visualização no visualizador padrão do sistema."""
+    if not file_path or not str(file_path).strip():
+        return {"success": False, "error": "Caminho de arquivo não fornecido."}
+    path = Path(str(file_path).strip())
+    if not path.exists() or not path.is_file():
+        return {"success": False, "error": f"Arquivo '{file_path}' não encontrado."}
+    if path.suffix.lower() not in PREVIEW_EXTENSIONS:
+        return {"success": False, "error": "Extensão não permitida para abertura externa."}
+
+    resolved = path.resolve()
+    try:
+        if sys.platform == "win32" and hasattr(os, "startfile"):
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+            return {"success": True, "path": str(resolved)}
+        if sys.platform == "darwin" and shutil.which("open"):
+            subprocess.Popen(["open", str(resolved)])
+            return {"success": True, "path": str(resolved)}
+        if shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", str(resolved)])
+            return {"success": True, "path": str(resolved)}
+        opened = webbrowser.open(resolved.as_uri())
+        return {"success": bool(opened), "path": str(resolved)}
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao abrir no visualizador do sistema: {exc}"}
 
 
 def list_directory_tree(root_path: str, md_only: bool = True, max_depth: int = 8) -> dict:
@@ -326,7 +706,7 @@ def list_directory_tree(root_path: str, md_only: bool = True, max_depth: int = 8
     if not root.is_dir():
         return {"success": False, "error": f"O caminho '{root_path}' não é uma pasta."}
 
-    allowed_exts = MARKDOWN_EXTENSIONS if md_only else TEXT_EXTENSIONS
+    allowed_exts = MARKDOWN_EXTENSIONS if md_only else (TEXT_EXTENSIONS | PREVIEW_EXTENSIONS)
 
     def _scan_dir(current: Path, depth: int) -> list[dict]:
         if depth > max_depth:
@@ -367,6 +747,7 @@ def list_directory_tree(root_path: str, md_only: bool = True, max_depth: int = 8
                 "name": f.name,
                 "path": str(f.resolve()),
                 "type": "file",
+                "file_type": get_file_type(f.name),
             })
         return nodes
 

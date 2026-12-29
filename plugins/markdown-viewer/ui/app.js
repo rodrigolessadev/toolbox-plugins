@@ -876,7 +876,10 @@ async function init() {
     if (api && api.get_initial_file) {
       try {
         const initFileRes = await api.get_initial_file();
-        if (initFileRes && initFileRes.success && initFileRes.content !== undefined) {
+        if (initFileRes && initFileRes.success && initFileRes.readOnly) {
+          hasInitialFile = true;
+          openOrFocusPreviewFile(initFileRes);
+        } else if (initFileRes && initFileRes.success && initFileRes.content !== undefined) {
           hasInitialFile = true;
           createTab(initFileRes.filename, initFileRes.path, initFileRes.content, initFileRes.content, false, initFileRes.mtime || 0, true);
         }
@@ -1001,7 +1004,7 @@ async function persistCurrentSession() {
     }
 
     const currentTab = getActiveTab();
-    if (currentTab) {
+    if (currentTab && !isReadOnlyTab(currentTab)) {
       currentTab.content = getEditorValue();
       const metrics = getEditorScrollMetrics();
       currentTab.scrollTop = metrics.scrollTop;
@@ -1019,21 +1022,40 @@ async function persistCurrentSession() {
       sidebarSplitRatio: globalState.sidebarSplitRatio || 0.45,
       isExplorerCollapsed: Boolean(globalState.isExplorerCollapsed),
       explorerMdOnly: Boolean(globalState.explorerMdOnly),
-      tabs: tabs.map(t => ({
-        id: t.id,
-        title: t.title,
-        filePath: t.filePath,
-        savedContent: t.savedContent,
-        isDirty: t.isDirty,
-        lastMtime: t.lastMtime,
-        scrollTop: t.scrollTop || 0,
-        cursorPos: t.cursorPos || { start: 0, end: 0 }
-      }))
+      tabs: tabs.map(t => {
+        if (isReadOnlyTab(t)) {
+          return {
+            id: t.id,
+            title: t.title,
+            filename: t.title,
+            filePath: t.filePath,
+            path: t.filePath,
+            fileType: t.fileType || getClientFileType(t.filePath || t.title),
+            readOnly: true,
+            lastMtime: t.lastMtime || 0,
+            csvEncoding: t.csvEncoding || 'auto',
+            activeSheet: t.activeSheet || '',
+            zoom: Number(t.imageZoom) || 100
+          };
+        }
+        return {
+          id: t.id,
+          title: t.title,
+          filePath: t.filePath,
+          savedContent: t.savedContent,
+          isDirty: t.isDirty,
+          lastMtime: t.lastMtime,
+          scrollTop: t.scrollTop || 0,
+          cursorPos: t.cursorPos || { start: 0, end: 0 }
+        };
+      })
     };
 
     const snapshots = {};
     tabs.forEach(t => {
-      snapshots[t.id] = t.content || '';
+      if (!isReadOnlyTab(t)) {
+        snapshots[t.id] = t.content || '';
+      }
     });
 
     await window.pywebview.api.save_session(sessionData, snapshots);
@@ -1054,20 +1076,62 @@ async function restoreSession() {
       tabs = [];
 
       data.tabs.forEach(t => {
-        const tab = {
-          id: t.id || `tab-${tabIdSeq++}`,
-          title: t.title || 'sem-titulo.md',
-          filePath: t.filePath || '',
-          content: t.content || '',
-          savedContent: t.savedContent || '',
-          isDirty: Boolean(t.isDirty),
-          lastMtime: t.lastMtime || 0,
-          pendingExternalContent: null,
-          pendingExternalMtime: 0,
-          scrollTop: t.scrollTop || 0,
-          cursorPos: t.cursorPos || { start: 0, end: 0 },
-          lastToc: []
-        };
+        const isRO = Boolean(t.readOnly) || READ_ONLY_FILE_TYPES.has(String(t.fileType || '').toLowerCase());
+        const filePath = t.filePath || t.path || '';
+        const title = t.title || t.filename || (isRO && filePath ? filePath.split(/[\\/]/).pop() : 'sem-titulo.md');
+        const tab = isRO
+          ? {
+              id: t.id || `tab-${tabIdSeq++}`,
+              title,
+              filePath,
+              fileType: String(t.fileType || getClientFileType(filePath || title)),
+              readOnly: true,
+              content: '',
+              savedContent: '',
+              isDirty: false,
+              lastMtime: t.lastMtime || 0,
+              pendingExternalContent: null,
+              pendingExternalMtime: 0,
+              scrollTop: 0,
+              cursorPos: { start: 0, end: 0 },
+              lastToc: [],
+              needsHydration: true,
+              loadingPreview: false,
+              previewError: '',
+              officeViewerMissing: false,
+              officeViewerMessage: '',
+              dataUrl: '',
+              blobUrl: '',
+              imageZoom: Number(t.zoom) || 100,
+              imageFit: true,
+              csvEncoding: t.csvEncoding || 'auto',
+              activeSheet: t.activeSheet || '',
+              sheetData: null,
+              sheetSearch: '',
+              sheetPage: 1,
+              sheetSortCol: null,
+              sheetSortDir: null,
+              docHtml: '',
+              docText: '',
+              legacyWarning: false,
+              previewSize: 0,
+              previewExt: '',
+              previewSubType: '',
+            }
+          : {
+              id: t.id || `tab-${tabIdSeq++}`,
+              title,
+              filePath,
+              content: t.content || '',
+              savedContent: t.savedContent || '',
+              isDirty: Boolean(t.isDirty),
+              lastMtime: t.lastMtime || 0,
+              pendingExternalContent: null,
+              pendingExternalMtime: 0,
+              scrollTop: t.scrollTop || 0,
+              cursorPos: t.cursorPos || { start: 0, end: 0 },
+              lastToc: []
+            };
         const num = parseInt((tab.id || '').replace('tab-', ''), 10);
         if (!isNaN(num) && num >= tabIdSeq) {
           tabIdSeq = num + 1;
@@ -1216,19 +1280,27 @@ function renderTabs() {
 
   tabsList.innerHTML = tabs.map(tab => {
     const isActive = tab.id === activeTabId;
-    const isDirty = tab.isDirty;
+    const isRO = isReadOnlyTab(tab);
+    const isDirty = !isRO && tab.isDirty;
     const displayName = getTabDisplayName(tab);
-    const tooltip = tab.filePath ? tab.filePath : `${displayName} (Não salvo no disco)`;
+    const iconName = getTabIconName(tab);
+    const tooltip = isRO
+      ? `${tab.filePath || displayName} (Somente leitura)`
+      : (tab.filePath ? tab.filePath : `${displayName} (Não salvo no disco)`);
+    const roBadge = isRO
+      ? '<span class="tab-readonly-pill" title="Somente leitura"><span data-icon="lock"></span></span>'
+      : '';
 
     return `
-      <div class="tab-item ${isActive ? 'active' : ''} ${isDirty ? 'dirty' : ''}"
+      <div class="tab-item ${isActive ? 'active' : ''} ${isDirty ? 'dirty' : ''}${isRO ? ' is-readonly' : ''}"
            id="tabElement_${tab.id}"
            data-tab-id="${tab.id}"
            title="${escapeHtml(tooltip)}"
            onclick="handleTabClick('${tab.id}', event)"
            oncontextmenu="handleTabContextMenu('${tab.id}', event)">
-        <span class="tab-icon" data-icon="file-text"></span>
+        <span class="tab-icon" data-icon="${iconName}"></span>
         <span class="tab-title">${escapeHtml(displayName)}</span>
+        ${roBadge}
         <span class="tab-dirty-indicator" title="Alterações não salvas"></span>
         <button type="button" class="tab-close-btn"
                 title="Fechar (Ctrl+W)"
@@ -1245,8 +1317,8 @@ function renderTabs() {
 function activateTab(tabId) {
   const currentTab = getActiveTab();
 
-  // Salva o estado atual da aba ativa anterior (incluindo EditorState do CM6)
-  if (currentTab && currentTab.id !== tabId) {
+  // Salva o estado atual da aba ativa anterior apenas se for editável
+  if (currentTab && currentTab.id !== tabId && !isReadOnlyTab(currentTab)) {
     currentTab.content = getEditorValue();
     const metrics = getEditorScrollMetrics();
     currentTab.scrollTop = metrics.scrollTop;
@@ -1263,7 +1335,29 @@ function activateTab(tabId) {
   hideReaderSelectionToolbar();
   activeTabId = tabId;
 
-  // Carrega os dados da nova aba
+  if (isReadOnlyTab(targetTab)) {
+    applyReadOnlyUiState(true);
+    dismissExternalBanner();
+    updateTitle();
+    updateStats();
+    renderTabs();
+    if (globalState.openedFolder) renderFileTree();
+    renderMediaPreviewTab(targetTab);
+    if (targetTab.needsHydration && !targetTab.loadingPreview && targetTab.filePath) {
+      hydrateReadOnlyTab(targetTab);
+    }
+
+    const tabElRo = document.getElementById(`tabElement_${tabId}`);
+    if (tabElRo) {
+      tabElRo.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    }
+    scheduleSessionSave(200);
+    return;
+  }
+
+  applyReadOnlyUiState(false);
+
+  // Carrega os dados da nova aba Markdown
   if (cmEditor) {
     cmEditor.restoreViewState(
       targetTab.cmViewState || null,
@@ -1335,7 +1429,8 @@ function closeTabImmediately(tabId) {
   if (tabIndex === -1) return;
 
   const wasActive = tabId === activeTabId;
-  tabs.splice(tabIndex, 1);
+  const [removed] = tabs.splice(tabIndex, 1);
+  if (removed) revokeTabBlobUrl(removed);
 
   if (window.pywebview && window.pywebview.api && window.pywebview.api.delete_tab_snapshot) {
     window.pywebview.api.delete_tab_snapshot(tabId);
@@ -2283,6 +2378,19 @@ function setupEventListeners() {
     if (files && files.length > 0) {
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
+        if (file.path && isPreviewFilename(file.path || file.name) && window.pywebview && window.pywebview.api && window.pywebview.api.read_preview_file) {
+          const res = await window.pywebview.api.read_preview_file(file.path);
+          if (res && res.success) {
+            await openOrFocusPreviewFile(res);
+          } else if (res && res.error) {
+            showToast(res.error);
+          }
+          continue;
+        }
+        if (isPreviewFilename(file.name)) {
+          showToast('Use o botão Abrir ou o Explorador para pré-visualizar este arquivo.');
+          continue;
+        }
         const text = await file.text();
         openOrFocusFile(file.name, file.path || '', text, Date.now());
       }
@@ -2761,14 +2869,24 @@ function scrollToHeading(e, id) {
 
 function updateStats() {
   const activeTab = getActiveTab();
+  const linesEl = document.getElementById('statLines');
+  const wordsEl = document.getElementById('statWords');
+  const charsEl = document.getElementById('statChars');
+  if (activeTab && isReadOnlyTab(activeTab)) {
+    const labelMap = { image: 'Imagem', pdf: 'PDF', spreadsheet: 'Planilha', document: 'Documento' };
+    if (linesEl) linesEl.textContent = 'Somente leitura';
+    if (wordsEl) wordsEl.textContent = labelMap[activeTab.fileType] || 'Pré-visualização';
+    if (charsEl) charsEl.textContent = activeTab.previewSize ? formatPreviewBytes(activeTab.previewSize) : '';
+    return;
+  }
   const text = activeTab ? activeTab.content : '';
   const lines = text.split(/\r?\n/).length;
   const words = (text.match(/\b\w+\b/g) || []).length;
   const chars = text.length;
 
-  document.getElementById('statLines').textContent = `${lines} linhas`;
-  document.getElementById('statWords').textContent = `${words} palavras`;
-  document.getElementById('statChars').textContent = `${chars} caracteres`;
+  if (linesEl) linesEl.textContent = `${lines} linhas`;
+  if (wordsEl) wordsEl.textContent = `${words} palavras`;
+  if (charsEl) charsEl.textContent = `${chars} caracteres`;
 }
 
 function updateTitle() {
@@ -2798,6 +2916,11 @@ function updateTitle() {
 function updateViewMode(mode) {
   dismissAllContextMenus();
   hideReaderSelectionToolbar();
+  const activeTab = getActiveTab();
+  if (activeTab && isReadOnlyTab(activeTab)) {
+    applyReadOnlyUiState(true);
+    return;
+  }
   globalState.viewMode = mode;
   const main = document.getElementById('mainLayout');
   const btnReader = document.getElementById('btnModeReader');
@@ -2805,7 +2928,7 @@ function updateViewMode(mode) {
   const btnEditor = document.getElementById('btnModeEditor');
 
   [btnReader, btnSplit, btnEditor].forEach(b => b && b.classList.remove('active'));
-  main.classList.remove('layout-reader', 'layout-split', 'layout-editor');
+  main.classList.remove('layout-reader', 'layout-split', 'layout-editor', 'layout-media-preview', 'no-sidebar');
 
   if (mode === 'reader') {
     main.classList.add('layout-reader');
@@ -2854,10 +2977,18 @@ async function handleOpenFile() {
     if (res.success) {
       if (res.files && Array.isArray(res.files)) {
         for (const file of res.files) {
-          openOrFocusFile(file.filename, file.path, file.content, file.mtime || 0);
+          if (file.readOnly || isPreviewFilename(file.filename || file.path)) {
+            await openOrFocusPreviewFile(file);
+          } else {
+            openOrFocusFile(file.filename, file.path, file.content, file.mtime || 0);
+          }
         }
       } else if (res.path) {
-        openOrFocusFile(res.filename, res.path, res.content, res.mtime || 0);
+        if (res.readOnly || isPreviewFilename(res.filename || res.path)) {
+          await openOrFocusPreviewFile(res);
+        } else {
+          openOrFocusFile(res.filename, res.path, res.content, res.mtime || 0);
+        }
       }
     }
   } catch (err) {
@@ -2902,6 +3033,10 @@ function openOrFocusFile(filename, filePath, content, mtime = 0) {
 async function handleSaveFile() {
   const activeTab = getActiveTab();
   if (!activeTab) return false;
+  if (isReadOnlyTab(activeTab)) {
+    showToast('Arquivo em modo somente leitura: apenas arquivos .md podem ser salvos.');
+    return false;
+  }
 
   activeTab.content = getEditorValue();
 
@@ -2952,6 +3087,10 @@ async function handleSaveFile() {
 async function handleSaveFileAs() {
   const activeTab = getActiveTab();
   if (!activeTab) return;
+  if (isReadOnlyTab(activeTab)) {
+    showToast('Arquivo em modo somente leitura: apenas arquivos .md podem ser salvos.');
+    return;
+  }
 
   activeTab.content = getEditorValue();
 
@@ -2980,7 +3119,7 @@ async function handleSaveFileAs() {
 }
 
 async function handleSaveAllFiles() {
-  const dirtyTabs = tabs.filter(t => t.isDirty);
+  const dirtyTabs = tabs.filter(t => !isReadOnlyTab(t) && t.isDirty);
   if (dirtyTabs.length === 0) {
     showToast('Nenhum documento com alterações pendentes.');
     return;
@@ -3007,6 +3146,10 @@ async function handleSaveAllFiles() {
 async function handleExportHtml() {
   const activeTab = getActiveTab();
   if (!activeTab) return;
+  if (isReadOnlyTab(activeTab)) {
+    showToast('Exportação HTML disponível apenas para arquivos Markdown (.md).');
+    return;
+  }
 
   try {
     if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.export_html_dialog) return;
@@ -3064,6 +3207,10 @@ async function copyTextToClipboard(text) {
 
 async function copyRawMarkdown() {
   const activeTab = getActiveTab();
+  if (activeTab && isReadOnlyTab(activeTab)) {
+    showToast('Cópia de Markdown bruto disponível apenas para arquivos .md.');
+    return;
+  }
   const text = activeTab ? activeTab.content : '';
   const success = await copyTextToClipboard(text);
   if (success) {
@@ -3112,7 +3259,7 @@ async function copyCode(btn) {
 function startFileWatcher() {
   setInterval(async () => {
     const activeTab = getActiveTab();
-    if (!activeTab || !activeTab.filePath) return;
+    if (!activeTab || !activeTab.filePath || isReadOnlyTab(activeTab)) return;
 
     try {
       if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_file_info) return;
@@ -3963,6 +4110,13 @@ function updateExplorerVisibility() {
   const mdBtn = document.getElementById('btnToggleMdOnly');
   if (mdBtn) {
     mdBtn.classList.toggle('is-active', Boolean(globalState.explorerMdOnly));
+    const badge = mdBtn.querySelector('.explorer-filter-badge');
+    if (badge) badge.textContent = globalState.explorerMdOnly ? '.md' : 'Tudo';
+  }
+  const activeTab = getActiveTab();
+  if (activeTab && isReadOnlyTab(activeTab)) {
+    const main = document.getElementById('mainLayout');
+    if (main) main.classList.toggle('no-sidebar', !hasFolder);
   }
 }
 
@@ -4137,9 +4291,11 @@ function renderFileTree() {
         }
       } else {
         const isActive = activePath && node.path.toLowerCase() === activePath;
+        const nodeType = node.file_type || getClientFileType(node.name);
+        const nodeIcon = getIconForFileType(nodeType);
         rows.push(
-          `<div class="file-tree-row file-tree-file${isActive ? ' is-active' : ''}" role="treeitem" style="padding-left:${padLeft + 14}px" data-file-path="${escapeHtml(node.path)}" data-file-name="${escapeHtml(node.name)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="0" title="${escapeHtml(node.path)}">` +
-            `<span data-icon="file-text"></span>` +
+          `<div class="file-tree-row file-tree-file${isActive ? ' is-active' : ''}" role="treeitem" style="padding-left:${padLeft + 14}px" data-file-path="${escapeHtml(node.path)}" data-file-name="${escapeHtml(node.name)}" data-file-type="${escapeHtml(nodeType)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="0" title="${escapeHtml(node.path)}">` +
+            `<span data-icon="${nodeIcon}"></span>` +
             `<span class="file-tree-label">${escapeHtml(node.name)}</span>` +
             buildActionButtons(node.path, node.name, false) +
           `</div>`
@@ -4179,6 +4335,15 @@ function renderFileTree() {
       const existing = tabs.find(t => t.filePath && t.filePath.toLowerCase() === fPath.toLowerCase());
       if (existing) {
         activateTab(existing.id);
+        return;
+      }
+      if (isPreviewFilename(fPath || fName) && window.pywebview && window.pywebview.api && window.pywebview.api.read_preview_file) {
+        const res = await window.pywebview.api.read_preview_file(fPath);
+        if (res && res.success) {
+          await openOrFocusPreviewFile(res);
+        } else if (res && res.error) {
+          showToast(res.error);
+        }
         return;
       }
       if (window.pywebview && window.pywebview.api && window.pywebview.api.read_file) {
@@ -5322,3 +5487,737 @@ window.openExplorerDeleteModal = openExplorerDeleteModal;
 window.closeExplorerDeleteModal = closeExplorerDeleteModal;
 window.confirmExplorerDelete = confirmExplorerDelete;
 window.logPluginEvent = logPluginEvent;
+
+// ─────────────────────── Pré-visualização Somente Leitura (#368) ───────────────────────
+
+const MEDIA_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.svg']);
+const MEDIA_PDF_EXTS = new Set(['.pdf']);
+const MEDIA_SHEET_EXTS = new Set(['.csv', '.xls', '.xlsx']);
+const MEDIA_DOC_EXTS = new Set(['.docx', '.doc']);
+const READ_ONLY_FILE_TYPES = new Set(['image', 'pdf', 'spreadsheet', 'document']);
+const MEDIA_PAGE_SIZE = 200;
+
+const PREVIEW_ALLOWED_TAGS = new Set([
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'p', 'br', 'hr', 'div', 'span',
+  'strong', 'b', 'em', 'i', 'u', 's', 'sub', 'sup',
+  'code', 'pre', 'blockquote',
+  'ul', 'ol', 'li',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+  'a', 'img',
+]);
+const PREVIEW_DROP_TAGS = new Set([
+  'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'form', 'noscript', 'template',
+]);
+const PREVIEW_ALLOWED_ATTRS = {
+  a: new Set(['href', 'title']),
+  img: new Set(['src', 'alt', 'title', 'width', 'height']),
+  th: new Set(['colspan', 'rowspan']),
+  td: new Set(['colspan', 'rowspan']),
+  ol: new Set(['start']),
+};
+const PREVIEW_SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
+const officeAssetLoadPromises = {};
+
+function getFileExtLower(name) {
+  const s = String(name || '');
+  const idx = s.lastIndexOf('.');
+  return idx >= 0 ? s.slice(idx).toLowerCase() : '';
+}
+
+function getClientFileType(name) {
+  const ext = getFileExtLower(name);
+  if (ext === '.md' || ext === '.markdown' || ext === '.mdown' || ext === '.mkd') return 'markdown';
+  if (MEDIA_IMAGE_EXTS.has(ext)) return 'image';
+  if (MEDIA_PDF_EXTS.has(ext)) return 'pdf';
+  if (MEDIA_SHEET_EXTS.has(ext)) return 'spreadsheet';
+  if (MEDIA_DOC_EXTS.has(ext)) return 'document';
+  return 'text';
+}
+
+function isPreviewFilename(name) {
+  const t = getClientFileType(name);
+  return READ_ONLY_FILE_TYPES.has(t);
+}
+
+function isReadOnlyTab(tab) {
+  if (!tab) return false;
+  return Boolean(tab.readOnly) || READ_ONLY_FILE_TYPES.has(String(tab.fileType || '').toLowerCase());
+}
+
+function getIconForFileType(fileType) {
+  if (fileType === 'image') return 'image';
+  if (fileType === 'spreadsheet') return 'file-spreadsheet';
+  return 'file-text';
+}
+
+function getTabIconName(tab) {
+  if (!tab) return 'file-text';
+  if (isReadOnlyTab(tab)) return getIconForFileType(tab.fileType || getClientFileType(tab.filePath || tab.title));
+  return 'file-text';
+}
+
+function formatPreviewBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function escapePreviewAttr(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function isSafePreviewHref(url) {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('#')) return true;
+  const compact = trimmed.replace(/[\x00-\x20]+/g, '').toLowerCase();
+  return compact.startsWith('http:') || compact.startsWith('https:') || compact.startsWith('mailto:');
+}
+
+function sanitizePreviewHtml(rawHtml) {
+  if (!rawHtml || typeof rawHtml !== 'string') return '';
+  let input = rawHtml.replace(/<!--[\s\S]*?-->/g, '');
+  for (const tag of PREVIEW_DROP_TAGS) {
+    const pairRe = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi');
+    const openRe = new RegExp(`<${tag}\\b[^>]*\\/?>`, 'gi');
+    input = input.replace(pairRe, '').replace(openRe, '');
+  }
+  const tagRe = /<\/?([a-zA-Z][a-zA-Z0-9:-]*)((?:\s+[^<>]*?)?)\s*(\/?)>/g;
+  const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  return input.replace(tagRe, (fullMatch, rawTagName, rawAttrs, selfClose) => {
+    const isClosing = fullMatch.startsWith('</');
+    const tag = String(rawTagName).toLowerCase();
+    if (!PREVIEW_ALLOWED_TAGS.has(tag)) return '';
+    if (isClosing) return `</${tag}>`;
+    const allowed = PREVIEW_ALLOWED_ATTRS[tag];
+    const safeAttrs = [];
+    if (allowed && rawAttrs) {
+      attrRe.lastIndex = 0;
+      let m;
+      while ((m = attrRe.exec(rawAttrs)) !== null) {
+        const attrName = m[1].toLowerCase();
+        if (attrName.startsWith('on') || attrName === 'style' || !allowed.has(attrName)) continue;
+        const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] || ''));
+        if (attrName === 'href') {
+          if (!isSafePreviewHref(rawVal)) continue;
+          safeAttrs.push(`href="${escapePreviewAttr(rawVal)}"`);
+          if (!rawVal.trim().startsWith('#')) safeAttrs.push('rel="noopener noreferrer"');
+        } else if (attrName === 'src') {
+          if (!PREVIEW_SAFE_IMG_DATA_RE.test(rawVal.trim())) continue;
+          safeAttrs.push(`src="${escapePreviewAttr(rawVal.trim())}"`);
+        } else if (attrName === 'colspan' || attrName === 'rowspan' || attrName === 'start' || attrName === 'width' || attrName === 'height') {
+          const num = parseInt(rawVal, 10);
+          if (!Number.isFinite(num) || num < 0) continue;
+          safeAttrs.push(`${attrName}="${num}"`);
+        } else {
+          safeAttrs.push(`${attrName}="${escapePreviewAttr(rawVal)}"`);
+        }
+      }
+    }
+    const attrStr = safeAttrs.length ? ` ${safeAttrs.join(' ')}` : '';
+    const closeSlash = (tag === 'br' || tag === 'hr' || tag === 'img') && selfClose ? ' /' : '';
+    return `<${tag}${attrStr}${closeSlash}>`;
+  });
+}
+
+function sanitizePreviewDom(rootEl) {
+  if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+  const all = Array.from(rootEl.querySelectorAll('*'));
+  for (const el of all) {
+    const tag = el.tagName.toLowerCase();
+    if (PREVIEW_DROP_TAGS.has(tag)) {
+      el.remove();
+      continue;
+    }
+    if (!PREVIEW_ALLOWED_TAGS.has(tag)) {
+      const parent = el.parentNode;
+      if (parent) {
+        while (el.firstChild) parent.insertBefore(el.firstChild, el);
+        parent.removeChild(el);
+      }
+      continue;
+    }
+    const allowed = PREVIEW_ALLOWED_ATTRS[tag] || new Set();
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name === 'rel' && tag === 'a') continue;
+      if (name.startsWith('on') || name === 'style' || !allowed.has(name)) {
+        el.removeAttribute(attr.name);
+      } else if (name === 'href' && !isSafePreviewHref(attr.value)) {
+        el.removeAttribute(attr.name);
+      } else if (name === 'src' && !PREVIEW_SAFE_IMG_DATA_RE.test(String(attr.value || '').trim())) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+}
+
+function base64ToUint8ArrayPreview(b64) {
+  const bin = atob(b64 || '');
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function createBlobUrlFromBase64(b64, mime) {
+  const bytes = base64ToUint8ArrayPreview(b64);
+  const blob = new Blob([bytes], { type: mime });
+  return URL.createObjectURL(blob);
+}
+
+function revokeTabBlobUrl(tab) {
+  if (tab && tab.blobUrl) {
+    try { URL.revokeObjectURL(tab.blobUrl); } catch (_) {}
+    tab.blobUrl = '';
+  }
+}
+
+function applyReadOnlyUiState(isRO) {
+  const main = document.getElementById('mainLayout');
+  const roBadge = document.getElementById('readOnlyHeaderBadge');
+  const mediaPane = document.getElementById('mediaPreviewPane');
+  const btnSave = document.getElementById('btnSaveFile');
+  const btnCopyMd = document.getElementById('btnCopyMd');
+  const btnExportHtml = document.getElementById('btnExportHtml');
+  const modeSwitcher = document.getElementById('modeSwitcher');
+
+  if (roBadge) roBadge.classList.toggle('hidden', !isRO);
+  if (mediaPane) mediaPane.classList.toggle('hidden', !isRO);
+
+  [btnSave, btnCopyMd, btnExportHtml].forEach(btn => {
+    if (!btn) return;
+    btn.disabled = Boolean(isRO);
+    btn.classList.toggle('is-readonly-disabled', Boolean(isRO));
+  });
+  if (modeSwitcher) {
+    modeSwitcher.classList.toggle('is-readonly-disabled', Boolean(isRO));
+    modeSwitcher.querySelectorAll('button').forEach(b => { b.disabled = Boolean(isRO); });
+  }
+
+  if (main) {
+    if (isRO) {
+      main.classList.remove('layout-split', 'layout-reader', 'layout-editor');
+      main.classList.add('layout-media-preview');
+      main.classList.toggle('no-sidebar', !globalState.openedFolder);
+    } else {
+      main.classList.remove('layout-media-preview', 'no-sidebar');
+      const mode = globalState.viewMode || 'split';
+      main.classList.toggle('layout-reader', mode === 'reader');
+      main.classList.toggle('layout-editor', mode === 'editor');
+      main.classList.toggle('layout-split', mode !== 'reader' && mode !== 'editor');
+    }
+  }
+}
+
+async function ensureOfficeAssetLoaded(assetName) {
+  if (assetName === 'xlsx' && window.XLSX) return true;
+  if (assetName === 'mammoth' && window.mammoth) return true;
+  if (officeAssetLoadPromises[assetName]) return officeAssetLoadPromises[assetName];
+
+  officeAssetLoadPromises[assetName] = (async () => {
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.get_office_viewer_asset) {
+      throw new Error('API do office-viewer indisponível.');
+    }
+    const res = await window.pywebview.api.get_office_viewer_asset(assetName);
+    if (!res || !res.success || !res.content) {
+      throw new Error((res && res.error) || `Falha ao carregar asset ${assetName}.`);
+    }
+    const script = document.createElement('script');
+    script.setAttribute('data-office-asset', assetName);
+    script.textContent = res.content;
+    document.head.appendChild(script);
+    return true;
+  })();
+
+  try {
+    return await officeAssetLoadPromises[assetName];
+  } catch (err) {
+    delete officeAssetLoadPromises[assetName];
+    throw err;
+  }
+}
+
+function detectPreviewCsvDelimiter(text) {
+  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim().length > 0).slice(0, 20);
+  if (!lines.length) return ',';
+  let best = ',', bestScore = -1;
+  for (const delim of [',', ';', '\t']) {
+    const counts = lines.map(line => {
+      let c = 0, inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') { if (inQ && line[i + 1] === '"') i++; else inQ = !inQ; }
+        else if (ch === delim && !inQ) c++;
+      }
+      return c;
+    });
+    const total = counts.reduce((a, b) => a + b, 0);
+    if (!total) continue;
+    const score = total * 2 + counts.filter(c => c > 0).length * 10 + counts.filter(c => c === counts[0]).length * 15;
+    if (score > bestScore) { bestScore = score; best = delim; }
+  }
+  return best;
+}
+
+function parsePreviewWorkbook(payload) {
+  let workbook;
+  if (payload.type === 'csv') {
+    const delim = detectPreviewCsvDelimiter(payload.text || '');
+    workbook = window.XLSX.read(payload.text || '', { type: 'string', FS: delim, raw: false, cellDates: true });
+  } else {
+    const bytes = base64ToUint8ArrayPreview(payload.base64 || '');
+    workbook = window.XLSX.read(bytes, { type: 'array', cellDates: true, cellNF: true, cellText: true });
+  }
+  const sheets = {};
+  for (const name of workbook.SheetNames) {
+    const ws = workbook.Sheets[name];
+    if (!ws || !ws['!ref']) {
+      sheets[name] = { headers: [], rows: [] };
+      continue;
+    }
+    const range = window.XLSX.utils.decode_range(ws['!ref']);
+    const maxR = Math.min(range.e.r, range.s.r + 25000);
+    const maxC = Math.min(range.e.c, range.s.c + 150);
+    const matrix = [];
+    for (let r = range.s.r; r <= maxR; r++) {
+      const row = [];
+      for (let c = range.s.c; c <= maxC; c++) {
+        const cell = ws[window.XLSX.utils.encode_cell({ r, c })];
+        if (!cell) row.push('');
+        else if (cell.w !== undefined && cell.w !== null) row.push(String(cell.w));
+        else if (cell.v instanceof Date && !Number.isNaN(cell.v.getTime())) row.push(cell.v.toLocaleDateString('pt-BR'));
+        else row.push(cell.v !== undefined && cell.v !== null ? String(cell.v) : '');
+      }
+      matrix.push(row);
+    }
+    const headers = matrix.length ? matrix[0].map((v, i) => (String(v).trim() ? String(v) : `Col ${i + 1}`)) : [];
+    const rows = matrix.length > 1 ? matrix.slice(1) : [];
+    sheets[name] = { headers, rows };
+  }
+  return { sheetNames: workbook.SheetNames, sheets };
+}
+
+async function applyPreviewPayloadToTab(tab, payload) {
+  revokeTabBlobUrl(tab);
+  tab.needsHydration = false;
+  tab.loadingPreview = false;
+  tab.previewError = '';
+  tab.officeViewerMissing = false;
+  tab.officeViewerMessage = '';
+  tab.previewSize = payload.size || 0;
+  tab.lastMtime = payload.mtime || tab.lastMtime || 0;
+  tab.previewExt = payload.extension || getFileExtLower(payload.filename || payload.path);
+  tab.previewSubType = payload.type || '';
+  tab.fileType = payload.fileType || getClientFileType(payload.filename || payload.path);
+
+  if (!payload.success) {
+    tab.previewError = payload.error || 'Não foi possível pré-visualizar este arquivo.';
+    return;
+  }
+
+  if (payload.officeViewerMissing) {
+    tab.officeViewerMissing = true;
+    tab.officeViewerMessage = payload.message || 'Instale o plugin Visualizador de Documentos (office-viewer) pelo Marketplace do Toolbox para visualizar este arquivo.';
+    return;
+  }
+
+  if (tab.fileType === 'image') {
+    tab.dataUrl = payload.data_url || '';
+    tab.imageZoom = tab.imageZoom || 100;
+    tab.imageFit = tab.imageFit !== false;
+    return;
+  }
+
+  if (tab.fileType === 'pdf') {
+    tab.blobUrl = payload.base64 ? createBlobUrlFromBase64(payload.base64, 'application/pdf') : '';
+    return;
+  }
+
+  if (tab.fileType === 'spreadsheet') {
+    try {
+      await ensureOfficeAssetLoaded('xlsx');
+      tab.sheetData = parsePreviewWorkbook(payload);
+      tab.detectedEncoding = payload.encoding || tab.csvEncoding || 'auto';
+      if (!tab.activeSheet || !tab.sheetData.sheets[tab.activeSheet]) {
+        tab.activeSheet = tab.sheetData.sheetNames[0] || '';
+      }
+      tab.sheetPage = 1;
+    } catch (err) {
+      tab.previewError = `Falha ao renderizar planilha: ${err.message || err}`;
+    }
+    return;
+  }
+
+  if (tab.fileType === 'document') {
+    if (payload.type === 'docx') {
+      try {
+        await ensureOfficeAssetLoaded('mammoth');
+        const bytes = base64ToUint8ArrayPreview(payload.base64 || '');
+        const res = await window.mammoth.convertToHtml({ arrayBuffer: bytes.buffer });
+        tab.docHtml = sanitizePreviewHtml(res.value || '');
+        tab.docText = '';
+        tab.legacyWarning = false;
+      } catch (err) {
+        tab.previewError = `Falha ao renderizar documento .docx: ${err.message || err}`;
+      }
+    } else {
+      tab.docHtml = '';
+      tab.docText = payload.text || '(Nenhum texto legível encontrado neste arquivo .doc)';
+      tab.legacyWarning = Boolean(payload.legacyWarning);
+    }
+  }
+}
+
+async function openOrFocusPreviewFile(payload) {
+  if (!payload || !payload.path) return null;
+  const existing = tabs.find(t => t.filePath && t.filePath.toLowerCase() === payload.path.toLowerCase());
+  const tab = existing || {
+    id: `tab-${tabIdSeq++}`,
+    title: payload.filename || payload.path.split(/[\\/]/).pop(),
+    filePath: payload.path,
+    fileType: payload.fileType || getClientFileType(payload.filename || payload.path),
+    readOnly: true,
+    content: '',
+    savedContent: '',
+    isDirty: false,
+    lastMtime: payload.mtime || 0,
+    pendingExternalContent: null,
+    pendingExternalMtime: 0,
+    scrollTop: 0,
+    cursorPos: { start: 0, end: 0 },
+    lastToc: [],
+    imageZoom: 100,
+    imageFit: true,
+    csvEncoding: 'auto',
+    activeSheet: '',
+    sheetSearch: '',
+    sheetPage: 1,
+    sheetSortCol: null,
+    sheetSortDir: null,
+    dataUrl: '',
+    blobUrl: '',
+    sheetData: null,
+    docHtml: '',
+    docText: '',
+    legacyWarning: false,
+    previewError: '',
+    officeViewerMissing: false,
+    officeViewerMessage: '',
+    previewSize: 0,
+    previewExt: '',
+    previewSubType: '',
+    needsHydration: false,
+    loadingPreview: false,
+  };
+
+  if (!existing) tabs.push(tab);
+  await applyPreviewPayloadToTab(tab, payload);
+  renderTabs();
+  activateTab(tab.id);
+  scheduleSessionSave(150);
+  return tab;
+}
+
+async function hydrateReadOnlyTab(tab, encoding = null) {
+  if (!tab || !tab.filePath || !window.pywebview || !window.pywebview.api || !window.pywebview.api.read_preview_file) return;
+  tab.loadingPreview = true;
+  try {
+    const res = await window.pywebview.api.read_preview_file(tab.filePath, encoding || tab.csvEncoding || 'auto');
+    await applyPreviewPayloadToTab(tab, res || { success: false, error: 'Resposta vazia ao ler arquivo.' });
+  } catch (err) {
+    tab.loadingPreview = false;
+    tab.previewError = `Falha ao abrir arquivo: ${err.message || err}`;
+  }
+  if (activeTabId === tab.id) {
+    renderMediaPreviewTab(tab);
+    updateStats();
+  }
+}
+
+function renderMediaPreviewTab(tab) {
+  if (!tab) return;
+  const metaEl = document.getElementById('mediaPreviewMeta');
+  const imgControls = document.getElementById('mediaImageControls');
+  const pdfControls = document.getElementById('mediaPdfControls');
+  const sheetControls = document.getElementById('mediaSheetControls');
+  const stages = ['mediaImageWrap', 'mediaPdfWrap', 'mediaSheetWrap', 'mediaDocWrap', 'mediaMissingOfficeCard', 'mediaErrorCard'];
+  stages.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.classList.add('hidden');
+  });
+  [imgControls, pdfControls, sheetControls].forEach(el => { if (el) el.classList.add('hidden'); });
+
+  const sizeLabel = tab.previewSize ? ` • ${formatPreviewBytes(tab.previewSize)}` : '';
+  if (metaEl) metaEl.textContent = `${tab.title}${sizeLabel}`;
+
+  if (tab.loadingPreview) {
+    const errCard = document.getElementById('mediaErrorCard');
+    const errMsg = document.getElementById('mediaErrorMsg');
+    if (errCard && errMsg) {
+      errMsg.textContent = 'Carregando pré-visualização...';
+      errCard.classList.remove('hidden');
+    }
+    return;
+  }
+
+  if (tab.officeViewerMissing) {
+    const card = document.getElementById('mediaMissingOfficeCard');
+    const msg = document.getElementById('mediaMissingOfficeMsg');
+    if (msg && tab.officeViewerMessage) msg.textContent = tab.officeViewerMessage;
+    if (card) card.classList.remove('hidden');
+    if (window.renderIcons) window.renderIcons(card);
+    return;
+  }
+
+  if (tab.previewError) {
+    const card = document.getElementById('mediaErrorCard');
+    const msg = document.getElementById('mediaErrorMsg');
+    if (msg) msg.textContent = tab.previewError;
+    if (card) card.classList.remove('hidden');
+    if (window.renderIcons) window.renderIcons(card);
+    return;
+  }
+
+  if (tab.fileType === 'image') {
+    const wrap = document.getElementById('mediaImageWrap');
+    const img = document.getElementById('mediaPreviewImg');
+    if (img) {
+      img.src = tab.dataUrl || '';
+      img.alt = tab.title;
+      applyMediaImageZoomUi(tab);
+    }
+    if (wrap) wrap.classList.remove('hidden');
+    if (imgControls) imgControls.classList.remove('hidden');
+    return;
+  }
+
+  if (tab.fileType === 'pdf') {
+    const wrap = document.getElementById('mediaPdfWrap');
+    const frame = document.getElementById('mediaPdfFrame');
+    if (frame && frame.src !== (tab.blobUrl || '')) frame.src = tab.blobUrl || 'about:blank';
+    if (wrap) wrap.classList.remove('hidden');
+    if (pdfControls) pdfControls.classList.remove('hidden');
+    if (window.renderIcons) window.renderIcons(pdfControls);
+    return;
+  }
+
+  if (tab.fileType === 'spreadsheet') {
+    const wrap = document.getElementById('mediaSheetWrap');
+    const csvWrap = document.getElementById('mediaCsvEncodingWrap');
+    const csvSel = document.getElementById('mediaCsvEncodingSelect');
+    const searchInput = document.getElementById('mediaSheetSearchInput');
+    if (csvWrap) csvWrap.classList.toggle('hidden', tab.previewSubType !== 'csv' && getFileExtLower(tab.filePath || tab.title) !== '.csv');
+    if (csvSel) csvSel.value = tab.csvEncoding || 'auto';
+    if (searchInput) searchInput.value = tab.sheetSearch || '';
+    if (sheetControls) sheetControls.classList.remove('hidden');
+    if (wrap) wrap.classList.remove('hidden');
+    renderMediaSpreadsheet(tab);
+    return;
+  }
+
+  if (tab.fileType === 'document') {
+    const wrap = document.getElementById('mediaDocWrap');
+    const banner = document.getElementById('mediaLegacyDocBanner');
+    const content = document.getElementById('mediaDocContent');
+    if (content) {
+      content.innerHTML = '';
+      if (tab.docHtml) {
+        content.innerHTML = tab.docHtml;
+        sanitizePreviewDom(content);
+      } else {
+        const pre = document.createElement('pre');
+        pre.className = 'doc-legacy-text';
+        pre.textContent = tab.docText || '';
+        content.appendChild(pre);
+      }
+    }
+    if (banner) banner.classList.toggle('hidden', !tab.legacyWarning);
+    if (wrap) wrap.classList.remove('hidden');
+    if (window.renderIcons) window.renderIcons(wrap);
+  }
+}
+
+function applyMediaImageZoomUi(tab) {
+  const img = document.getElementById('mediaPreviewImg');
+  const resetBtn = document.getElementById('btnMediaImageZoomReset');
+  const fitBtn = document.getElementById('btnMediaImageFit');
+  const zoom = Math.min(400, Math.max(20, Number(tab.imageZoom) || 100));
+  tab.imageZoom = zoom;
+  if (img) {
+    img.classList.toggle('is-fit', Boolean(tab.imageFit));
+    img.style.width = tab.imageFit ? '' : `${zoom}%`;
+  }
+  if (resetBtn) resetBtn.textContent = `${zoom}%`;
+  if (fitBtn) fitBtn.classList.toggle('is-active', Boolean(tab.imageFit));
+}
+
+function adjustMediaImageZoom(delta) {
+  const tab = getActiveTab();
+  if (!tab || tab.fileType !== 'image') return;
+  tab.imageFit = false;
+  tab.imageZoom = Math.min(400, Math.max(20, (Number(tab.imageZoom) || 100) + delta));
+  applyMediaImageZoomUi(tab);
+}
+
+function resetMediaImageZoom() {
+  const tab = getActiveTab();
+  if (!tab || tab.fileType !== 'image') return;
+  tab.imageFit = false;
+  tab.imageZoom = 100;
+  applyMediaImageZoomUi(tab);
+}
+
+function toggleMediaImageFit() {
+  const tab = getActiveTab();
+  if (!tab || tab.fileType !== 'image') return;
+  tab.imageFit = !tab.imageFit;
+  applyMediaImageZoomUi(tab);
+}
+
+async function handleOpenPreviewExternal() {
+  const tab = getActiveTab();
+  if (!tab || !tab.filePath) return;
+  if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.open_preview_external) return;
+  const res = await window.pywebview.api.open_preview_external(tab.filePath);
+  if (!res || !res.success) {
+    showToast((res && res.error) || 'Não foi possível abrir no visualizador do sistema.');
+  }
+}
+
+async function handleMediaCsvEncodingChange(encoding) {
+  const tab = getActiveTab();
+  if (!tab || tab.fileType !== 'spreadsheet') return;
+  tab.csvEncoding = encoding || 'auto';
+  await hydrateReadOnlyTab(tab, tab.csvEncoding);
+  scheduleSessionSave(150);
+}
+
+function handleMediaSheetSearch(query) {
+  const tab = getActiveTab();
+  if (!tab || tab.fileType !== 'spreadsheet') return;
+  tab.sheetSearch = String(query || '');
+  tab.sheetPage = 1;
+  renderMediaSpreadsheet(tab);
+}
+
+function stepMediaSheetPage(delta) {
+  const tab = getActiveTab();
+  if (!tab || tab.fileType !== 'spreadsheet') return;
+  tab.sheetPage = (tab.sheetPage || 1) + delta;
+  renderMediaSpreadsheet(tab);
+}
+
+function renderMediaSpreadsheet(tab) {
+  const data = tab.sheetData;
+  const tabsBar = document.getElementById('mediaSheetTabs');
+  const thead = document.getElementById('mediaSheetThead');
+  const tbody = document.getElementById('mediaSheetTbody');
+  const emptyEl = document.getElementById('mediaSheetEmpty');
+  const footerInfo = document.getElementById('mediaSheetFooterInfo');
+  const pageInd = document.getElementById('mediaPageIndicator');
+  const btnPrev = document.getElementById('btnMediaPagePrev');
+  const btnNext = document.getElementById('btnMediaPageNext');
+  if (!data || !tabsBar || !thead || !tbody) return;
+
+  tabsBar.innerHTML = '';
+  for (const name of data.sheetNames) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `media-sheet-tab-btn${name === tab.activeSheet ? ' active' : ''}`;
+    b.textContent = name;
+    b.onclick = () => {
+      tab.activeSheet = name;
+      tab.sheetPage = 1;
+      tab.sheetSortCol = null;
+      tab.sheetSortDir = null;
+      renderMediaSpreadsheet(tab);
+      scheduleSessionSave(150);
+    };
+    tabsBar.appendChild(b);
+  }
+
+  const sheet = data.sheets[tab.activeSheet] || { headers: [], rows: [] };
+  thead.innerHTML = '';
+  const htr = document.createElement('tr');
+  const numTh = document.createElement('th');
+  numTh.className = 'row-num-col';
+  numTh.textContent = '#';
+  htr.appendChild(numTh);
+
+  sheet.headers.forEach((h, colIdx) => {
+    const th = document.createElement('th');
+    const indicator = tab.sheetSortCol === colIdx ? (tab.sheetSortDir === 'asc' ? ' ▲' : ' ▼') : '';
+    th.textContent = `${h}${indicator}`;
+    th.onclick = () => {
+      if (tab.sheetSortCol !== colIdx) { tab.sheetSortCol = colIdx; tab.sheetSortDir = 'asc'; }
+      else if (tab.sheetSortDir === 'asc') { tab.sheetSortDir = 'desc'; }
+      else { tab.sheetSortCol = null; tab.sheetSortDir = null; }
+      tab.sheetPage = 1;
+      renderMediaSpreadsheet(tab);
+    };
+    htr.appendChild(th);
+  });
+  thead.appendChild(htr);
+
+  const q = String(tab.sheetSearch || '').trim().toLowerCase();
+  let rows = sheet.rows.map((r, i) => ({ row: r, idx: i + 1 }));
+  if (q) rows = rows.filter(item => item.row.some(cell => String(cell ?? '').toLowerCase().includes(q)));
+  if (tab.sheetSortCol !== null && tab.sheetSortDir) {
+    const col = tab.sheetSortCol;
+    const mult = tab.sheetSortDir === 'asc' ? 1 : -1;
+    rows.sort((a, b) => mult * String(a.row[col] ?? '').localeCompare(String(b.row[col] ?? ''), 'pt-BR', { numeric: true, sensitivity: 'base' }));
+  }
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / MEDIA_PAGE_SIZE));
+  tab.sheetPage = Math.min(Math.max(1, tab.sheetPage || 1), totalPages);
+  const start = (tab.sheetPage - 1) * MEDIA_PAGE_SIZE;
+  const pageItems = rows.slice(start, start + MEDIA_PAGE_SIZE);
+
+  tbody.innerHTML = '';
+  if (emptyEl) emptyEl.classList.toggle('hidden', pageItems.length > 0);
+  const frag = document.createDocumentFragment();
+  for (const item of pageItems) {
+    const tr = document.createElement('tr');
+    const nTd = document.createElement('td');
+    nTd.className = 'row-num-cell';
+    nTd.textContent = String(item.idx);
+    tr.appendChild(nTd);
+    for (let c = 0; c < sheet.headers.length; c++) {
+      const td = document.createElement('td');
+      const v = String(item.row[c] ?? '');
+      td.textContent = v;
+      td.title = v;
+      tr.appendChild(td);
+    }
+    frag.appendChild(tr);
+  }
+  tbody.appendChild(frag);
+
+  if (footerInfo) {
+    const filteredTxt = rows.length !== sheet.rows.length ? ` (${rows.length} filtradas)` : '';
+    const encTxt = tab.previewSubType === 'csv' ? ` • ${tab.detectedEncoding || tab.csvEncoding || 'auto'}` : '';
+    footerInfo.textContent = `${tab.activeSheet} • ${sheet.rows.length}×${sheet.headers.length}${filteredTxt}${encTxt}`;
+  }
+  if (pageInd) pageInd.textContent = `Pág. ${tab.sheetPage} / ${totalPages}`;
+  if (btnPrev) btnPrev.disabled = tab.sheetPage <= 1;
+  if (btnNext) btnNext.disabled = tab.sheetPage >= totalPages;
+}
+
+window.getClientFileType = getClientFileType;
+window.isPreviewFilename = isPreviewFilename;
+window.isReadOnlyTab = isReadOnlyTab;
+window.sanitizePreviewHtml = sanitizePreviewHtml;
+window.adjustMediaImageZoom = adjustMediaImageZoom;
+window.resetMediaImageZoom = resetMediaImageZoom;
+window.toggleMediaImageFit = toggleMediaImageFit;
+window.handleOpenPreviewExternal = handleOpenPreviewExternal;
+window.handleMediaCsvEncodingChange = handleMediaCsvEncodingChange;
+window.handleMediaSheetSearch = handleMediaSheetSearch;
+window.stepMediaSheetPage = stepMediaSheetPage;

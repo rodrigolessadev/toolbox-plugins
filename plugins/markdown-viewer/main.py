@@ -31,11 +31,13 @@ class MarkdownViewerApi(BasePluginApi):
     def get_initial_file(self) -> dict:
         """Retorna o arquivo passado como argumento inicial na inicialização, se houver."""
         if self.initial_file and Path(self.initial_file).exists():
+            if domain.is_preview_extension(self.initial_file):
+                return domain.read_preview_file(self.initial_file)
             return domain.read_markdown_file(self.initial_file)
         return {"success": False}
 
     def open_file_dialog(self) -> dict:
-        """Abre caixa de diálogo para seleção de um ou múltiplos arquivos Markdown."""
+        """Abre caixa de diálogo para seleção de arquivos Markdown ou pré-visualizações."""
         try:
             if not webview.windows:
                 return {"success": False, "error": "Janela principal não encontrada."}
@@ -43,7 +45,11 @@ class MarkdownViewerApi(BasePluginApi):
             result = win.create_file_dialog(
                 webview.OPEN_DIALOG,
                 allow_multiple=True,
-                file_types=("Markdown (*.md;*.markdown;*.mdown;*.mkd)", "Todos os arquivos (*.*)")
+                file_types=(
+                    "Markdown (*.md;*.markdown;*.mdown;*.mkd)",
+                    "Pré-visualizações (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.ico;*.svg;*.pdf;*.csv;*.xls;*.xlsx;*.docx;*.doc)",
+                    "Todos os arquivos (*.*)",
+                )
             )
             if not result:
                 return {"success": False, "cancelled": True}
@@ -51,7 +57,10 @@ class MarkdownViewerApi(BasePluginApi):
             file_paths = result if isinstance(result, (list, tuple)) else [result]
             docs = []
             for p in file_paths:
-                res = domain.read_markdown_file(p)
+                if domain.is_preview_extension(p):
+                    res = domain.read_preview_file(p)
+                else:
+                    res = domain.read_markdown_file(p)
                 if res.get("success"):
                     docs.append(res)
 
@@ -66,9 +75,27 @@ class MarkdownViewerApi(BasePluginApi):
                 "filename": docs[0].get("filename", ""),
                 "content": docs[0].get("content", ""),
                 "mtime": docs[0].get("mtime", 0),
+                "readOnly": bool(docs[0].get("readOnly", False)),
+                "fileType": docs[0].get("fileType", "markdown"),
             }
         except Exception as exc:
             return {"success": False, "error": f"Erro ao abrir arquivo: {str(exc)}"}
+
+    def get_office_viewer_status(self) -> dict:
+        """Retorna disponibilidade e caminhos dos assets offline do office-viewer."""
+        return domain.get_office_viewer_status()
+
+    def get_office_viewer_asset(self, asset_name: str) -> dict:
+        """Carrega asset JS permitido (xlsx ou mammoth) em runtime do office-viewer."""
+        return domain.get_office_viewer_asset(asset_name)
+
+    def read_preview_file(self, path: str, encoding: str = "auto") -> dict:
+        """Lê imagem, PDF ou arquivo Office em modo somente leitura."""
+        return domain.read_preview_file(path, encoding=encoding)
+
+    def open_preview_external(self, path: str) -> dict:
+        """Abre arquivo de pré-visualização no visualizador padrão do sistema."""
+        return domain.open_preview_external(path)
 
     def open_folder_dialog(self, md_only: bool = True) -> dict:
         """Abre diálogo nativo para seleção de pasta e retorna sua árvore de arquivos."""
@@ -151,6 +178,12 @@ class MarkdownViewerApi(BasePluginApi):
     def save_file_dialog(self, content: str, current_path: str = "", default_filename: str = "documento.md") -> dict:
         """Salva o arquivo atual ou solicita local para salvar novo arquivo."""
         try:
+            if current_path and Path(current_path).suffix.lower() in domain.PREVIEW_ONLY_EXTENSIONS:
+                return {
+                    "success": False,
+                    "readOnly": True,
+                    "error": "Este arquivo está em modo somente leitura e não pode ser salvo.",
+                }
             if current_path and Path(current_path).exists():
                 return domain.save_markdown_file(current_path, content)
 

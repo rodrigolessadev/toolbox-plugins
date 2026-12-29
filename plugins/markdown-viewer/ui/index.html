@@ -28,24 +28,27 @@
         <button type="button" class="btn btn-secondary btn-sm" id="btnOpenFolder" onclick="handleOpenFolder()" title="Abrir Pasta no Explorador">
           <span data-icon="folder-plus"></span> Abrir Pasta
         </button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="handleSaveFile()" title="Salvar Arquivo (Ctrl+S)">
+        <button type="button" id="btnSaveFile" class="btn btn-primary btn-sm" onclick="handleSaveFile()" title="Salvar Arquivo (Ctrl+S)">
           <span data-icon="save"></span> Salvar
         </button>
         <div style="width: 1px; height: 16px; background: var(--border-subtle); margin: 0 4px;"></div>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="copyRawMarkdown()" title="Copiar Markdown Bruto">
+        <button type="button" id="btnCopyMd" class="btn btn-secondary btn-sm" onclick="copyRawMarkdown()" title="Copiar Markdown Bruto">
           <span data-icon="copy"></span> Copiar MD
         </button>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="handleExportHtml()" title="Exportar Documento HTML">
+        <button type="button" id="btnExportHtml" class="btn btn-secondary btn-sm" onclick="handleExportHtml()" title="Exportar Documento HTML">
           <span data-icon="download"></span> Exportar HTML
         </button>
       </div>
 
       <div class="doc-info">
         <span id="docTitle" class="doc-title">sem-titulo.md</span>
+        <span id="readOnlyHeaderBadge" class="badge badge-readonly hidden" title="Apenas arquivos Markdown (.md) podem ser editados">
+          <span data-icon="lock"></span> Somente leitura
+        </span>
       </div>
 
       <div class="toolbar-right">
-        <div class="mode-switcher">
+        <div class="mode-switcher" id="modeSwitcher">
           <button type="button" id="btnModeSplit" class="mode-btn active" onclick="updateViewMode('split')" title="Modo Dividido (Editor + Preview)">
             <span data-icon="columns"></span> Dividido
           </button>
@@ -271,7 +274,7 @@
               <button type="button" class="btn-icon-subtle" id="btnNewExplorerDir" onclick="openExplorerCreateModal('dir')" title="Nova Pasta na raiz">
                 <span data-icon="folder-plus"></span>
               </button>
-              <button type="button" class="btn-icon-subtle" id="btnToggleMdOnly" onclick="toggleExplorerMdOnly()" title="Mostrar apenas Markdown (.md) / Todos os arquivos de texto">
+              <button type="button" class="btn-icon-subtle" id="btnToggleMdOnly" onclick="toggleExplorerMdOnly()" title="Mostrar apenas Markdown (.md) / Todos os arquivos suportados (texto, imagens, PDF e Office)">
                 <span class="explorer-filter-badge">.md</span>
               </button>
               <button type="button" class="btn-icon-subtle" id="btnRefreshFolder" onclick="refreshExplorerFolder()" title="Atualizar árvore de arquivos">
@@ -437,6 +440,116 @@
         <article id="previewContent" class="preview-content">
           <!-- Parsed HTML rendered here -->
         </article>
+      </section>
+
+      <!-- Media / Office Read-Only Preview Pane (#368) -->
+      <section id="mediaPreviewPane" class="media-preview-pane hidden" aria-label="Pré-visualização somente leitura">
+        <div class="media-preview-toolbar" id="mediaPreviewToolbar">
+          <div class="media-toolbar-left">
+            <span class="badge badge-readonly">
+              <span data-icon="lock"></span> Somente leitura
+            </span>
+            <span id="mediaPreviewMeta" class="media-preview-meta"></span>
+          </div>
+          <div class="media-toolbar-right">
+            <!-- Controles de Imagem -->
+            <div id="mediaImageControls" class="media-control-group hidden">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="adjustMediaImageZoom(-20)" title="Reduzir zoom">-</button>
+              <button type="button" id="btnMediaImageZoomReset" class="btn btn-secondary btn-sm" onclick="resetMediaImageZoom()" title="Zoom 100%">100%</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="adjustMediaImageZoom(20)" title="Aumentar zoom">+</button>
+              <button type="button" id="btnMediaImageFit" class="btn btn-secondary btn-sm is-active" onclick="toggleMediaImageFit()" title="Ajustar à tela">Ajustar</button>
+            </div>
+            <!-- Controles de PDF -->
+            <div id="mediaPdfControls" class="media-control-group hidden">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnOpenPdfExternal" onclick="handleOpenPreviewExternal()">
+                <span data-icon="external"></span> Abrir no visualizador do sistema
+              </button>
+            </div>
+            <!-- Controles de Planilha -->
+            <div id="mediaSheetControls" class="media-control-group hidden">
+              <label id="mediaCsvEncodingWrap" class="media-encoding-wrap hidden">
+                <span>Encoding:</span>
+                <select id="mediaCsvEncodingSelect" class="editor-theme-select" onchange="handleMediaCsvEncodingChange(this.value)">
+                  <option value="auto">Auto</option>
+                  <option value="utf-8">UTF-8</option>
+                  <option value="utf-8-sig">UTF-8 BOM</option>
+                  <option value="cp1252">Windows-1252</option>
+                  <option value="latin-1">Latin-1</option>
+                </select>
+              </label>
+              <input type="text" id="mediaSheetSearchInput" class="media-search-input" placeholder="Filtrar linhas..." oninput="handleMediaSheetSearch(this.value)" autocomplete="off">
+            </div>
+          </div>
+        </div>
+
+        <div class="media-preview-body">
+          <div id="mediaImageWrap" class="media-stage media-image-stage hidden">
+            <img id="mediaPreviewImg" alt="Pré-visualização de imagem" draggable="false">
+          </div>
+
+          <div id="mediaPdfWrap" class="media-stage media-pdf-stage hidden">
+            <iframe id="mediaPdfFrame" class="media-pdf-frame" title="Pré-visualização de PDF"></iframe>
+            <div class="media-pdf-fallback-bar">
+              <span>Não está vendo o PDF neste ambiente?</span>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="handleOpenPreviewExternal()">
+                <span data-icon="external"></span> Abrir no visualizador do sistema
+              </button>
+            </div>
+          </div>
+
+          <div id="mediaSheetWrap" class="media-stage media-sheet-stage hidden">
+            <div id="mediaSheetTabs" class="media-sheet-tabs"></div>
+            <div class="media-sheet-scroll">
+              <table id="mediaSheetTable" class="media-sheet-table">
+                <thead id="mediaSheetThead"></thead>
+                <tbody id="mediaSheetTbody"></tbody>
+              </table>
+              <div id="mediaSheetEmpty" class="media-sheet-empty hidden">Nenhuma linha corresponde ao filtro atual.</div>
+            </div>
+            <div class="media-sheet-footer">
+              <span id="mediaSheetFooterInfo"></span>
+              <div class="media-pagination">
+                <button type="button" id="btnMediaPagePrev" class="btn btn-secondary btn-sm" onclick="stepMediaSheetPage(-1)">Anterior</button>
+                <span id="mediaPageIndicator">Pág. 1 / 1</span>
+                <button type="button" id="btnMediaPageNext" class="btn btn-secondary btn-sm" onclick="stepMediaSheetPage(1)">Próxima</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="mediaDocWrap" class="media-stage media-doc-stage hidden">
+            <div id="mediaLegacyDocBanner" class="media-legacy-banner hidden">
+              <span data-icon="alert-triangle"></span>
+              <span>Formato legado (.doc): exibindo extração de texto em modo compatibilidade.</span>
+            </div>
+            <article id="mediaDocContent" class="media-doc-paper"></article>
+          </div>
+
+          <div id="mediaMissingOfficeCard" class="media-stage media-info-stage hidden">
+            <div class="media-info-card">
+              <div class="media-info-icon"><span data-icon="info"></span></div>
+              <h3>Plugin complementar necessário</h3>
+              <p id="mediaMissingOfficeMsg">Instale o plugin Visualizador de Documentos (<code>office-viewer</code>) pelo Marketplace do Toolbox para visualizar este arquivo.</p>
+              <div class="media-info-actions">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="handleOpenPreviewExternal()">
+                  <span data-icon="external"></span> Abrir no visualizador do sistema
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="mediaErrorCard" class="media-stage media-info-stage hidden">
+            <div class="media-info-card media-error-card">
+              <div class="media-info-icon"><span data-icon="alert-circle"></span></div>
+              <h3>Não foi possível pré-visualizar</h3>
+              <p id="mediaErrorMsg"></p>
+              <div class="media-info-actions">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="handleOpenPreviewExternal()">
+                  <span data-icon="external"></span> Abrir no visualizador do sistema
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
 
