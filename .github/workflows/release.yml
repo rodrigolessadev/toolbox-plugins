@@ -193,7 +193,20 @@ jobs:
                   print(f"  - {n}")
           PY
 
-      - name: Upload zip as Release asset
+      - name: Generate SHA256SUMS.txt and SBOM
+        shell: bash
+        env:
+          PLUGIN_ID: ${{ steps.parse.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ steps.parse.outputs.plugin_version }}
+        run: |
+          python scripts/generate_integrity_artifacts.py \
+            --plugin-id "$PLUGIN_ID" \
+            --version "$PLUGIN_VERSION" \
+            --zip "dist/${PLUGIN_ID}.zip" \
+            --out-dir dist \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload zip, SHA256SUMS.txt and SBOM as Release assets
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
@@ -201,6 +214,8 @@ jobs:
           generate_release_notes: true
           files: |
             dist/${{ steps.parse.outputs.plugin_id }}.zip
+            dist/SHA256SUMS.txt
+            dist/sbom.cdx.json
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -257,12 +272,35 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      - name: Upload standalone Windows installer to Release
+      - name: Update SHA256SUMS.txt with Windows installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          PLUGIN_ID: ${{ needs.build.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          try {
+            gh release download $env:TAG_NAME --repo $env:GITHUB_REPOSITORY -p "SHA256SUMS.txt" -O "dist/SHA256SUMS.txt" --clobber
+          } catch {
+            Write-Host "SHA256SUMS.txt ainda não encontrado na release; criando novo arquivo."
+          }
+          $exePath = "plugins/logon-aws/packaging/Output/LogonAWS-Setup-$($env:PLUGIN_VERSION).exe"
+          python scripts/generate_integrity_artifacts.py `
+            --plugin-id $env:PLUGIN_ID `
+            --version $env:PLUGIN_VERSION `
+            --append-artifact $exePath `
+            --sums-file "dist/SHA256SUMS.txt" `
+            --summary-file $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload standalone Windows installer and updated SHA256SUMS.txt to Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
           files: |
             plugins/logon-aws/packaging/Output/LogonAWS-Setup-${{ needs.build.outputs.plugin_version }}.exe
+            dist/SHA256SUMS.txt
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
