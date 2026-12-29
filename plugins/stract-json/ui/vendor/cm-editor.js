@@ -3,9 +3,11 @@
  * Syntax highlighting JSON + folding + busca pt-BR + navegação Ln/Col + tokens --cm-*.
  * Compilado via esbuild em ui/vendor/codemirror.bundle.js -> window.StractJsonCodeEditor.
  */
-import { Compartment, EditorState, Prec } from '@codemirror/state';
+import { Compartment, EditorState, Prec, RangeSetBuilder } from '@codemirror/state';
 import {
+  Decoration,
   EditorView,
+  ViewPlugin,
   drawSelection,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -144,6 +146,70 @@ const cssVarHighlightStyle = HighlightStyle.define([
   { tag: [t.invalid], color: '#ff5555' },
 ]);
 
+const BRACKET_MARKS = [0, 1, 2, 3, 4, 5].map((d) =>
+  Decoration.mark({ class: `cm-bracket-depth-${d}` })
+);
+const OPEN_BRACKETS = { '{': '}', '[': ']', '(': ')' };
+const CLOSE_BRACKETS = new Set(['}', ']', ')']);
+
+function buildBracketPairDecorations(view) {
+  const builder = new RangeSetBuilder();
+  const doc = view.state.doc.toString();
+  const stack = [];
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < doc.length; i++) {
+    const ch = doc[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (OPEN_BRACKETS[ch]) {
+      const depth = stack.length % 6;
+      stack.push({ expected: OPEN_BRACKETS[ch], depth });
+      builder.add(i, i + 1, BRACKET_MARKS[depth]);
+    } else if (CLOSE_BRACKETS.has(ch)) {
+      let depth = Math.max(0, stack.length - 1) % 6;
+      if (stack.length > 0 && stack[stack.length - 1].expected === ch) {
+        depth = stack.pop().depth;
+      } else if (stack.length > 0) {
+        const matchIdx = stack.findLastIndex((item) => item.expected === ch);
+        if (matchIdx !== -1) {
+          depth = stack[matchIdx].depth;
+          stack.length = matchIdx;
+        }
+      }
+      builder.add(i, i + 1, BRACKET_MARKS[depth]);
+    }
+  }
+  return builder.finish();
+}
+
+const bracketPairColorizer = ViewPlugin.fromClass(
+  class {
+    constructor(view) {
+      this.decorations = buildBracketPairDecorations(view);
+    }
+    update(update) {
+      if (update.docChanged) {
+        this.decorations = buildBracketPairDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
+
 function normalizeNewlines(text) {
   return String(text ?? '').replace(/\r\n?/g, '\n');
 }
@@ -193,6 +259,7 @@ function createEditor(container, options = {}) {
       search({ top: true }),
       languageCompartment.of(getLanguageExtension(useJsonLanguage)),
       syntaxHighlighting(cssVarHighlightStyle),
+      bracketPairColorizer,
       cssVarTheme,
       Prec.highest(
         EditorView.domEventHandlers({

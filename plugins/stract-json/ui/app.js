@@ -22,6 +22,12 @@
       punct: '#f8f8f2',
       accent: '#8be9fd',
       selection: '#44475a',
+      bracket0: '#f1fa8c',
+      bracket1: '#ff79c6',
+      bracket2: '#8be9fd',
+      bracket3: '#bd93f9',
+      bracket4: '#50fa7b',
+      bracket5: '#ffb86c',
     },
   };
 
@@ -626,6 +632,71 @@
     return offset + targetCol;
   }
 
+  function formatVisualValue(value, depth, maxDepth) {
+    const pad = '  '.repeat(depth);
+    const childPad = '  '.repeat(depth + 1);
+    if (value === null || value === undefined) return 'null';
+    if (typeof value === 'boolean' || typeof value === 'number') return String(value);
+    if (typeof value === 'string') {
+      if (depth < maxDepth) {
+        const nested = tryParseNestedJson(value);
+        if (nested !== null) {
+          return formatVisualValue(nested, depth, maxDepth);
+        }
+      }
+      if (shouldExpandStringValue(value)) {
+        const expanded = unescapeDisplayString(value);
+        if (expanded.includes('\n')) {
+          return expanded
+            .split('\n')
+            .map((line, idx) => (idx === 0 ? line : childPad + line))
+            .join('\n');
+        }
+        return JSON.stringify(expanded);
+      }
+      return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+      if (!value.length) return '[]';
+      const inner = value.map((item) => `${childPad}${formatVisualValue(item, depth + 1, maxDepth)}`).join(',\n');
+      return `[\n${inner}\n${pad}]`;
+    }
+    const entries = Object.entries(value);
+    if (!entries.length) return '{}';
+    const inner = entries
+      .map(([k, v]) => `${childPad}${JSON.stringify(k)}: ${formatVisualValue(v, depth + 1, maxDepth)}`)
+      .join(',\n');
+    return `{\n${inner}\n${pad}}`;
+  }
+
+  function formatVisualReaderText(readerResult, field, options) {
+    const res = readerResult;
+    if (!res || !res.success) return '';
+    const maxDepth = (options && Number.isFinite(options.maxDepth)) ? options.maxDepth : 4;
+    const cleanField = String(field || '').trim();
+
+    if (res.mode === 'escaped') {
+      return (res.items && res.items[0]) ? String(res.items[0]) : '';
+    }
+
+    if (cleanField) {
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (!items.length) return '';
+      return items
+        .map((itemStr) => {
+          const nested = tryParseNestedJson(itemStr);
+          if (nested !== null) return formatVisualValue(nested, 0, maxDepth);
+          if (shouldExpandStringValue(itemStr)) return unescapeDisplayString(itemStr);
+          return String(itemStr);
+        })
+        .join('\n\n');
+    }
+
+    const parsedList = Array.isArray(res.parsed) ? res.parsed : [];
+    if (!parsedList.length) return '';
+    return parsedList.map((obj) => formatVisualValue(obj, 0, maxDepth)).join('\n\n');
+  }
+
   const StractJsonHelpers = {
     DEFAULT_COLOR_KEYS,
     THEME_PRESETS,
@@ -639,6 +710,7 @@
     detectKibanaMetadata,
     extractFieldClient,
     extractJsonClient,
+    formatVisualReaderText,
     buildOutlineEntries,
     computeLineCol,
     lineColToOffset,
@@ -683,6 +755,7 @@
     outlineEntries: [],
     activeOutlineId: null,
     cmEditor: null,
+    lastFocusRegion: 'editor', // 'editor' | 'reader' | 'other'
     lastValidation: { valid: false, empty: true, line: 0, column: 0, pos: -1, snippet: '', error: '' },
     lastReaderResult: { success: false, mode: 'empty', items: [] },
     contextTabId: null,
@@ -849,6 +922,7 @@
       rootStyle.removeProperty(`--cm-${k}`);
     }
     rootStyle.removeProperty('--cm-selection');
+    for (let i = 0; i < 6; i++) rootStyle.removeProperty(`--cm-bracket-${i}`);
     if (colorsObj && typeof colorsObj === 'object') {
       for (const k of DEFAULT_COLOR_KEYS) {
         if (isSafeCssColor(colorsObj[k])) {
@@ -857,6 +931,12 @@
       }
       if (isSafeCssColor(colorsObj.selection)) {
         rootStyle.setProperty('--cm-selection', colorsObj.selection.trim());
+      }
+      for (let i = 0; i < 6; i++) {
+        const bKey = `bracket${i}`;
+        if (isSafeCssColor(colorsObj[bKey])) {
+          rootStyle.setProperty(`--cm-bracket-${i}`, colorsObj[bKey].trim());
+        }
       }
     }
   }
@@ -2063,8 +2143,9 @@
         line.appendChild(colon);
       }
 
+      const bracketCls = `bracket-depth-${depth % 6}`;
       const openP = document.createElement('span');
-      openP.className = 'json-punct';
+      openP.className = `json-punct ${bracketCls}`;
       openP.textContent = isArr ? '[' : '{';
       line.appendChild(openP);
 
@@ -2074,9 +2155,15 @@
         summary.textContent = count === 0 ? '' : `${count} ${count === 1 ? 'item' : 'itens'}`;
         if (count > 0) line.appendChild(summary);
         const closeP = document.createElement('span');
-        closeP.className = 'json-punct';
-        closeP.textContent = (isArr ? ']' : '}') + (isLast ? '' : ',');
+        closeP.className = `json-punct ${bracketCls}`;
+        closeP.textContent = isArr ? ']' : '}';
         line.appendChild(closeP);
+        if (!isLast) {
+          const comma = document.createElement('span');
+          comma.className = 'json-punct';
+          comma.textContent = ',';
+          line.appendChild(comma);
+        }
       }
 
       const actions = document.createElement('span');
@@ -2110,9 +2197,15 @@
         sp.className = 'json-toggle-spacer';
         closeLine.appendChild(sp);
         const closeP = document.createElement('span');
-        closeP.className = 'json-punct';
-        closeP.textContent = (isArr ? ']' : '}') + (isLast ? '' : ',');
+        closeP.className = `json-punct ${bracketCls}`;
+        closeP.textContent = isArr ? ']' : '}';
         closeLine.appendChild(closeP);
+        if (!isLast) {
+          const comma = document.createElement('span');
+          comma.className = 'json-punct';
+          comma.textContent = ',';
+          closeLine.appendChild(comma);
+        }
         container.appendChild(closeLine);
       }
       return container;
@@ -2650,13 +2743,25 @@
     });
     els.btnCollapseAllTree.addEventListener('click', collapseAllNodes);
     els.btnCopyAllReader.addEventListener('click', () => {
-      const items = (state.lastReaderResult && state.lastReaderResult.items) || [];
-      if (!items.length) {
-        showToast('Nada para copiar no Leitor.', 'warn');
+      const field = (els.readerFieldFilter && els.readerFieldFilter.value || '').trim();
+      const formatted = formatVisualReaderText(state.lastReaderResult, field);
+      if (!formatted) {
+        showToast('Nenhum conteúdo válido para copiar no Leitor.', 'warn');
         return;
       }
-      copyTextSafe(items.join('\n\n'), `${items.length} item(ns) copiado(s)!`);
+      copyTextSafe(formatted, 'Conteúdo formatado copiado!');
     });
+
+    document.addEventListener('pointerdown', (e) => {
+      const target = e.target;
+      if (els.readerContent && els.readerContent.contains(target)) {
+        state.lastFocusRegion = 'reader';
+      } else if (els.editorCmHost && els.editorCmHost.contains(target)) {
+        state.lastFocusRegion = 'editor';
+      } else {
+        state.lastFocusRegion = 'other';
+      }
+    }, true);
 
     // Tema do editor
     els.editorThemeSelect.addEventListener('change', () => applyEditorTheme(els.editorThemeSelect.value));
@@ -2882,6 +2987,39 @@
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
+
+      const activeEl = document.activeElement;
+      const isTextInput = activeEl && (
+        activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        activeEl.tagName === 'SELECT' ||
+        activeEl.isContentEditable ||
+        (activeEl.closest && activeEl.closest('.cm-editor'))
+      );
+
+      if (!isTextInput && els.readerContent) {
+        const sel = window.getSelection();
+        const focusInReader = activeEl === els.readerContent || els.readerContent.contains(activeEl) || state.lastFocusRegion === 'reader';
+        if (key === 'a' && focusInReader) {
+          e.preventDefault();
+          const range = document.createRange();
+          range.selectNodeContents(els.readerContent);
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          return;
+        }
+        if (key === 'c' && sel && !sel.isCollapsed) {
+          const anchorInReader = sel.anchorNode && els.readerContent.contains(sel.anchorNode);
+          const focusNodeInReader = sel.focusNode && els.readerContent.contains(sel.focusNode);
+          if (anchorInReader || focusNodeInReader) {
+            e.preventDefault();
+            copyTextSafe(sel.toString(), 'Copiado!');
+            return;
+          }
+        }
+      }
 
       if (key === 't' || key === 'n') {
         e.preventDefault();

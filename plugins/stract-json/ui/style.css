@@ -15,6 +15,12 @@
   --cm-null: #d2a8ff;
   --cm-punct: #8b949e;
   --cm-accent: #3b82f6;
+  --cm-bracket-0: #ffd700;
+  --cm-bracket-1: #da70d6;
+  --cm-bracket-2: #58a6ff;
+  --cm-bracket-3: #3fb950;
+  --cm-bracket-4: #ffa657;
+  --cm-bracket-5: #79c0ff;
   --cm-string-block-bg: rgba(59, 130, 246, 0.08);
   --cm-nested-bg: rgba(16, 185, 129, 0.08);
   --cm-nested-border: rgba(16, 185, 129, 0.35);
@@ -33,6 +39,12 @@
   --cm-null: #8250df;
   --cm-punct: #64748b;
   --cm-accent: #2563eb;
+  --cm-bracket-0: #b45309;
+  --cm-bracket-1: #9333ea;
+  --cm-bracket-2: #0369a1;
+  --cm-bracket-3: #15803d;
+  --cm-bracket-4: #c2410c;
+  --cm-bracket-5: #1d4ed8;
   --cm-string-block-bg: rgba(37, 99, 235, 0.06);
   --cm-nested-bg: rgba(5, 150, 105, 0.06);
   --cm-nested-border: rgba(5, 150, 105, 0.35);
@@ -872,6 +884,14 @@ body.layout-reader #paneSplitter {
   font-style: italic;
 }
 
+/* ── Bracket Pair Colorization ({}, [], ()) (#362) ── */
+.cm-bracket-depth-0, .bracket-depth-0 { color: var(--cm-bracket-0); font-weight: 600; }
+.cm-bracket-depth-1, .bracket-depth-1 { color: var(--cm-bracket-1); font-weight: 600; }
+.cm-bracket-depth-2, .bracket-depth-2 { color: var(--cm-bracket-2); font-weight: 600; }
+.cm-bracket-depth-3, .bracket-depth-3 { color: var(--cm-bracket-3); font-weight: 600; }
+.cm-bracket-depth-4, .bracket-depth-4 { color: var(--cm-bracket-4); font-weight: 600; }
+.cm-bracket-depth-5, .bracket-depth-5 { color: var(--cm-bracket-5); font-weight: 600; }
+
 /* ── Leitor Inteligente Kibana ── */
 .reader-mode-badge {
   font-size: 10px;
@@ -957,6 +977,7 @@ body.layout-reader #paneSplitter {
   background: var(--bg-input);
   border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+  user-select: none;
 }
 
 .kibana-badge {
@@ -1022,6 +1043,7 @@ body.layout-reader #paneSplitter {
   gap: 8px;
   color: var(--fg-muted);
   padding: 24px;
+  user-select: none;
 }
 
 .reader-empty-icon svg {
@@ -1107,6 +1129,7 @@ body.layout-reader #paneSplitter {
   opacity: 0;
   transition: opacity var(--transition-fast);
   flex-shrink: 0;
+  user-select: none;
 }
 
 .json-line:hover .json-node-actions,
@@ -1159,6 +1182,7 @@ body.layout-reader #paneSplitter {
   font-family: var(--font-sans);
   font-size: 11px;
   color: var(--fg-muted);
+  user-select: none;
 }
 
 .json-block-tag {
@@ -1210,6 +1234,7 @@ body.layout-reader #paneSplitter {
   font-size: 11px;
   font-weight: 700;
   color: var(--fg-muted);
+  user-select: none;
 }
 
 .extracted-card-body {

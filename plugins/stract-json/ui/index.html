@@ -207,9 +207,14 @@
               autocomplete="off"
             />
           </div>
-          <button id="btnCopyAllReader" class="tb-btn tb-btn-xs" type="button" title="Copiar todos os itens exibidos">
+          <button
+            id="btnCopyAllReader"
+            class="tb-btn tb-btn-xs"
+            type="button"
+            title="Copia o conteúdo exatamente como exibido no Leitor (com escapes e JSONs aninhados expandidos — formato visual/legível)."
+          >
             <span class="icon-sm" data-icon="copy"></span>
-            <span>Copiar Todos</span>
+            <span>Copiar Formatado</span>
           </button>
           <button id="btnExtractReaderToTab" class="tb-btn tb-btn-xs" type="button" title="Enviar resultado extraído/filtrado para uma nova aba">
             <span class="icon-sm" data-icon="external"></span>
@@ -219,7 +224,7 @@
 
         <div id="kibanaMetaBar" class="kibana-meta-bar hidden" aria-label="Metadados Kibana detectados"></div>
 
-        <div id="readerContent" class="reader-content">
+        <div id="readerContent" class="reader-content" tabindex="-1">
           <div class="reader-empty">
             <span class="reader-empty-icon" data-icon="code"></span>
             <p>Cole um JSON, log misto do Kibana ou string escapada no Editor.</p>
