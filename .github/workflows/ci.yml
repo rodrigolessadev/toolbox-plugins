@@ -32,23 +32,7 @@ jobs:
           python -m pip install -r requirements.lock
 
       - name: Validate catalog.json integrity
-        run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          data = json.loads(Path("catalog.json").read_text(encoding="utf-8"))
-          plugins = data.get("plugins")
-          assert isinstance(plugins, list) and plugins, "catalog.json sem lista 'plugins'"
-          ids = [p.get("id") for p in plugins]
-          assert len(ids) == len(set(ids)), "IDs duplicados em catalog.json"
-          for p in plugins:
-              pid = p["id"]
-              manifest = Path("plugins") / pid / "plugin.json"
-              assert manifest.is_file(), f"plugin.json ausente para '{pid}'"
-              assert p.get("download_url", "").startswith("https://"), f"download_url inválida para '{pid}'"
-          print(f"catalog.json validado OK ({len(plugins)} plugins)")
-          PY
+        run: python scripts/validate_catalog.py
 
       - name: Run Test Suite (non-Windows)
         run: pytest -m "not windows_only" -v
