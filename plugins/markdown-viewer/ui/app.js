@@ -1411,6 +1411,12 @@ function handleCloseTab(tabId) {
   const tab = tabs.find(t => t.id === tabId);
   if (!tab) return;
 
+  // Abas somente leitura nunca devem disparar confirmação de salvamento
+  if (isReadOnlyTab(tab)) {
+    closeTabImmediately(tabId);
+    return;
+  }
+
   // Sincroniza o conteúdo antes de checar se está sujo
   if (tab.id === activeTabId) {
     tab.content = getEditorValue();
@@ -1826,7 +1832,7 @@ function handleContextMenuAction(action) {
 }
 
 function closeOtherTabs(targetTabId) {
-  const dirtyOthers = tabs.filter(t => t.id !== targetTabId && t.isDirty);
+  const dirtyOthers = tabs.filter(t => t.id !== targetTabId && !isReadOnlyTab(t) && t.isDirty);
   if (dirtyOthers.length > 0) {
     if (!confirm(`Existem ${dirtyOthers.length} aba(s) com alterações não salvas. Deseja fechar mesmo assim?`)) {
       return;
@@ -1841,7 +1847,7 @@ function closeTabsToRight(targetTabId) {
   if (targetIdx === -1) return;
 
   const rightTabs = tabs.slice(targetIdx + 1);
-  const dirtyRight = rightTabs.filter(t => t.isDirty);
+  const dirtyRight = rightTabs.filter(t => !isReadOnlyTab(t) && t.isDirty);
   if (dirtyRight.length > 0) {
     if (!confirm(`Existem ${dirtyRight.length} aba(s) à direita com alterações não salvas. Deseja fechar mesmo assim?`)) {
       return;
@@ -1858,7 +1864,7 @@ function closeTabsToRight(targetTabId) {
 }
 
 function closeAllTabs() {
-  const dirtyTabs = tabs.filter(t => t.isDirty);
+  const dirtyTabs = tabs.filter(t => !isReadOnlyTab(t) && t.isDirty);
   if (dirtyTabs.length > 0) {
     if (!confirm(`Existem ${dirtyTabs.length} aba(s) com alterações não salvas. Deseja fechar todas?`)) {
       return;
@@ -2893,7 +2899,7 @@ function updateTitle() {
   const el = document.getElementById('docTitle');
   const activeTab = getActiveTab();
   const displayName = activeTab ? getTabDisplayName(activeTab) : 'sem-titulo.md';
-  const mod = (activeTab && activeTab.isDirty) ? ' •' : '';
+  const mod = (activeTab && !isReadOnlyTab(activeTab) && activeTab.isDirty) ? ' •' : '';
   
   if (el) {
     el.textContent = `${displayName}${mod}`;
@@ -3368,7 +3374,7 @@ function escapeHtml(str) {
 
 function syncEditorStateAfterChange() {
   const activeTab = getActiveTab();
-  if (!activeTab) return;
+  if (!activeTab || isReadOnlyTab(activeTab)) return;
   if (!cmEditor && !document.getElementById('editorTextarea')) return;
 
   activeTab.content = getEditorValue();
