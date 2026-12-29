@@ -209,3 +209,107 @@ def test_set_window_taskbar_icon_cache_and_x64_types(tmp_path: Path, monkeypatch
 
     web_utils._ICON_CACHE.clear()
 
+
+def test_copy_to_clipboard_win32_unicode_ctypes_and_x64(monkeypatch: pytest.MonkeyPatch):
+    """Valida cópia Unicode via Win32 CF_UNICODETEXT com tipagem x64 sem spawnar PowerShell."""
+    import ctypes
+    from types import SimpleNamespace
+    import shared.web_utils as web_utils
+
+    sample = "ação ▾ ▸ ✓ 🚀"
+    expected_bytes = (sample + "\x00").encode("utf-16-le")
+    hmem_64 = 0x1_0000_0088
+    ptr_64 = 0x2_0000_0099
+    copied_payload = {}
+
+    mock_user32 = MagicMock()
+    mock_user32.OpenClipboard.return_value = 1
+    mock_user32.EmptyClipboard.return_value = 1
+    mock_user32.SetClipboardData.return_value = hmem_64
+    mock_user32.CloseClipboard.return_value = 1
+
+    mock_kernel32 = MagicMock()
+    mock_kernel32.GlobalAlloc.return_value = hmem_64
+    mock_kernel32.GlobalLock.return_value = ptr_64
+    mock_kernel32.GlobalUnlock.return_value = 1
+
+    def _fake_memmove(dst, src, size):
+        copied_payload["dst"] = dst
+        copied_payload["bytes"] = bytes(src)
+        copied_payload["size"] = size
+
+    monkeypatch.setattr(web_utils.sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=mock_user32, kernel32=mock_kernel32), raising=False)
+    monkeypatch.setattr(ctypes, "memmove", _fake_memmove)
+
+    with patch("subprocess.run") as mock_run:
+        assert web_utils.copy_to_clipboard(sample) is True
+        mock_run.assert_not_called()
+
+    assert copied_payload["dst"] == ptr_64
+    assert copied_payload["bytes"] == expected_bytes
+    assert copied_payload["size"] == len(expected_bytes)
+    assert copied_payload["bytes"].decode("utf-16-le") == sample + "\x00"
+    mock_user32.SetClipboardData.assert_called_once_with(13, hmem_64)
+    mock_kernel32.GlobalFree.assert_not_called()
+    mock_user32.CloseClipboard.assert_called_once()
+
+
+def test_copy_to_clipboard_win32_powershell_utf8_fallback(monkeypatch: pytest.MonkeyPatch):
+    """Valida fallback PowerShell com [Console]::InputEncoding UTF-8 caso API Win32 falhe."""
+    import shared.web_utils as web_utils
+
+    sample = "ação ▾ ▸ ✓"
+    monkeypatch.setattr(web_utils.sys, "platform", "win32")
+    monkeypatch.setattr(web_utils, "_copy_win32_clipboard", lambda _text: False)
+
+    mock_proc = MagicMock()
+    mock_proc.returncode = 0
+    with patch("subprocess.run", return_value=mock_proc) as mock_run:
+        assert web_utils.copy_to_clipboard(sample) is True
+
+    args, kwargs = mock_run.call_args
+    cmd = args[0]
+    assert cmd[0] == "powershell"
+    assert "[Console]::InputEncoding = [System.Text.Encoding]::UTF8" in cmd[3]
+    assert "[Console]::In.ReadToEnd() | Set-Clipboard" in cmd[3]
+    assert kwargs["input"] == sample
+    assert kwargs["encoding"] == "utf-8"
+
+
+@pytest.mark.windows_only
+def test_copy_to_clipboard_win32_roundtrip_unicode():
+    """Valida round-trip real Unicode (acentos e símbolos ▾ ▸ ✓) no clipboard do Windows."""
+    import ctypes
+
+    sample = "ação ▾ ▸ ✓"
+    assert copy_to_clipboard(sample) is True
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+
+    assert user32.OpenClipboard(None)
+    try:
+        handle = user32.GetClipboardData(13)
+        assert handle
+        ptr = kernel32.GlobalLock(handle)
+        assert ptr
+        try:
+            actual = ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+    assert actual == sample
+

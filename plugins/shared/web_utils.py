@@ -58,14 +58,92 @@ def open_in_explorer(path: Path | str) -> bool:
         return False
 
 
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+_WIN32_POWERSHELL_UTF8_CMD = (
+    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
+    "[Console]::In.ReadToEnd() | Set-Clipboard"
+)
+
+
+def _copy_win32_clipboard(text: str) -> bool:
+    """Copia texto Unicode (UTF-16LE / CF_UNICODETEXT) diretamente via API Win32."""
+    import ctypes
+    import time
+
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+
+    user32 = windll.user32
+    kernel32 = windll.kernel32
+
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.restype = ctypes.c_int
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
+    user32.EmptyClipboard.argtypes = []
+    user32.EmptyClipboard.restype = ctypes.c_int
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = ctypes.c_int
+
+    opened = False
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.01)
+    if not opened:
+        return False
+
+    data = (str(text) + "\x00").encode("utf-16-le")
+    hmem = None
+    handed_to_os = False
+    try:
+        if not user32.EmptyClipboard():
+            return False
+        hmem = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(data))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            return False
+        try:
+            ctypes.memmove(ptr, data, len(data))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(_CF_UNICODETEXT, hmem):
+            return False
+        handed_to_os = True
+        return True
+    finally:
+        if hmem and not handed_to_os:
+            kernel32.GlobalFree(hmem)
+        user32.CloseClipboard()
+
+
 def copy_to_clipboard(text: str) -> bool:
-    """Copia texto para a área de transferência do sistema operacional."""
+    """Copia texto para a área de transferência do sistema operacional preservando UTF-8/Unicode."""
     if text is None:
         return False
     try:
         if sys.platform == "win32":
+            try:
+                if _copy_win32_clipboard(text):
+                    return True
+            except Exception:
+                pass
             res = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"],
+                ["powershell", "-NoProfile", "-Command", _WIN32_POWERSHELL_UTF8_CMD],
                 input=text,
                 text=True,
                 encoding="utf-8",
