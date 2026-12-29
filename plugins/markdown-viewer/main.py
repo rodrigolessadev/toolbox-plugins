@@ -119,6 +119,24 @@ class MarkdownViewerApi(BasePluginApi):
             domain.write_log_line("INFO", "markdown-viewer.explorer", f"Item movido: {res.get('old_path')} -> {res.get('new_path')}")
         return res
 
+    def create_file(self, parent_dir: str, relative_path: str, root_path: str, initial_content: str = "") -> dict:
+        """Cria arquivo (e subpastas intermediárias) dentro de root_path."""
+        res = domain.create_file(parent_dir, relative_path, root_path, initial_content=initial_content)
+        if not res.get("success"):
+            domain.write_log_line("WARN", "markdown-viewer.explorer", f"create_file falhou ({parent_dir} / {relative_path}): {res.get('error', '')}")
+        else:
+            domain.write_log_line("INFO", "markdown-viewer.explorer", f"Arquivo criado: {res.get('path')}")
+        return res
+
+    def create_directory(self, parent_dir: str, relative_path: str, root_path: str) -> dict:
+        """Cria pasta (ou hierarquia aninhada) dentro de root_path."""
+        res = domain.create_directory(parent_dir, relative_path, root_path)
+        if not res.get("success"):
+            domain.write_log_line("WARN", "markdown-viewer.explorer", f"create_directory falhou ({parent_dir} / {relative_path}): {res.get('error', '')}")
+        else:
+            domain.write_log_line("INFO", "markdown-viewer.explorer", f"Pasta criada: {res.get('path')}")
+        return res
+
     def get_clipboard_text(self) -> dict:
         """Lê texto da área de transferência do sistema como fallback nativo."""
         res = domain.read_clipboard_text()

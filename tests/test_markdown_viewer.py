@@ -2559,6 +2559,92 @@ def test_cm6_crlf_paste_normalization_and_error_isolation():
             assert key in meta
 
 
+def test_explorer_scroll_create_nested_and_collapse(tmp_path: Path):
+    """Issue #350: scroll nas colunas laterais, create_file/create_directory aninhados e recolhimento."""
+    root = tmp_path / "workspace"
+    root.mkdir()
+    sub = root / "existente"
+    sub.mkdir()
+
+    # 1. Validação de caminhos relativos
+    for bad in ("", "   ", "/abs/path.md", "\\abs\\path.md", "C:\\temp\\a.md", "../escape.md", "a/../b.md", "a/./b.md", "inv<alid>.md", "fim."):
+        parts, err = md_domain._validate_relative_entry_path(bad)
+        assert parts is None and err, f"Deveria rejeitar caminho inválido: {bad!r}"
+
+    parts, err = md_domain._validate_relative_entry_path("teste/sub/nota.md")
+    assert err is None and parts == ["teste", "sub", "nota.md"]
+
+    parts_win, err_win = md_domain._validate_relative_entry_path("teste\\nota.md")
+    assert err_win is None and parts_win == ["teste", "nota.md"]
+
+    # 2. create_file simples e aninhado (criando pasta intermediária)
+    f_simple = md_domain.create_file(str(root), "simples.md", str(root), "# Oi")
+    assert f_simple["success"] is True
+    assert (root / "simples.md").read_text(encoding="utf-8") == "# Oi"
+    assert f_simple["created_dirs"] == []
+
+    f_nested = md_domain.create_file(str(root), "teste/teste.md", str(root), "# Aninhado")
+    assert f_nested["success"] is True
+    assert (root / "teste" / "teste.md").read_text(encoding="utf-8") == "# Aninhado"
+    assert str((root / "teste").resolve()) in f_nested["created_dirs"]
+
+    # Rejeita sobrescrita e path traversal
+    assert md_domain.create_file(str(root), "simples.md", str(root))["success"] is False
+    assert md_domain.create_file(str(root), "../fora.md", str(root))["success"] is False
+    assert md_domain.create_file(str(tmp_path), "fora.md", str(root))["success"] is False
+
+    # 3. create_directory simples e aninhado
+    d_nested = md_domain.create_directory(str(sub), "a/b/c", str(root))
+    assert d_nested["success"] is True
+    assert (sub / "a" / "b" / "c").is_dir()
+    assert len(d_nested["created_dirs"]) == 3
+
+    assert md_domain.create_directory(str(sub), "a/b/c", str(root))["success"] is False
+    assert md_domain.create_directory(str(root), "../fora", str(root))["success"] is False
+
+    # 4. Exposição na MarkdownViewerApi
+    api = md_main.MarkdownViewerApi()
+    assert hasattr(api, "create_file") and callable(api.create_file)
+    assert hasattr(api, "create_directory") and callable(api.create_directory)
+
+    # 5. CSS de scroll vertical/horizontal e recolhimento
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+    icons_js = (ui_dir / "icons.js").read_text(encoding="utf-8")
+
+    assert "overflow-x: auto;" in css
+    assert "min-width: max-content;" in css
+    assert "max-height: calc(100% - 60px);" in css
+    assert ".file-explorer-pane.explorer-collapsed" in css
+    assert '"file-plus":' in icons_js
+
+    for snippet in (
+        'id="btnToggleExplorer"',
+        'id="btnNewExplorerFile"',
+        'id="btnNewExplorerDir"',
+        'id="modalExplorerCreate"',
+        'id="explorerCtxManageSection"',
+        'data-icon="file-plus"',
+        "handleExplorerContextAction('create-file')",
+        "handleExplorerContextAction('create-dir')",
+    ):
+        assert snippet in html, f"Snippet ausente em index.html: {snippet}"
+
+    for snippet in (
+        "isExplorerCollapsed",
+        "toggleExplorerCollapse",
+        "openExplorerCreateModal",
+        "confirmExplorerCreate",
+        "data-explorer-action=\"create-file\"",
+        "data-explorer-action=\"create-dir\"",
+        "isEmptyArea",
+    ):
+        assert snippet in app_js, f"Snippet ausente em app.js: {snippet}"
+
+
+
 
 
 

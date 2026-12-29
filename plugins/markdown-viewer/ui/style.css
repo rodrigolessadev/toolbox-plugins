@@ -226,8 +226,10 @@ html, body {
 .toc-list {
   display: flex;
   flex-direction: column;
+  flex: 1;
   gap: 2px;
   overflow-y: auto;
+  overflow-x: auto;
   min-height: 0;
 }
 
@@ -250,8 +252,7 @@ html, body {
   border-radius: var(--radius-sm);
   transition: all var(--transition-fast);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: max-content;
 }
 
 .toc-item:hover {
@@ -1163,10 +1164,36 @@ p code, li code {
   display: flex;
   flex-direction: column;
   min-height: 80px;
+  max-height: calc(100% - 60px);
   height: 45%;
   padding: 8px 10px;
   overflow: hidden;
   flex-shrink: 0;
+}
+
+.file-explorer-pane.explorer-collapsed {
+  height: auto !important;
+  min-height: 0;
+  max-height: none;
+  padding-bottom: 6px;
+}
+
+.file-explorer-pane.explorer-collapsed .explorer-header {
+  margin-bottom: 0;
+}
+
+.file-explorer-pane.explorer-collapsed .explorer-search,
+.file-explorer-pane.explorer-collapsed #fileTreeList {
+  display: none;
+}
+
+.explorer-title-clickable {
+  cursor: pointer;
+  user-select: none;
+}
+
+.explorer-title-clickable:hover {
+  color: var(--fg);
 }
 
 .explorer-header {
@@ -1239,7 +1266,7 @@ p code, li code {
 .file-tree-list {
   flex: 1;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: auto;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -1256,8 +1283,7 @@ p code, li code {
   color: var(--fg-muted);
   cursor: pointer;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: max-content;
   user-select: none;
 }
 
@@ -1913,8 +1939,8 @@ p code, li code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: none;
   border-radius: var(--radius-sm);
