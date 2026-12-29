@@ -121,6 +121,25 @@
         </div>
         <div id="fileTreeList" class="file-tree-list" role="tree" tabindex="0"></div>
       </div>
+
+      <!-- Seção Sumário (Outline) navegável (#359) -->
+      <div id="outlineSection" class="outline-section" aria-label="Sumário JSON e Logs">
+        <div class="outline-header">
+          <button id="btnToggleOutline" class="explorer-title-btn" type="button" title="Recolher/Expandir Sumário">
+            <span id="outlineChevron" class="icon-sm" data-icon="chevron-down"></span>
+            <span class="icon-sm" data-icon="list"></span>
+            <span class="explorer-folder-title">Sumário</span>
+          </button>
+          <span id="outlineCountBadge" class="outline-count-badge">0</span>
+        </div>
+        <div class="outline-body">
+          <div class="explorer-filter-wrap">
+            <span class="explorer-filter-icon" data-icon="search"></span>
+            <input id="outlineFilterInput" class="explorer-filter-input" type="text" placeholder="Filtrar chaves..." autocomplete="off" />
+          </div>
+          <div id="outlineList" class="outline-list" role="tree" aria-label="Entradas do sumário"></div>
+        </div>
+      </div>
     </aside>
 
     <!-- Splitter da sidebar -->
@@ -138,8 +157,8 @@
           <div class="pane-controls">
             <label class="theme-select-label" for="editorThemeSelect">Tema:</label>
             <select id="editorThemeSelect" class="compact-select" aria-label="Tema do editor e sintaxe">
+              <option value="dracula" selected>Dracula</option>
               <option value="m3">Padrão M3</option>
-              <option value="dracula">Dracula</option>
               <option value="custom">Customizado</option>
             </select>
             <button id="btnOpenThemeModal" class="tb-btn tb-btn-xs" type="button" title="Personalizar cores e importar/exportar temas compartilhados">
@@ -158,17 +177,7 @@
           <pre id="jsonErrorSnippet" class="error-banner-snippet"></pre>
         </button>
 
-        <div class="editor-scroll-wrap">
-          <div id="editorGutter" class="editor-gutter" aria-hidden="true">1</div>
-          <textarea
-            id="editorTextarea"
-            class="editor-textarea"
-            spellcheck="false"
-            wrap="off"
-            placeholder="Cole um JSON válido, uma linha/log do Kibana (com \n, \&quot; ou JSON aninhado) ou abra um arquivo..."
-            aria-label="Conteúdo JSON ou log"
-          ></textarea>
-        </div>
+        <div id="editorCmHost" class="editor-cm-host" aria-label="Editor JSON CodeMirror 6"></div>
       </section>
 
       <!-- Splitter Editor / Leitor -->
@@ -430,6 +439,7 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="icons.js"></script>
+  <script src="vendor/codemirror.bundle.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -15,12 +15,13 @@
       fg: '#f8f8f2',
       gutter: '#6272a4',
       key: '#8be9fd',
-      string: '#f1fa8c',
+      string: '#50fa7b',
       number: '#bd93f9',
       boolean: '#ff79c6',
       null: '#ffb86c',
       punct: '#f8f8f2',
-      accent: '#50fa7b',
+      accent: '#8be9fd',
+      selection: '#44475a',
     },
   };
 
@@ -136,18 +137,28 @@
           recognizedCount++;
         }
       }
-      // Compatibilidade com chaves usadas no markdown-viewer
+      // Compatibilidade completa com chaves usadas no markdown-viewer
       const aliasMap = {
         keyword: 'boolean',
+        list: 'boolean',
         comment: 'gutter',
+        quote: 'gutter',
         heading: 'key',
+        table: 'key',
+        code: 'string',
+        em: 'string',
+        strong: 'null',
         link: 'accent',
+        caret: 'accent',
       };
       for (const [oldKey, newKey] of Object.entries(aliasMap)) {
         if (!mapped[newKey] && isSafeCssColor(sourceColors[oldKey])) {
           mapped[newKey] = sourceColors[oldKey].trim();
           recognizedCount++;
         }
+      }
+      if (isSafeCssColor(sourceColors.selection)) {
+        mapped.selection = sourceColors.selection.trim();
       }
     }
 
@@ -170,18 +181,239 @@
 
   function hasEscapedContent(str) {
     if (typeof str !== 'string' || !str) return false;
-    return /\\[nrt"\\]/.test(str);
+    return /\\(?:[nrtbf"'\\/]|u[0-9a-fA-F]{4})/.test(str);
+  }
+
+  function shouldExpandStringValue(str) {
+    if (typeof str !== 'string' || !str) return false;
+    if (/[\r\n\t]/.test(str)) return true;
+    return hasEscapedContent(str);
   }
 
   function unescapeDisplayString(str) {
-    if (typeof str !== 'string') return '';
-    return str
-      .replace(/\\r\\n/g, '\n')
-      .replace(/\\n/g, '\n')
-      .replace(/\\r/g, '\n')
-      .replace(/\\t/g, '\t')
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, '\\');
+    if (typeof str !== 'string' || !str) return '';
+    let out = '';
+    const len = str.length;
+    for (let i = 0; i < len; i++) {
+      const ch = str[i];
+      if (ch !== '\\' || i + 1 >= len) {
+        out += ch;
+        continue;
+      }
+      const next = str[i + 1];
+      if (next === 'r') {
+        if (i + 3 < len && str[i + 2] === '\\' && str[i + 3] === 'n') {
+          out += '\n';
+          i += 3;
+        } else {
+          out += '\n';
+          i += 1;
+        }
+      } else if (next === 'n') {
+        out += '\n';
+        i += 1;
+      } else if (next === 't') {
+        out += '\t';
+        i += 1;
+      } else if (next === '"') {
+        out += '"';
+        i += 1;
+      } else if (next === "'") {
+        out += "'";
+        i += 1;
+      } else if (next === '\\') {
+        out += '\\';
+        i += 1;
+      } else if (next === '/') {
+        out += '/';
+        i += 1;
+      } else if (next === 'b') {
+        out += '\b';
+        i += 1;
+      } else if (next === 'f') {
+        out += '\f';
+        i += 1;
+      } else if (next === 'u' && i + 5 < len) {
+        const hex = str.slice(i + 2, i + 6);
+        if (/^[0-9a-fA-F]{4}$/.test(hex)) {
+          const codeUnit = parseInt(hex, 16);
+          out += String.fromCharCode(codeUnit);
+          i += 5;
+        } else {
+          out += ch;
+        }
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+
+  function _summarizeOutlineValue(val) {
+    if (val === null) return { kind: 'null', summary: 'null' };
+    if (Array.isArray(val)) return { kind: 'array', summary: `[ ${val.length} ]` };
+    const t = typeof val;
+    if (t === 'object') return { kind: 'object', summary: `{ ${Object.keys(val).length} }` };
+    if (t === 'number') return { kind: 'number', summary: String(val) };
+    if (t === 'boolean') return { kind: 'boolean', summary: String(val) };
+    if (t === 'string') {
+      const compact = val.replace(/\s+/g, ' ').trim();
+      const preview = compact.length > 26 ? compact.slice(0, 23) + '...' : compact;
+      return { kind: 'string', summary: `"${preview}"` };
+    }
+    return { kind: 'string', summary: String(val) };
+  }
+
+  function _findNextKeyOffset(raw, key, fromOffset) {
+    if (!raw || key === null || key === undefined) return -1;
+    const token = `${JSON.stringify(String(key))}`;
+    const idx = raw.indexOf(token, Math.max(0, fromOffset));
+    return idx;
+  }
+
+  function _extractKibanaLevel(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const src = (obj._source && typeof obj._source === 'object' && !Array.isArray(obj._source)) ? obj._source : obj;
+    const rawLevel = src.level ?? obj.level ?? (src.log && typeof src.log === 'object' ? src.log.level : undefined);
+    if (rawLevel === undefined || rawLevel === null || typeof rawLevel === 'object') return null;
+    const upper = String(rawLevel).trim().toUpperCase();
+    if (!upper) return null;
+    if (upper.includes('ERR') || upper.includes('FATAL') || upper.includes('CRIT')) return { text: upper, kind: 'error' };
+    if (upper.includes('WARN')) return { text: upper, kind: 'warn' };
+    if (upper.includes('INFO')) return { text: upper, kind: 'info' };
+    return { text: upper, kind: 'default' };
+  }
+
+  function buildOutlineEntries(rawText, readerResult, options) {
+    const raw = String(rawText || '');
+    const opts = options || {};
+    const maxDepth = Number.isFinite(opts.maxDepth) ? opts.maxDepth : 5;
+    const maxEntries = Number.isFinite(opts.maxEntries) ? opts.maxEntries : 300;
+    const res = readerResult || extractJsonClient(raw, '');
+    if (!res || !res.success || !Array.isArray(res.parsed) || res.parsed.length === 0) {
+      return [];
+    }
+
+    const entries = [];
+    let searchCursor = 0;
+
+    function pushEntry(entry) {
+      if (entries.length >= maxEntries) return false;
+      entries.push(entry);
+      return true;
+    }
+
+    function walkValue(label, val, pathStr, depth, fallbackOffset) {
+      if (entries.length >= maxEntries || depth > maxDepth) return;
+      let offset = fallbackOffset;
+      if (typeof label === 'string' && !label.startsWith('#')) {
+        const found = _findNextKeyOffset(raw, label, searchCursor);
+        if (found !== -1) {
+          offset = found;
+          searchCursor = found + label.length + 2;
+        }
+      }
+      const { line, column } = computeLineCol(raw, offset >= 0 ? offset : 0);
+      const { kind, summary } = _summarizeOutlineValue(val);
+      const nested = typeof val === 'string' ? tryParseNestedJson(val) : null;
+      const escaped = typeof val === 'string' && !nested && shouldExpandStringValue(val);
+
+      const ok = pushEntry({
+        id: `ol_${entries.length}_${pathStr}`,
+        label: String(label),
+        path: pathStr,
+        kind,
+        summary: nested ? 'JSON aninhado' : summary,
+        line,
+        column,
+        hasNestedJson: Boolean(nested),
+        hasEscaped: Boolean(escaped),
+        kibanaLevel: null,
+        depth,
+      });
+      if (!ok) return;
+
+      if (val && typeof val === 'object') {
+        if (Array.isArray(val)) {
+          val.forEach((item, idx) => {
+            if (entries.length >= maxEntries) return;
+            if (item && typeof item === 'object') {
+              walkValue(`#${idx}`, item, `${pathStr}[${idx}]`, depth + 1, offset);
+            }
+          });
+        } else {
+          Object.entries(val).forEach(([k, v]) => {
+            if (entries.length >= maxEntries) return;
+            walkValue(k, v, `${pathStr}.${k}`, depth + 1, offset);
+          });
+        }
+      } else if (nested && depth < maxDepth) {
+        Object.entries(nested).forEach(([k, v]) => {
+          if (entries.length >= maxEntries) return;
+          walkValue(k, v, `${pathStr}__nested.${k}`, depth + 1, offset);
+        });
+      }
+    }
+
+    if (res.mode === 'valid' && res.parsed.length === 1) {
+      const root = res.parsed[0];
+      if (root && typeof root === 'object') {
+        if (Array.isArray(root)) {
+          root.forEach((item, idx) => walkValue(`#${idx}`, item, `$[${idx}]`, 0, 0));
+        } else {
+          Object.entries(root).forEach(([k, v]) => walkValue(k, v, `$.${k}`, 0, 0));
+        }
+      }
+      return entries;
+    }
+
+    // Modo mixed (logs Kibana com múltiplos JSONs embutidos)
+    res.parsed.forEach((obj, idx) => {
+      if (entries.length >= maxEntries) return;
+      const braceIdx = raw.indexOf('{', searchCursor);
+      const bracketIdx = raw.indexOf('[', searchCursor);
+      let startOff = searchCursor;
+      if (braceIdx !== -1 && bracketIdx !== -1) startOff = Math.min(braceIdx, bracketIdx);
+      else if (braceIdx !== -1) startOff = braceIdx;
+      else if (bracketIdx !== -1) startOff = bracketIdx;
+      searchCursor = startOff + 1;
+
+      const { line, column } = computeLineCol(raw, startOff);
+      const meta = detectKibanaMetadata(obj);
+      const metaMap = Object.fromEntries(meta.map((m) => [m.label, m]));
+      const kibanaLevel = _extractKibanaLevel(obj);
+      const summaryParts = [];
+      if (metaMap.contextId) summaryParts.push(metaMap.contextId.value);
+      else if (metaMap.tenant) summaryParts.push(metaMap.tenant.value);
+      else if (metaMap['@timestamp']) summaryParts.push(metaMap['@timestamp'].value);
+      else if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        const firstKey = Object.keys(obj)[0];
+        if (firstKey) summaryParts.push(firstKey);
+      }
+
+      const rootPath = `$${idx}`;
+      pushEntry({
+        id: `ol_${entries.length}_${rootPath}`,
+        label: `JSON #${idx + 1}`,
+        path: rootPath,
+        kind: meta.length > 0 ? 'kibana-log' : (Array.isArray(obj) ? 'array' : 'object'),
+        summary: summaryParts.join(' · ') || _summarizeOutlineValue(obj).summary,
+        line,
+        column,
+        hasNestedJson: false,
+        hasEscaped: false,
+        kibanaLevel,
+        depth: 0,
+      });
+
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        Object.entries(obj).slice(0, 12).forEach(([k, v]) => {
+          walkValue(k, v, `${rootPath}.${k}`, 1, startOff);
+        });
+      }
+    });
+
+    return entries;
   }
 
   function tryParseNestedJson(str) {
@@ -401,11 +633,13 @@
     stripJsonCommentsAndTrailingCommas,
     parseImportedEditorTheme,
     hasEscapedContent,
+    shouldExpandStringValue,
     unescapeDisplayString,
     tryParseNestedJson,
     detectKibanaMetadata,
     extractFieldClient,
     extractJsonClient,
+    buildOutlineEntries,
     computeLineCol,
     lineColToOffset,
   };
@@ -432,7 +666,7 @@
     activeTabId: null,
     viewMode: 'split', // split | reader | editor
     appTheme: 'dark',  // dark | light
-    editorTheme: 'm3', // m3 | dracula | custom | <id salvo>
+    editorTheme: 'dracula', // dracula (padrão alinhado ao markdown-viewer) | m3 | custom | <id salvo>
     customEditorColors: null,
     savedThemes: [],
     openedFolder: null,
@@ -440,11 +674,15 @@
     folderName: 'Explorador',
     jsonOnly: true,
     isExplorerCollapsed: false,
+    isOutlineCollapsed: false,
     isSidebarVisible: true,
     sidebarWidth: 240,
     editorSplitPercent: 48,
     expandedDirs: new Set(),
     collapsedPaths: new Set(), // nós da árvore JSON recolhidos
+    outlineEntries: [],
+    activeOutlineId: null,
+    cmEditor: null,
     lastValidation: { valid: false, empty: true, line: 0, column: 0, pos: -1, snippet: '', error: '' },
     lastReaderResult: { success: false, mode: 'empty', items: [] },
     contextTabId: null,
@@ -470,7 +708,9 @@
       'btnRefreshExplorer', 'btnCloseExplorer', 'explorerFilterInput', 'fileTreeList',
       'sidebarSplitter', 'editorPane', 'editorActiveFileLabel', 'editorThemeSelect',
       'btnOpenThemeModal', 'jsonErrorBanner', 'jsonErrorTitle', 'jsonErrorSnippet',
-      'editorGutter', 'editorTextarea', 'paneSplitter', 'readerPane', 'readerModeBadge',
+      'editorCmHost', 'outlineSection', 'btnToggleOutline', 'outlineChevron',
+      'outlineCountBadge', 'outlineFilterInput', 'outlineList',
+      'paneSplitter', 'readerPane', 'readerModeBadge',
       'btnExpandAllTree', 'btnCollapseAllTree', 'readerFieldFilter', 'btnCopyAllReader',
       'btnExtractReaderToTab', 'kibanaMetaBar', 'readerContent',
       'statJsonStatus', 'statCursor', 'statLines', 'statChars', 'statTabInfo',
@@ -608,11 +848,15 @@
     for (const k of DEFAULT_COLOR_KEYS) {
       rootStyle.removeProperty(`--cm-${k}`);
     }
+    rootStyle.removeProperty('--cm-selection');
     if (colorsObj && typeof colorsObj === 'object') {
       for (const k of DEFAULT_COLOR_KEYS) {
         if (isSafeCssColor(colorsObj[k])) {
           rootStyle.setProperty(`--cm-${k}`, colorsObj[k].trim());
         }
+      }
+      if (isSafeCssColor(colorsObj.selection)) {
+        rootStyle.setProperty('--cm-selection', colorsObj.selection.trim());
       }
     }
   }
@@ -626,7 +870,7 @@
   }
 
   function applyEditorTheme(themeId, skipSave) {
-    state.editorTheme = themeId || 'm3';
+    state.editorTheme = themeId || 'dracula';
     if (state.editorTheme === 'm3') {
       applyEditorColors(null);
     } else if (state.editorTheme === 'dracula') {
@@ -638,8 +882,8 @@
       if (found && found.colors) {
         applyEditorColors(found.colors);
       } else {
-        state.editorTheme = 'm3';
-        applyEditorColors(null);
+        state.editorTheme = 'dracula';
+        applyEditorColors(THEME_PRESETS.dracula);
       }
     }
     if (els.editorThemeSelect) els.editorThemeSelect.value = state.editorTheme;
@@ -908,22 +1152,72 @@
     }
   }
 
+  // ─────────────────────── Adapter CodeMirror 6 ───────────────────────
+
+  function getEditorText() {
+    return state.cmEditor ? state.cmEditor.getValue() : '';
+  }
+
+  function setEditorText(text, opts = {}) {
+    if (state.cmEditor) {
+      state.cmEditor.setValue(text, opts);
+    }
+  }
+
+  function initCodeMirrorEditor() {
+    if (!els.editorCmHost) return;
+    if (window.StractJsonCodeEditor && typeof window.StractJsonCodeEditor.createEditor === 'function') {
+      state.cmEditor = window.StractJsonCodeEditor.createEditor(els.editorCmHost, {
+        doc: '',
+        useJsonLanguage: true,
+        onChange: (nextVal) => {
+          const tab = getActiveTab();
+          if (tab) {
+            tab.content = nextVal;
+            tab.dirty = tab.content !== tab.savedContent;
+            renderTabs();
+            updateWindowTitle();
+          }
+          updateGutterAndStats();
+          scheduleValidation();
+          scheduleReaderRender(false);
+          scheduleSessionSave();
+        },
+        onSelectionChange: () => {
+          updateGutterAndStats();
+        },
+      });
+    }
+  }
+
+  function applyOutlineCollapsed(collapsed) {
+    state.isOutlineCollapsed = Boolean(collapsed);
+    if (els.outlineSection) {
+      els.outlineSection.classList.toggle('outline-collapsed', state.isOutlineCollapsed);
+    }
+    if (els.outlineChevron) {
+      els.outlineChevron.setAttribute('data-icon', state.isOutlineCollapsed ? 'chevron-right' : 'chevron-down');
+      if (typeof window.renderIcons === 'function') window.renderIcons(els.btnToggleOutline);
+    }
+    scheduleSessionSave();
+  }
+
   function activateTab(tabId) {
     const current = getActiveTab();
-    if (current && els.editorTextarea) {
-      current.scrollTop = els.editorTextarea.scrollTop;
-      current.cursorPos = els.editorTextarea.selectionStart || 0;
+    if (current && state.cmEditor) {
+      current.content = state.cmEditor.getValue();
+      current.scrollTop = state.cmEditor.getScrollTop();
+      current.cursorPos = state.cmEditor.getSelection().start || 0;
+      current.viewState = state.cmEditor.saveViewState();
     }
     const next = state.tabs.find((t) => t.id === tabId);
     if (!next) return;
     state.activeTabId = next.id;
     state.collapsedPaths.clear();
+    state.activeOutlineId = null;
 
-    if (els.editorTextarea) {
-      els.editorTextarea.value = next.content;
-      els.editorTextarea.scrollTop = next.scrollTop || 0;
-      const pos = Math.min(next.cursorPos || 0, next.content.length);
-      els.editorTextarea.setSelectionRange(pos, pos);
+    if (state.cmEditor) {
+      state.cmEditor.restoreViewState(next.viewState || null, next.content, next.cursorPos || 0, next.scrollTop || 0);
     }
     updateGutterAndStats();
     scheduleValidation();
@@ -1013,10 +1307,10 @@
   async function saveSessionNow() {
     if (!state.api || typeof state.api.save_session !== 'function') return;
     const current = getActiveTab();
-    if (current && els.editorTextarea) {
-      current.content = els.editorTextarea.value;
-      current.scrollTop = els.editorTextarea.scrollTop;
-      current.cursorPos = els.editorTextarea.selectionStart || 0;
+    if (current && state.cmEditor) {
+      current.content = state.cmEditor.getValue();
+      current.scrollTop = state.cmEditor.getScrollTop();
+      current.cursorPos = state.cmEditor.getSelection().start || 0;
     }
     const snapshots = {};
     const sessionTabs = state.tabs.map((t) => {
@@ -1041,6 +1335,7 @@
       sidebarWidth: state.sidebarWidth,
       sidebarSplitRatio: state.editorSplitPercent,
       isExplorerCollapsed: state.isExplorerCollapsed,
+      isOutlineCollapsed: state.isOutlineCollapsed,
       isSidebarVisible: state.isSidebarVisible,
       jsonOnly: state.jsonOnly,
       tabs: sessionTabs,
@@ -1073,6 +1368,7 @@
           if (els.btnToggleJsonOnly) els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
         }
         if (typeof d.isExplorerCollapsed === 'boolean') applyExplorerCollapsed(d.isExplorerCollapsed);
+        if (typeof d.isOutlineCollapsed === 'boolean') applyOutlineCollapsed(d.isOutlineCollapsed);
         if (typeof d.isSidebarVisible === 'boolean') applySidebarVisibility(d.isSidebarVisible);
         if (d.viewMode) applyViewMode(d.viewMode);
 
@@ -1500,17 +1796,10 @@
   // ─────────────────────── Editor: Gutter, Validação & Formatação ───────────────────────
 
   function updateGutterAndStats() {
-    if (!els.editorTextarea) return;
-    const text = els.editorTextarea.value || '';
+    const text = getEditorText();
     const lineCount = text.length === 0 ? 1 : text.split('\n').length;
-    if (els.editorGutter) {
-      const nums = [];
-      for (let i = 1; i <= lineCount; i++) nums.push(i);
-      els.editorGutter.textContent = nums.join('\n');
-      els.editorGutter.scrollTop = els.editorTextarea.scrollTop;
-    }
-    const { line, column } = computeLineCol(text, els.editorTextarea.selectionStart || 0);
-    if (els.statCursor) els.statCursor.textContent = `Ln ${line}, Col ${column}`;
+    const cursor = state.cmEditor ? state.cmEditor.getCursorStatus() : { line: 1, column: 1 };
+    if (els.statCursor) els.statCursor.textContent = `Ln ${cursor.line}, Col ${cursor.column}`;
     if (els.statLines) els.statLines.textContent = `${lineCount} ${lineCount === 1 ? 'linha' : 'linhas'}`;
     if (els.statChars) els.statChars.textContent = `${text.length} chars`;
   }
@@ -1548,7 +1837,7 @@
   function scheduleValidation() {
     clearTimeout(state.validateTimer);
     state.validateTimer = setTimeout(async () => {
-      const raw = els.editorTextarea ? els.editorTextarea.value : '';
+      const raw = getEditorText();
       if (!raw.trim()) {
         applyValidationUI({ valid: false, empty: true });
         return;
@@ -1573,19 +1862,14 @@
 
   function jumpToError(errInfo) {
     const info = errInfo || state.activeError;
-    if (!info || !els.editorTextarea) return;
+    if (!info || !state.cmEditor) return;
     if (state.viewMode === 'reader') applyViewMode('split');
-    const text = els.editorTextarea.value || '';
-    const offset = lineColToOffset(text, info.line, info.column);
-    els.editorTextarea.focus();
-    els.editorTextarea.setSelectionRange(offset, offset);
-    const lineHeight = 19.5;
-    els.editorTextarea.scrollTop = Math.max(0, (info.line - 4) * lineHeight);
+    state.cmEditor.scrollToLineCol(info.line, info.column);
     updateGutterAndStats();
   }
 
   async function runFormat(indent) {
-    const raw = els.editorTextarea ? els.editorTextarea.value : '';
+    const raw = getEditorText();
     if (!raw.trim()) return;
     let res = null;
     if (state.api && typeof state.api.format_json === 'function') {
@@ -1607,7 +1891,7 @@
   }
 
   async function runMinify() {
-    const raw = els.editorTextarea ? els.editorTextarea.value : '';
+    const raw = getEditorText();
     if (!raw.trim()) return;
     let res = null;
     if (state.api && typeof state.api.minify_json === 'function') {
@@ -1630,8 +1914,8 @@
 
   function replaceEditorContent(newText) {
     const tab = getActiveTab();
-    if (!tab || !els.editorTextarea) return;
-    els.editorTextarea.value = newText;
+    if (!tab || !state.cmEditor) return;
+    setEditorText(newText, { silent: true });
     tab.content = newText;
     tab.dirty = tab.content !== tab.savedContent;
     updateGutterAndStats();
@@ -1643,7 +1927,7 @@
   }
 
   async function extractToNewTab() {
-    const raw = els.editorTextarea ? els.editorTextarea.value : '';
+    const raw = getEditorText();
     const field = (els.readerFieldFilter && els.readerFieldFilter.value || '').trim();
     if (!raw.trim()) {
       showToast('Cole algum conteúdo antes de extrair.', 'warn');
@@ -1744,6 +2028,7 @@
   function buildJsonNode(key, value, pathStr, depth, isLast) {
     const container = document.createElement('div');
     container.className = 'json-node';
+    if (pathStr) container.setAttribute('data-json-path', pathStr);
     const isObj = value !== null && typeof value === 'object';
 
     const line = document.createElement('div');
@@ -1856,12 +2141,25 @@
 
     if (typeof value === 'string') {
       valEl.className = 'json-string';
-      valEl.textContent = value.length > 220 ? JSON.stringify(value.slice(0, 217) + '...') : JSON.stringify(value);
       if (depth < MAX_NESTED_DEPTH) {
         nestedObj = tryParseNestedJson(value);
       }
-      isEscaped = !nestedObj && hasEscapedContent(value);
-      if (isEscaped) expandedText = unescapeDisplayString(value);
+      isEscaped = !nestedObj && shouldExpandStringValue(value);
+      if (isEscaped) {
+        expandedText = unescapeDisplayString(value);
+        const firstLine = expandedText.split('\n')[0] || '';
+        const preview = firstLine.length > 72 ? firstLine.slice(0, 69) + '...' : firstLine;
+        const lineTotal = expandedText.split('\n').length;
+        valEl.className = 'json-preview-muted';
+        valEl.textContent = lineTotal > 1 ? `"${preview}" (${lineTotal} linhas)` : `"${preview}"`;
+      } else if (nestedObj) {
+        const isArrNested = Array.isArray(nestedObj);
+        const countNested = isArrNested ? nestedObj.length : Object.keys(nestedObj).length;
+        valEl.className = 'json-preview-muted';
+        valEl.textContent = isArrNested ? `"[ ${countNested} itens ]"` : `"{ ${countNested} chaves }"`;
+      } else {
+        valEl.textContent = value.length > 220 ? JSON.stringify(value.slice(0, 217) + '...') : JSON.stringify(value);
+      }
     } else if (typeof value === 'number') {
       valEl.className = 'json-number';
       valEl.textContent = String(value);
@@ -1939,9 +2237,138 @@
     return container;
   }
 
+  function renderOutline() {
+    if (!els.outlineList) return;
+    const raw = getEditorText();
+    const entries = buildOutlineEntries(raw, state.lastReaderResult);
+    state.outlineEntries = entries;
+
+    const filterQ = (els.outlineFilterInput && els.outlineFilterInput.value || '').trim().toLowerCase();
+    const filtered = filterQ
+      ? entries.filter((e) => e.label.toLowerCase().includes(filterQ) || e.path.toLowerCase().includes(filterQ) || (e.summary || '').toLowerCase().includes(filterQ))
+      : entries;
+
+    if (els.outlineCountBadge) {
+      els.outlineCountBadge.textContent = String(entries.length);
+    }
+
+    els.outlineList.innerHTML = '';
+    if (!raw.trim()) {
+      const empty = document.createElement('div');
+      empty.className = 'outline-empty';
+      empty.textContent = 'Cole um JSON ou log para navegar.';
+      els.outlineList.appendChild(empty);
+      return;
+    }
+
+    if (!entries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'outline-empty';
+      if (state.activeError) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mini-action-btn';
+        btn.textContent = `Ir ao erro Ln ${state.activeError.line}, Col ${state.activeError.column}`;
+        btn.addEventListener('click', () => jumpToError());
+        empty.appendChild(btn);
+      } else {
+        empty.textContent = 'Sem entradas estruturadas.';
+      }
+      els.outlineList.appendChild(empty);
+      return;
+    }
+
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'outline-empty';
+      empty.textContent = 'Nenhuma chave corresponde ao filtro.';
+      els.outlineList.appendChild(empty);
+      return;
+    }
+
+    for (const entry of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `outline-item${entry.id === state.activeOutlineId ? ' active' : ''}`;
+      btn.style.paddingLeft = `${8 + entry.depth * 12}px`;
+      btn.title = `${entry.path} (Ln ${entry.line}, Col ${entry.column})`;
+
+      const badge = document.createElement('span');
+      badge.className = `outline-kind-badge kind-${entry.kind}`;
+      badge.textContent = entry.kind === 'object' ? '{}' : entry.kind === 'array' ? '[]' : entry.kind === 'kibana-log' ? 'LOG' : entry.kind.slice(0, 3).toUpperCase();
+      btn.appendChild(badge);
+
+      const label = document.createElement('span');
+      label.className = 'outline-item-label';
+      label.textContent = entry.label;
+      btn.appendChild(label);
+
+      if (entry.kibanaLevel) {
+        const pill = document.createElement('span');
+        pill.className = `outline-level-pill${entry.kibanaLevel.kind !== 'default' ? ' level-' + entry.kibanaLevel.kind : ''}`;
+        pill.textContent = entry.kibanaLevel.text;
+        btn.appendChild(pill);
+      }
+
+      if (entry.hasNestedJson) {
+        const dot = document.createElement('span');
+        dot.className = 'outline-nested-dot';
+        dot.title = 'Contém JSON stringificado aninhado';
+        btn.appendChild(dot);
+      }
+
+      if (entry.summary) {
+        const sum = document.createElement('span');
+        sum.className = 'outline-item-summary';
+        sum.textContent = entry.summary;
+        btn.appendChild(sum);
+      }
+
+      btn.addEventListener('click', () => navigateToOutlineEntry(entry));
+      els.outlineList.appendChild(btn);
+    }
+  }
+
+  function _expandAncestorsForPath(pathStr) {
+    if (!pathStr) return false;
+    let changed = false;
+    for (const collapsed of Array.from(state.collapsedPaths)) {
+      if (pathStr === collapsed || pathStr.startsWith(collapsed + '.') || pathStr.startsWith(collapsed + '[') || pathStr.startsWith(collapsed + '__')) {
+        state.collapsedPaths.delete(collapsed);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function navigateToOutlineEntry(entry) {
+    if (!entry) return;
+    state.activeOutlineId = entry.id;
+    renderOutline();
+
+    if (state.viewMode !== 'reader' && state.cmEditor) {
+      state.cmEditor.scrollToLineCol(entry.line, entry.column);
+    }
+
+    if (state.viewMode !== 'editor' && els.readerContent) {
+      const expanded = _expandAncestorsForPath(entry.path);
+      if (expanded) renderReader();
+      requestAnimationFrame(() => {
+        const escapedPath = entry.path.replace(/"/g, '\\"');
+        const target = els.readerContent.querySelector(`[data-json-path="${escapedPath}"]`);
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          target.classList.remove('json-flash-highlight');
+          void target.offsetWidth;
+          target.classList.add('json-flash-highlight');
+        }
+      });
+    }
+  }
+
   function renderReader() {
     if (!els.readerContent || !els.readerModeBadge) return;
-    const raw = els.editorTextarea ? els.editorTextarea.value : '';
+    const raw = getEditorText();
     const field = (els.readerFieldFilter && els.readerFieldFilter.value || '').trim();
 
     if (!raw.trim()) {
@@ -1953,9 +2380,10 @@
         <div class="reader-empty">
           <span class="reader-empty-icon" data-icon="code"></span>
           <p>Cole um JSON, log misto do Kibana ou string escapada no Editor.</p>
-          <p class="reader-empty-sub">Strings com <code>\\n</code>, <code>\\t</code>, <code>\\"</code> e JSONs stringificados aninhados serão expandidos automaticamente sem alterar o bruto.</p>
+          <p class="reader-empty-sub">Strings com <code>\\n</code>, <code>\\t</code>, <code>\\"</code>, <code>\\uXXXX</code> e JSONs stringificados aninhados serão expandidos automaticamente sem alterar o bruto.</p>
         </div>`;
       if (typeof window.renderIcons === 'function') window.renderIcons(els.readerContent);
+      renderOutline();
       return;
     }
 
@@ -1984,6 +2412,7 @@
       empty.innerHTML = '<span class="reader-empty-icon" data-icon="alert-circle"></span><p>Nenhum JSON válido detectado no texto atual.</p><p class="reader-empty-sub">Verifique o banner de erro no Editor ou cole uma linha contendo JSON/escapes.</p>';
       els.readerContent.appendChild(empty);
       if (typeof window.renderIcons === 'function') window.renderIcons(els.readerContent);
+      renderOutline();
       return;
     }
 
@@ -2005,6 +2434,7 @@
       pre.textContent = res.items[0];
       card.appendChild(pre);
       els.readerContent.appendChild(card);
+      renderOutline();
       return;
     }
 
@@ -2014,6 +2444,7 @@
         empty.className = 'reader-empty';
         empty.textContent = `Nenhuma ocorrência encontrada para o campo "${field}".`;
         els.readerContent.appendChild(empty);
+        renderOutline();
         return;
       }
       res.items.forEach((itemStr, idx) => {
@@ -2030,7 +2461,7 @@
         const nested = tryParseNestedJson(itemStr);
         if (nested) {
           act.appendChild(makeMiniBtn('Copiar JSON', 'Copiar JSON formatado', () => copyTextSafe(JSON.stringify(nested, null, 2), 'Copiado!')));
-        } else if (hasEscapedContent(itemStr)) {
+        } else if (shouldExpandStringValue(itemStr)) {
           act.appendChild(makeMiniBtn('Copiar Expandido', 'Copiar texto expandido', () => copyTextSafe(unescapeDisplayString(itemStr), 'Expandido copiado!')));
         }
         act.appendChild(makeMiniBtn('Copiar Bruto', 'Copiar valor bruto', () => copyTextSafe(itemStr, 'Valor copiado!')));
@@ -2041,7 +2472,7 @@
         body.className = 'extracted-card-body';
         if (nested) {
           body.appendChild(buildJsonNode(null, nested, `${field}_${idx}`, 0, true));
-        } else if (hasEscapedContent(itemStr)) {
+        } else if (shouldExpandStringValue(itemStr)) {
           const pre = document.createElement('pre');
           pre.className = 'json-block-pre';
           pre.textContent = unescapeDisplayString(itemStr);
@@ -2082,6 +2513,7 @@
         els.readerContent.appendChild(card);
       });
     }
+    renderOutline();
   }
 
   function collapseAllNodes() {
@@ -2193,31 +2625,17 @@
     });
     els.btnRefreshExplorer.addEventListener('click', () => refreshExplorer(false));
     els.explorerFilterInput.addEventListener('input', () => renderExplorerTree());
+    if (els.btnToggleOutline) {
+      els.btnToggleOutline.addEventListener('click', () => applyOutlineCollapsed(!state.isOutlineCollapsed));
+    }
+    if (els.outlineFilterInput) {
+      els.outlineFilterInput.addEventListener('input', () => renderOutline());
+    }
     els.fileTreeList.addEventListener('contextmenu', (e) => {
       if (e.target === els.fileTreeList && state.openedFolder) {
         e.preventDefault();
         openExplorerContextMenu(e.clientX, e.clientY, null);
       }
-    });
-
-    els.editorTextarea.addEventListener('input', () => {
-      const tab = getActiveTab();
-      if (tab) {
-        tab.content = els.editorTextarea.value;
-        tab.dirty = tab.content !== tab.savedContent;
-        renderTabs();
-        updateWindowTitle();
-      }
-      updateGutterAndStats();
-      scheduleValidation();
-      scheduleReaderRender(false);
-      scheduleSessionSave();
-    });
-    els.editorTextarea.addEventListener('scroll', () => {
-      if (els.editorGutter) els.editorGutter.scrollTop = els.editorTextarea.scrollTop;
-    });
-    ['click', 'keyup', 'select'].forEach((evName) => {
-      els.editorTextarea.addEventListener(evName, updateGutterAndStats);
     });
 
     els.jsonErrorBanner.addEventListener('click', () => jumpToError());
@@ -2506,10 +2924,12 @@
 
   async function init() {
     cacheElements();
+    initCodeMirrorEditor();
     installGlobalErrorHandlers();
     initSplitters();
     bindEvents();
     if (typeof window.renderIcons === 'function') window.renderIcons(document);
+    applyEditorTheme(state.editorTheme, true);
 
     state.api = await waitForApi();
 
