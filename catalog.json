@@ -26,7 +26,7 @@
       "id": "stract-json",
       "name": "Stract JSON",
       "description": "Extrai valores de um campo específico a partir de um JSON colado. Útil para transformar listas de objetos em listas de valores.",
-      "version": "2.2.1",
+      "version": "2.2.2",
       "author": "Rodrigo Lessa",
       "language": "python",
       "tags": [
@@ -37,7 +37,7 @@
       ],
       "icon": "scan-search",
       "command": "stract-json",
-      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/stract-json-2.2.1/stract-json.zip",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/stract-json-2.2.2/stract-json.zip",
       "min_toolbox_version": "1.37.0",
       "updated_at": "2026-12-29",
       "theme_version": "material-3"
