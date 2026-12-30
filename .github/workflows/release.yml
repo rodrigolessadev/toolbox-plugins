@@ -222,18 +222,36 @@ jobs:
           PY
 
       - name: Upload zip, SHA256SUMS.txt and SBOM as Release assets
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ steps.parse.outputs.plugin_id }} v${{ steps.parse.outputs.plugin_version }}
-          generate_release_notes: true
-          files: |
-            dist/${{ steps.parse.outputs.plugin_id }}.zip
-            dist/SHA256SUMS.txt
-            dist/sbom.cdx.json
-          fail_on_unmatched_files: true
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          PLUGIN_ID: ${{ steps.parse.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ steps.parse.outputs.plugin_version }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            "dist/${PLUGIN_ID}.zip"
+            "dist/SHA256SUMS.txt"
+            "dist/sbom.cdx.json"
+          )
+          for asset in "${ASSETS[@]}"; do
+            if [[ ! -f "$asset" ]]; then
+              echo "ERRO: asset obrigatório não encontrado: $asset" >&2
+              exit 1
+            fi
+          done
+          if gh release view "$TAG_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${TAG_NAME} já existe; atualizando assets com --clobber..."
+            gh release upload "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${ASSETS[@]}"
+          else
+            echo "Criando release ${TAG_NAME}..."
+            gh release create "$TAG_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "${PLUGIN_ID} v${PLUGIN_VERSION}" \
+              --generate-notes \
+              "${ASSETS[@]}"
+          fi
 
   build-standalone-windows:
     name: Build Windows standalone installer (Logon AWS)
@@ -310,15 +328,23 @@ jobs:
             --summary-file $env:GITHUB_STEP_SUMMARY
 
       - name: Upload standalone Windows installer and updated SHA256SUMS.txt to Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          files: |
-            plugins/logon-aws/packaging/Output/LogonAWS-Setup-${{ needs.build.outputs.plugin_version }}.exe
-            dist/SHA256SUMS.txt
-          fail_on_unmatched_files: true
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+        run: |
+          $exePath = "plugins/logon-aws/packaging/Output/LogonAWS-Setup-$($env:PLUGIN_VERSION).exe"
+          $sumsPath = "dist/SHA256SUMS.txt"
+          foreach ($asset in @($exePath, $sumsPath)) {
+            if (-not (Test-Path $asset)) {
+              throw "Asset obrigatório não encontrado: $asset"
+            }
+          }
+          gh release upload $env:TAG_NAME --repo $env:GITHUB_REPOSITORY --clobber $exePath $sumsPath
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
   # Dispara atualização automática de documentação em rodrigolessadev/toolbox
   # apenas para releases new, minor ou major.
