@@ -90,12 +90,13 @@ class SeniorApiClientApi(BasePluginApi):
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
-        # Injeta Authorization Bearer da sessão em memória se não sobrescrito manualmente
-        has_auth_header = any(k.lower() == "authorization" for k in headers)
-        if not has_auth_header:
-            auth_header = self.auth.get_auth_header()
-            if auth_header:
-                headers["Authorization"] = auth_header
+        # Injeta header(s) de autenticação da sessão em memória se não sobrescritos manualmente
+        auth_headers = self.auth.get_auth_headers()
+        existing_lower = {k.lower() for k in headers}
+        extra_sensitive = {k.lower() for k in auth_headers}
+        for hk, hv in auth_headers.items():
+            if hk.lower() not in existing_lower:
+                headers[hk] = hv
 
         resp = domain.execute_http_request(
             method=method,
@@ -115,7 +116,7 @@ class SeniorApiClientApi(BasePluginApi):
                     "status_code": resp.get("status_code"),
                     "duration_ms": resp.get("duration_ms"),
                     "body_text": body_text,
-                    "headers": headers,
+                    "headers": domain.sanitize_headers(headers, extra_sensitive=extra_sensitive),
                 }
             )
         except Exception:
@@ -169,6 +170,42 @@ class SeniorApiClientApi(BasePluginApi):
         domain.write_log("INFO", "auth", "Token Bearer manual definido em memória.")
         return {"success": True, **status}
 
+    def auth_set_api_key(
+        self, api_key: str, header_name: str = "X-API-Key"
+    ) -> Dict[str, Any]:
+        try:
+            status = self.auth.set_api_key(api_key, header_name=header_name)
+            domain.write_log("INFO", "auth", f"API Key definida em memória (header={status['auth_header_name']}).")
+            return {"success": True, **status}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def auth_set_basic(self, username: str, password: str) -> Dict[str, Any]:
+        try:
+            status = self.auth.set_basic_auth(username, password)
+            domain.write_log("INFO", "auth", "Basic Auth definido em memória.")
+            return {"success": True, **status}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def auth_login_token_endpoint(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        data = payload or {}
+        raw_body = data.get("body")
+        if isinstance(raw_body, str):
+            try:
+                body_obj = json.loads(raw_body or "{}")
+            except Exception as exc:
+                return {"success": False, "error": f"JSON inválido para login: {exc}"}
+        elif isinstance(raw_body, dict):
+            body_obj = raw_body
+        else:
+            body_obj = {}
+        return self.auth.login_token_endpoint(
+            url=str(data.get("url") or ""),
+            payload=body_obj,
+            headers=data.get("headers") if isinstance(data.get("headers"), dict) else None,
+        )
+
     def auth_get_status(self) -> Dict[str, Any]:
         return {"success": True, **self.auth.get_status()}
 
@@ -198,12 +235,16 @@ class SeniorApiClientApi(BasePluginApi):
             spec = domain.load_openapi_from_file(file_path)
             self.openapi_spec = spec
             self.openapi_source = str(file_path)
-            endpoints = domain.list_openapi_endpoints(spec)
+            base_url = domain.extract_openapi_base_url(spec)
+            endpoints = domain.list_openapi_endpoints(spec, base_url=base_url)
+            security_schemes = domain.extract_security_schemes(spec)
             title = str((spec.get("info") or {}).get("title") or Path(file_path).name)
             return {
                 "success": True,
                 "source": self.openapi_source,
                 "title": title,
+                "base_url": base_url,
+                "security_schemes": security_schemes,
                 "endpoints": endpoints,
             }
         except Exception as exc:
@@ -214,12 +255,21 @@ class SeniorApiClientApi(BasePluginApi):
             spec = domain.load_openapi_from_url(url)
             self.openapi_spec = spec
             self.openapi_source = str(url).strip()
-            endpoints = domain.list_openapi_endpoints(spec)
+            fallback = (
+                domain.JOBCONVO_BASE_URL
+                if "jobconvo.com" in self.openapi_source.lower()
+                else self.openapi_source
+            )
+            base_url = domain.extract_openapi_base_url(spec, fallback_url=fallback)
+            endpoints = domain.list_openapi_endpoints(spec, base_url=base_url)
+            security_schemes = domain.extract_security_schemes(spec)
             title = str((spec.get("info") or {}).get("title") or self.openapi_source)
             return {
                 "success": True,
                 "source": self.openapi_source,
                 "title": title,
+                "base_url": base_url,
+                "security_schemes": security_schemes,
                 "endpoints": endpoints,
             }
         except Exception as exc:
@@ -227,12 +277,20 @@ class SeniorApiClientApi(BasePluginApi):
 
     def get_openapi_endpoints(self) -> Dict[str, Any]:
         if not self.openapi_spec:
-            return {"success": True, "loaded": False, "source": "", "endpoints": []}
+            return {"success": True, "loaded": False, "source": "", "base_url": "", "security_schemes": [], "endpoints": []}
+        fallback = (
+            domain.JOBCONVO_BASE_URL
+            if "jobconvo.com" in self.openapi_source.lower()
+            else self.openapi_source
+        )
+        base_url = domain.extract_openapi_base_url(self.openapi_spec, fallback_url=fallback)
         return {
             "success": True,
             "loaded": True,
             "source": self.openapi_source,
-            "endpoints": domain.list_openapi_endpoints(self.openapi_spec),
+            "base_url": base_url,
+            "security_schemes": domain.extract_security_schemes(self.openapi_spec),
+            "endpoints": domain.list_openapi_endpoints(self.openapi_spec, base_url=base_url),
         }
 
     def get_openapi_rules(self, path: str, method: str) -> Dict[str, Any]:

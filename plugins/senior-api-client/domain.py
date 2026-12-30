@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -99,16 +100,17 @@ def redact_inline_secrets(text: str) -> str:
     return out
 
 
-def sanitize_headers(headers: Optional[dict[str, Any]]) -> dict[str, str]:
+def sanitize_headers(headers: Optional[dict[str, Any]], extra_sensitive: Optional[set[str]] = None) -> dict[str, str]:
     """Remove headers sensíveis antes de persistir no SQLite ou registrar em log."""
     if not isinstance(headers, dict):
         return {}
+    blocked = SENSITIVE_HEADERS | {str(h).strip().lower() for h in (extra_sensitive or set()) if str(h).strip()}
     clean: dict[str, str] = {}
     for k, v in headers.items():
         key = str(k or "").strip()
         if not key:
             continue
-        if key.lower() in SENSITIVE_HEADERS:
+        if key.lower() in blocked:
             continue
         clean[key] = redact_inline_secrets(str(v or ""))
     return clean
@@ -402,7 +404,7 @@ def _extract_token_payload(raw_body: str) -> dict[str, Any]:
 
 
 class AuthSessionStore:
-    """Mantém Bearer token e refresh_token EXCLUSIVAMENTE em memória."""
+    """Mantém credenciais de autenticação (Bearer, API Key, Basic, POST Login) EXCLUSIVAMENTE em memória."""
 
     def __init__(self) -> None:
         self._access_token: str = ""
@@ -412,6 +414,8 @@ class AuthSessionStore:
         self._host: str = ""
         self._tenant: str = ""
         self._login_mode: str = "bridge"
+        self._header_name: str = "Authorization"
+        self._header_value: str = ""
 
     def set_token_data(
         self,
@@ -433,6 +437,43 @@ class AuthSessionStore:
         self._host = host
         self._tenant = tenant
         self._login_mode = login_mode
+        self._header_name = "Authorization"
+        self._header_value = f"Bearer {clean_access}" if clean_access else ""
+        return self.get_status()
+
+    def set_api_key(self, api_key: str, header_name: str = "X-API-Key") -> dict[str, Any]:
+        clean_key = str(api_key or "").strip()
+        clean_header = str(header_name or "X-API-Key").strip()
+        if not clean_key:
+            raise ValueError("Informe a chave de API / token.")
+        if not clean_header or any(ch in clean_header for ch in ("\r", "\n", ":")):
+            raise ValueError("Nome de header inválido.")
+        self._access_token = ""
+        self._refresh_token = ""
+        self._expires_at = 0.0
+        self._source = "api-key"
+        self._host = ""
+        self._tenant = ""
+        self._login_mode = "api-key"
+        self._header_name = clean_header
+        self._header_value = clean_key
+        return self.get_status()
+
+    def set_basic_auth(self, username: str, password: str) -> dict[str, Any]:
+        user = str(username or "")
+        pwd = str(password or "")
+        if not user:
+            raise ValueError("Informe o usuário para Basic Auth.")
+        encoded = base64.b64encode(f"{user}:{pwd}".encode("utf-8")).decode("ascii")
+        self._access_token = ""
+        self._refresh_token = ""
+        self._expires_at = 0.0
+        self._source = "basic"
+        self._host = ""
+        self._tenant = ""
+        self._login_mode = "basic"
+        self._header_name = "Authorization"
+        self._header_value = f"Basic {encoded}"
         return self.get_status()
 
     def clear(self) -> dict[str, Any]:
@@ -442,25 +483,98 @@ class AuthSessionStore:
         self._source = ""
         self._host = ""
         self._tenant = ""
+        self._header_name = "Authorization"
+        self._header_value = ""
         return self.get_status()
 
     def get_auth_header(self) -> Optional[str]:
-        if not self._access_token:
-            return None
-        return f"Bearer {self._access_token}"
+        if self._header_value and self._header_name.lower() == "authorization":
+            return self._header_value
+        if self._access_token:
+            return f"Bearer {self._access_token}"
+        return None
+
+    def get_auth_headers(self) -> dict[str, str]:
+        if self._header_value and self._header_name:
+            return {self._header_name: self._header_value}
+        if self._access_token:
+            return {"Authorization": f"Bearer {self._access_token}"}
+        return {}
 
     def get_status(self) -> dict[str, Any]:
+        has_auth = bool(self._header_value or self._access_token)
         remaining = max(0, int(round(self._expires_at - time.time()))) if self._expires_at else 0
         return {
-            "authenticated": bool(self._access_token),
+            "authenticated": has_auth,
+            "auth_header_name": self._header_name if has_auth else "",
             "has_refresh_token": bool(self._refresh_token),
             "expires_in_remaining": remaining,
-            "expired": bool(self._access_token and self._expires_at and remaining <= 0),
+            "expired": bool(has_auth and self._expires_at and remaining <= 0),
             "source": self._source,
             "host": self._host,
             "tenant": self._tenant,
             "login_mode": self._login_mode,
         }
+
+    def login_token_endpoint(
+        self,
+        url: str,
+        payload: Optional[dict[str, Any]] = None,
+        headers: Optional[dict[str, str]] = None,
+        http_fn=execute_http_request,
+    ) -> dict[str, Any]:
+        """Envia POST JSON para um endpoint de login configurável e extrai token/access_token/access."""
+        try:
+            safe_url = validate_http_url(url)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc)}
+        req_headers = {"Content-Type": "application/json"}
+        if isinstance(headers, dict):
+            for k, v in headers.items():
+                key = str(k or "").strip()
+                if key:
+                    req_headers[key] = str(v or "")
+        body = json.dumps(payload or {}, ensure_ascii=False)
+        resp = http_fn("POST", safe_url, headers=req_headers, body_text=body)
+        if not resp.get("success"):
+            return {"success": False, "error": resp.get("error") or "Falha ao conectar no endpoint de login."}
+        status = int(resp.get("status_code") or 0)
+        if status < 200 or status >= 300:
+            err_info = parse_api_error(resp.get("body", ""), status)
+            msg = err_info.get("summary") or f"Falha no login (HTTP {status})."
+            return {"success": False, "status_code": status, "error": msg}
+        try:
+            parsed = json.loads(resp.get("body", "") or "{}")
+            token_obj: Any = parsed.get("jsonToken") if isinstance(parsed, dict) else None
+            if isinstance(token_obj, str):
+                token_obj = json.loads(token_obj)
+            if not isinstance(token_obj, dict):
+                token_obj = parsed if isinstance(parsed, dict) else {}
+            access_token = str(
+                token_obj.get("access_token")
+                or token_obj.get("token")
+                or token_obj.get("access")
+                or ""
+            ).strip()
+            if not access_token:
+                raise ValueError("Resposta não contém 'token', 'access_token' ou 'access'.")
+            refresh_token = str(token_obj.get("refresh_token") or token_obj.get("refresh") or "").strip()
+            try:
+                expires_in = int(token_obj.get("expires_in") or 0)
+            except (TypeError, ValueError):
+                expires_in = 0
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+        status_info = self.set_token_data(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            expires_in=expires_in,
+            source="post-login",
+            login_mode="post-login",
+        )
+        write_log("INFO", "auth", f"Login via endpoint POST concluído ({safe_url})")
+        return {"success": True, **status_info}
 
     def login_senior_x(
         self,
@@ -697,21 +811,88 @@ def _resolve_ref(spec: dict[str, Any], schema: Any, depth: int = 0) -> dict[str,
     return schema
 
 
-def list_openapi_endpoints(spec: dict[str, Any]) -> list[dict[str, str]]:
+def extract_openapi_base_url(spec: dict[str, Any], fallback_url: str = "") -> str:
+    """Resolve base_url na ordem: OpenAPI 3.x servers[0].url -> Swagger 2.0 -> fallback_url."""
+    if not isinstance(spec, dict):
+        return str(fallback_url or "").strip()
+
+    # 1. OpenAPI 3.x: servers[0].url
+    servers = spec.get("servers")
+    if isinstance(servers, list) and servers:
+        first = servers[0]
+        if isinstance(first, dict) and str(first.get("url") or "").strip():
+            return str(first["url"]).strip().rstrip("/")
+
+    # 2. Swagger 2.0: schemes[0]://host + basePath
+    host = str(spec.get("host") or "").strip()
+    if host:
+        schemes = spec.get("schemes")
+        scheme = str(schemes[0]).strip().lower() if isinstance(schemes, list) and schemes else "https"
+        if scheme not in ("http", "https"):
+            scheme = "https"
+        base_path = str(spec.get("basePath") or "").strip()
+        if base_path and not base_path.startswith("/"):
+            base_path = "/" + base_path
+        return f"{scheme}://{host}{base_path}".rstrip("/")
+
+    # 3. Fallback explícito (ex.: JOBCONVO_BASE_URL ou origem da URL importada)
+    fb = str(fallback_url or "").strip()
+    if fb.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlparse(fb)
+        if parsed.path.endswith((".json", ".yaml", ".yml")) or "/swagger" in parsed.path.lower():
+            return f"{parsed.scheme}://{parsed.netloc}"
+        return fb.rstrip("/")
+    return ""
+
+
+def extract_security_schemes(spec: dict[str, Any]) -> list[dict[str, str]]:
+    """Extrai esquemas de autenticação de OpenAPI 3.x (components.securitySchemes) e Swagger 2.0 (securityDefinitions)."""
+    if not isinstance(spec, dict):
+        return []
+    raw_schemes = (
+        (spec.get("components") or {}).get("securitySchemes")
+        if isinstance(spec.get("components"), dict)
+        else None
+    ) or spec.get("securityDefinitions")
+    if not isinstance(raw_schemes, dict):
+        return []
+    result: list[dict[str, str]] = []
+    for name, info in raw_schemes.items():
+        if not isinstance(info, dict):
+            continue
+        result.append({
+            "name": str(name),
+            "type": str(info.get("type") or ""),
+            "scheme": str(info.get("scheme") or ""),
+            "in": str(info.get("in") or ""),
+            "header_name": str(info.get("name") or ""),
+            "description": str(info.get("description") or "").strip()[:160],
+        })
+    return result
+
+
+def list_openapi_endpoints(spec: dict[str, Any], base_url: str = "") -> list[dict[str, Any]]:
     paths = spec.get("paths") or {}
     if not isinstance(paths, dict):
         return []
-    endpoints: list[dict[str, str]] = []
+    resolved_base = str(base_url or "").strip().rstrip("/") or extract_openapi_base_url(spec)
+    endpoints: list[dict[str, Any]] = []
     for path, methods_obj in paths.items():
         if not isinstance(methods_obj, dict):
             continue
+        path_str = str(path)
         for method, op in methods_obj.items():
             m = method.upper()
             if m in VALID_METHODS and isinstance(op, dict):
+                full_url = f"{resolved_base}/{path_str.lstrip('/')}" if resolved_base else path_str
+                raw_tags = op.get("tags")
+                tags = [str(t) for t in raw_tags] if isinstance(raw_tags, list) else []
                 endpoints.append({
                     "method": m,
-                    "path": str(path),
+                    "path": path_str,
+                    "full_url": full_url,
                     "summary": str(op.get("summary") or op.get("description") or "").strip()[:160],
+                    "tags": tags,
                 })
     return endpoints
 

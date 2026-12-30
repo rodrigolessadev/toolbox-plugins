@@ -156,7 +156,13 @@ def test_openapi_json_and_yaml_parsing_rules_example_and_validation():
     })
     spec = domain.load_openapi_from_text(spec_json)
     eps = domain.list_openapi_endpoints(spec)
-    assert eps == [{"method": "POST", "path": "/vagas", "summary": "Cria vaga"}]
+    assert eps == [{
+        "method": "POST",
+        "path": "/vagas",
+        "full_url": "/vagas",
+        "summary": "Cria vaga",
+        "tags": [],
+    }]
 
     rules_info = domain.extract_endpoint_rules(spec, "/vagas", "POST")
     assert rules_info["has_schema"] is True
@@ -187,9 +193,13 @@ paths:
       summary: Healthcheck
 """
     yaml_spec = domain.load_openapi_from_text(yaml_text)
-    assert domain.list_openapi_endpoints(yaml_spec) == [
-        {"method": "GET", "path": "/ping", "summary": "Healthcheck"}
-    ]
+    assert domain.list_openapi_endpoints(yaml_spec) == [{
+        "method": "GET",
+        "path": "/ping",
+        "full_url": "/ping",
+        "summary": "Healthcheck",
+        "tags": [],
+    }]
 
 
 # ─────────────────────── Parser de Erros & Auto-Correção ───────────────────────
@@ -323,3 +333,99 @@ def test_ui_is_offline_and_avoids_raw_innerhtml_for_api_data():
     occurrences = [line.strip() for line in js.splitlines() if "innerHTML" in line]
     assert len(occurrences) == 1
     assert "ToolboxIcons.getSvg" in occurrences[0]
+
+
+# ─────────────────────── Issue #403: Auth JobConvo & Lista de Endpoints ───────────────────────
+
+def test_jobconvo_auth_modes_and_custom_header_sanitization():
+    store = domain.AuthSessionStore()
+
+    # 1. API Key com header customizado
+    st_key = store.set_api_key("jc-secret-123", header_name="X-Custom-Token")
+    assert st_key["authenticated"] is True
+    assert st_key["auth_header_name"] == "X-Custom-Token"
+    assert store.get_auth_headers() == {"X-Custom-Token": "jc-secret-123"}
+
+    # Sanitização remove header customizado e X-API-Key
+    clean = domain.sanitize_headers(
+        {"X-Custom-Token": "jc-secret-123", "X-API-Key": "k1", "Accept": "application/json"},
+        extra_sensitive={"x-custom-token"},
+    )
+    assert clean == {"Accept": "application/json"}
+
+    # 2. Basic Auth em memória
+    st_basic = store.set_basic_auth("alice", "s3cr3t")
+    assert st_basic["authenticated"] is True
+    assert st_basic["source"] == "basic"
+    assert store.get_auth_header().startswith("Basic ")
+
+    # 3. Login via endpoint POST configurável (extrai token / access_token / access)
+    def fake_post(method, url, headers=None, body_text=""):
+        assert method == "POST"
+        return {"success": True, "status_code": 200, "body": json.dumps({"access": "jwt-drf-abc", "refresh": "ref-xyz"})}
+
+    res = store.login_token_endpoint(
+        "https://app.jobconvo.com/pt-br/api/v2/token/",
+        payload={"username": "alice", "password": "pwd"},
+        http_fn=fake_post,
+    )
+    assert res["success"] is True
+    assert store.get_auth_header() == "Bearer jwt-drf-abc"
+
+    # 4. Clear limpa tudo da memória
+    cleared = store.clear()
+    assert cleared["authenticated"] is False
+    assert store.get_auth_headers() == {}
+
+
+def test_openapi_base_url_security_schemes_and_full_url():
+    # OpenAPI 3.x
+    spec_oa3 = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.exemplo.com/v1/"}],
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": {"type": "http", "scheme": "bearer"},
+                "apiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+            }
+        },
+        "paths": {
+            "/users/{id}": {
+                "get": {"summary": "Detalha usuário", "tags": ["users"]}
+            }
+        },
+    }
+    assert domain.extract_openapi_base_url(spec_oa3) == "https://api.exemplo.com/v1"
+    schemes3 = domain.extract_security_schemes(spec_oa3)
+    assert {s["name"] for s in schemes3} == {"bearerAuth", "apiKeyAuth"}
+    eps3 = domain.list_openapi_endpoints(spec_oa3)
+    assert eps3[0]["full_url"] == "https://api.exemplo.com/v1/users/{id}"
+    assert eps3[0]["tags"] == ["users"]
+
+    # Swagger 2.0
+    spec_sw2 = {
+        "swagger": "2.0",
+        "schemes": ["https"],
+        "host": "app.jobconvo.com",
+        "basePath": "/pt-br/api/v2",
+        "securityDefinitions": {
+            "Token": {"type": "apiKey", "in": "header", "name": "Authorization"}
+        },
+        "paths": {
+            "/jobs/": {
+                "get": {"summary": "Lista vagas", "tags": ["jobs"]}
+            }
+        },
+    }
+    assert domain.extract_openapi_base_url(spec_sw2) == "https://app.jobconvo.com/pt-br/api/v2"
+    schemes2 = domain.extract_security_schemes(spec_sw2)
+    assert schemes2[0]["name"] == "Token"
+    eps2 = domain.list_openapi_endpoints(spec_sw2)
+    assert eps2[0]["full_url"] == "https://app.jobconvo.com/pt-br/api/v2/jobs/"
+
+    # Fallback URL
+    spec_no_server = {"openapi": "3.0.0", "paths": {"/ping": {"get": {}}}}
+    assert domain.extract_openapi_base_url(
+        spec_no_server, fallback_url="https://app.jobconvo.com/pt-br/api/v2/"
+    ) == "https://app.jobconvo.com/pt-br/api/v2"
+
