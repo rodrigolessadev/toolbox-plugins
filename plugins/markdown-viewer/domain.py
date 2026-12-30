@@ -1335,3 +1335,167 @@ def init_plugin_logger(version: str = "", logs_dir: Optional[Path] = None) -> di
     return write_log_line("INFO", f"{LOG_PREFIX}.startup", f"Plugin inicializado ({label}).", logs_dir=logs_dir)
 
 
+# ─────────────────── Imagens no Editor & Preview (#402) ───────────────────
+
+MAX_PREVIEW_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
+
+
+def _sanitize_image_filename(filename: str) -> str:
+    """Sanitiza nome de arquivo de imagem para cópia segura em ./assets/."""
+    raw_name = Path(str(filename or "")).name
+    stem = Path(raw_name).stem
+    ext = Path(raw_name).suffix.lower()
+    safe_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem).strip(" .")
+    safe_stem = re.sub(r"\s+", "-", safe_stem)
+    if not safe_stem:
+        safe_stem = "imagem"
+    return f"{safe_stem}{ext}"
+
+
+def prepare_image_for_markdown(image_path: str, md_path: str = "") -> dict:
+    """Prepara imagem selecionada para inserção Markdown.
+
+    - Se a imagem já estiver dentro da pasta do `.md`, retorna caminho relativo POSIX.
+    - Se estiver fora, copia para `./assets/` ao lado do `.md` resolvendo colisões.
+    """
+    raw_img = str(image_path or "").strip()
+    if not raw_img:
+        return {"success": False, "error": "Caminho de imagem não informado."}
+
+    src = Path(raw_img).expanduser()
+    if not src.is_file():
+        return {"success": False, "error": f"Imagem não encontrada: {raw_img}"}
+
+    ext = src.suffix.lower()
+    if ext not in IMAGE_EXTENSIONS:
+        return {
+            "success": False,
+            "error": f"Extensão de imagem não permitida: {ext or '(sem extensão)'}.",
+        }
+
+    alt_text = src.stem.replace("-", " ").replace("_", " ").strip() or "imagem"
+    raw_md = str(md_path or "").strip()
+    if not raw_md:
+        return {
+            "success": False,
+            "requires_save": True,
+            "error": "Salve o arquivo Markdown antes de inserir uma imagem local com caminho relativo.",
+        }
+
+    md_file = Path(raw_md).expanduser().resolve()
+    md_dir = md_file.parent
+    src_resolved = src.resolve()
+
+    # Caso 1: imagem já dentro da pasta (ou subpasta) do .md -> relativo direto POSIX
+    try:
+        rel = src_resolved.relative_to(md_dir)
+        return {
+            "success": True,
+            "markdown_path": rel.as_posix(),
+            "alt_text": alt_text,
+            "copied": False,
+            "file_path": str(src_resolved),
+        }
+    except ValueError:
+        pass
+
+    # Caso 2: imagem externa -> copia segura para ./assets/ com tratamento de colisão
+    assets_dir = md_dir / "assets"
+    try:
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = _sanitize_image_filename(src_resolved.name)
+        safe_stem = Path(safe_name).stem
+        safe_ext = Path(safe_name).suffix.lower()
+        dest = assets_dir / safe_name
+        counter = 2
+        while dest.exists():
+            # Evita duplicar se for exatamente o mesmo arquivo
+            try:
+                if dest.stat().st_size == src_resolved.stat().st_size and dest.read_bytes() == src_resolved.read_bytes():
+                    break
+            except OSError:
+                pass
+            dest = assets_dir / f"{safe_stem}-{counter}{safe_ext}"
+            counter += 1
+
+        if not dest.exists():
+            shutil.copy2(str(src_resolved), str(dest))
+
+        rel_dest = dest.relative_to(md_dir)
+        return {
+            "success": True,
+            "markdown_path": rel_dest.as_posix(),
+            "alt_text": alt_text,
+            "copied": True,
+            "file_path": str(dest),
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao copiar imagem para ./assets/: {exc}"}
+
+
+def resolve_preview_image(md_path: str, src: str) -> dict:
+    """Resolve `<img src>` relativo/local do preview Markdown para data: URI segura (<= 10 MB)."""
+    raw_src = str(src or "").strip()
+    if not raw_src:
+        return {"success": False, "error": "URL de imagem vazia."}
+
+    lower = raw_src.lower()
+    if lower.startswith(("http://", "https://", "data:image/")):
+        return {"success": True, "passthrough": True, "data_url": raw_src}
+
+    # Decodifica URL-encoding e ignora query/fragment em caminhos locais
+    from urllib.parse import unquote, urlparse
+
+    if lower.startswith("file://"):
+        parsed = urlparse(raw_src)
+        local_part = unquote(parsed.path or "")
+        # Windows: /C:/pasta/img.png -> C:/pasta/img.png
+        if len(local_part) >= 3 and local_part[0] == "/" and local_part[2] == ":":
+            local_part = local_part[1:]
+        candidate = Path(local_part)
+    else:
+        clean_src = unquote(raw_src.split("#", 1)[0].split("?", 1)[0])
+        cand = Path(clean_src)
+        if cand.is_absolute():
+            candidate = cand
+        elif md_path:
+            candidate = Path(md_path).expanduser().resolve().parent / clean_src
+        else:
+            return {"success": False, "error": "Salve o arquivo Markdown para resolver imagens relativas."}
+
+    try:
+        resolved = candidate.expanduser().resolve()
+    except Exception as exc:
+        return {"success": False, "error": f"Caminho de imagem inválido: {exc}"}
+
+    if not resolved.is_file():
+        return {"success": False, "error": f"Imagem não encontrada: {raw_src}"}
+
+    ext = resolved.suffix.lower()
+    if ext not in IMAGE_EXTENSIONS:
+        return {"success": False, "error": f"Extensão não permitida: {ext or '(sem extensão)'}"}
+
+    try:
+        st = resolved.stat()
+        if st.st_size > MAX_PREVIEW_IMAGE_BYTES:
+            mb = st.st_size / (1024 * 1024)
+            return {
+                "success": False,
+                "error": f"Imagem excede o limite de 10 MB para pré-visualização ({mb:.1f} MB).",
+            }
+        mime = IMAGE_MIME_TYPES.get(ext, "application/octet-stream")
+        b64 = base64.b64encode(resolved.read_bytes()).decode("ascii")
+        return {
+            "success": True,
+            "passthrough": False,
+            "data_url": f"data:{mime};base64,{b64}",
+            "mime_type": mime,
+            "size_bytes": int(st.st_size),
+            "mtime": float(st.st_mtime),
+            "path": str(resolved),
+        }
+    except Exception as exc:
+        return {"success": False, "error": f"Falha ao ler imagem: {exc}"}
+
+
+

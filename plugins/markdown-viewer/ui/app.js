@@ -2703,6 +2703,7 @@ function renderDocument() {
   preview.innerHTML = html;
   enableInteractiveCheckboxes(preview);
   decorateSemanticCallouts(preview);
+  resolvePreviewImages(preview, activeTab ? activeTab.filePath : '');
 
   renderTOC(toc);
   updateStats();
@@ -5133,6 +5134,9 @@ function setupEditorToolbar() {
         } else {
           insertLinkAction();
         }
+      } else if (action === 'image' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        handleInsertImageFromDisk();
       } else if (EDITOR_INSERT_SPECS[action]) {
         applyEditorInsert(EDITOR_INSERT_SPECS[action]);
       }
@@ -5550,7 +5554,7 @@ const PREVIEW_ALLOWED_ATTRS = {
   td: new Set(['colspan', 'rowspan']),
   ol: new Set(['start']),
 };
-const PREVIEW_SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i;
+const PREVIEW_SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,[a-z0-9+/=\s]+$/i;
 const officeAssetLoadPromises = {};
 
 function getFileExtLower(name) {
@@ -6511,3 +6515,89 @@ window.closeInsertLinkModal = closeInsertLinkModal;
 window.confirmInsertLink = confirmInsertLink;
 window.openShortcutsModal = openShortcutsModal;
 window.closeShortcutsModal = closeShortcutsModal;
+
+// ─────────────────── Imagens no Editor & Preview (#402) ───────────────────
+
+const _previewImageCache = new Map();
+
+async function handleInsertImageFromDisk() {
+  const activeTab = getActiveTab();
+  const mdPath = activeTab ? String(activeTab.filePath || '') : '';
+  if (!mdPath) {
+    showToast('Salve o arquivo Markdown antes de inserir uma imagem local com caminho relativo.');
+    return;
+  }
+  const bridge = window.pywebview && window.pywebview.api;
+  if (!bridge || typeof bridge.select_and_prepare_image !== 'function') {
+    applyEditorInsert(EDITOR_INSERT_SPECS.image);
+    return;
+  }
+  const res = await bridge.select_and_prepare_image(mdPath);
+  if (!res || res.cancelled) return;
+  if (!res.success) {
+    showToast(res.error || 'Falha ao inserir imagem.');
+    return;
+  }
+
+  const selText = getEditorSelectionText().trim();
+  const alt = selText || res.alt_text || 'imagem';
+  const snippet = `![${alt}](${res.markdown_path})`;
+
+  if (cmEditor) {
+    cmEditor.focus();
+    cmEditor.replaceSelection(snippet);
+    syncEditorStateAfterChange();
+  } else {
+    const textarea = document.getElementById('editorTextarea');
+    if (textarea) {
+      textarea.focus();
+      insertTextPreservingUndo(textarea, snippet);
+      syncEditorStateAfterChange();
+    }
+  }
+  if (res.copied) {
+    showToast(`Imagem copiada para ${res.markdown_path}.`);
+  }
+}
+
+async function resolvePreviewImages(previewEl, mdPath) {
+  if (!previewEl) return;
+  const imgs = Array.from(previewEl.querySelectorAll('img'));
+  if (!imgs.length) return;
+  const bridge = window.pywebview && window.pywebview.api;
+  if (!bridge || typeof bridge.resolve_preview_image !== 'function') return;
+
+  const basePath = String(mdPath || '');
+  await Promise.all(imgs.map(async (img) => {
+    const rawSrc = String(img.getAttribute('src') || '').trim();
+    if (!rawSrc) return;
+    if (/^(?:https?:\/\/|data:image\/)/i.test(rawSrc)) return;
+
+    const cacheKey = `${basePath}::${rawSrc}`;
+    if (_previewImageCache.has(cacheKey)) {
+      const cached = _previewImageCache.get(cacheKey);
+      if (cached && PREVIEW_SAFE_IMG_DATA_RE.test(cached)) {
+        img.src = cached;
+        img.classList.remove('md-img-missing');
+        return;
+      }
+    }
+
+    try {
+      const res = await bridge.resolve_preview_image(basePath, rawSrc);
+      if (res && res.success && res.data_url && PREVIEW_SAFE_IMG_DATA_RE.test(res.data_url)) {
+        _previewImageCache.set(cacheKey, res.data_url);
+        img.src = res.data_url;
+        img.classList.remove('md-img-missing');
+      } else {
+        img.classList.add('md-img-missing');
+        if (res && res.error) img.title = res.error;
+      }
+    } catch (_) {
+      img.classList.add('md-img-missing');
+    }
+  }));
+}
+
+window.handleInsertImageFromDisk = handleInsertImageFromDisk;
+window.resolvePreviewImages = resolvePreviewImages;

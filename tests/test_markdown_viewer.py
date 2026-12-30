@@ -3240,5 +3240,83 @@ console.log('LINK_VAL_OK');
     assert "Ctrl + /" in readme
 
 
+def test_issue_402_image_insert_and_preview_resolution(tmp_path: Path):
+    """Valida cópia para ./assets/, colisão, relativo direto, bloqueio de extensão e resolve_preview_image."""
+    mv_dir = Path(__file__).resolve().parent.parent / "plugins" / "markdown-viewer"
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mv_domain_402", mv_dir / "domain.py")
+    assert spec and spec.loader
+    mv_domain = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mv_domain)
+
+    # Pasta do documento .md
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    md_file = docs_dir / "guia.md"
+    md_file.write_text("# Guia\n", encoding="utf-8")
+
+    # 1. Imagem já dentro da pasta do .md -> caminho relativo POSIX direto (sem copiar)
+    inner_dir = docs_dir / "prints"
+    inner_dir.mkdir()
+    inner_img = inner_dir / "tela.png"
+    inner_img.write_bytes(b"\x89PNG\r\n\x1a\nINNER")
+    res_inner = mv_domain.prepare_image_for_markdown(str(inner_img), str(md_file))
+    assert res_inner["success"] is True
+    assert res_inner["copied"] is False
+    assert res_inner["markdown_path"] == "prints/tela.png"
+
+    # 2. Imagem externa -> cópia para ./assets/ e tratamento de colisão
+    ext_dir = tmp_path / "downloads"
+    ext_dir.mkdir()
+    ext_img = ext_dir / "foto print.png"
+    ext_img.write_bytes(b"\x89PNG\r\n\x1a\nEXT1")
+    res_copy1 = mv_domain.prepare_image_for_markdown(str(ext_img), str(md_file))
+    assert res_copy1["success"] is True
+    assert res_copy1["copied"] is True
+    assert res_copy1["markdown_path"] == "assets/foto-print.png"
+    assert (docs_dir / "assets" / "foto-print.png").is_file()
+
+    # Segunda imagem com mesmo nome e conteúdo diferente -> sufixo -2
+    ext_dir2 = tmp_path / "downloads2"
+    ext_dir2.mkdir()
+    ext_img2 = ext_dir2 / "foto print.png"
+    ext_img2.write_bytes(b"\x89PNG\r\n\x1a\nEXT_DIFFERENT_BYTES")
+    res_copy2 = mv_domain.prepare_image_for_markdown(str(ext_img2), str(md_file))
+    assert res_copy2["success"] is True
+    assert res_copy2["markdown_path"] == "assets/foto-print-2.png"
+
+    # 3. Aba não salva -> requires_save=True
+    res_unsaved = mv_domain.prepare_image_for_markdown(str(ext_img), "")
+    assert res_unsaved["success"] is False
+    assert res_unsaved.get("requires_save") is True
+
+    # 4. Extensão não permitida é bloqueada
+    bad_file = ext_dir / "malware.exe"
+    bad_file.write_bytes(b"MZ")
+    res_bad = mv_domain.prepare_image_for_markdown(str(bad_file), str(md_file))
+    assert res_bad["success"] is False
+
+    # 5. resolve_preview_image resolve caminho relativo para data:image/png;base64,...
+    res_prev = mv_domain.resolve_preview_image(str(md_file), "assets/foto-print.png")
+    assert res_prev["success"] is True
+    assert res_prev["data_url"].startswith("data:image/png;base64,")
+
+    # 6. Arquivo inexistente e limite de 10 MB
+    assert mv_domain.resolve_preview_image(str(md_file), "assets/nao-existe.png")["success"] is False
+    big_img = docs_dir / "assets" / "gigante.png"
+    big_img.write_bytes(b"0" * (mv_domain.MAX_PREVIEW_IMAGE_BYTES + 1))
+    assert mv_domain.resolve_preview_image(str(md_file), "assets/gigante.png")["success"] is False
+
+    # 7. UI hooks e README
+    app_js = (mv_dir / "ui" / "app.js").read_text(encoding="utf-8")
+    readme = (mv_dir / "README.md").read_text(encoding="utf-8")
+    assert "handleInsertImageFromDisk();" in app_js
+    assert "resolvePreviewImages(preview," in app_js
+    assert "svg\\+xml" in app_js
+    assert "Ctrl + Click" in readme and "Inserir Imagem" in readme
+
+
+
 
 
