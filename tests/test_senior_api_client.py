@@ -329,10 +329,9 @@ def test_ui_is_offline_and_avoids_raw_innerhtml_for_api_data():
     js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
     assert "https://cdn." not in html
     assert "vendor/codemirror.bundle.js" in html
-    # Único innerHTML permitido é para ícone local SVG de ToolboxIcons
+    # Garante zero uso de innerHTML bruto em app.js (ícones usam data-icon + window.renderIcons)
     occurrences = [line.strip() for line in js.splitlines() if "innerHTML" in line]
-    assert len(occurrences) == 1
-    assert "ToolboxIcons.getSvg" in occurrences[0]
+    assert len(occurrences) == 0
 
 
 # ─────────────────────── Issue #403: Auth JobConvo & Lista de Endpoints ───────────────────────
@@ -515,5 +514,75 @@ def test_issue_406_auth_labels_direct_default_and_bridge_sync():
     assert "function parseSeniorBridgeUrl(" in js
     assert "function applyTenantPlaceholder(" in js
     assert "dev.senior.com.br" in readme
+
+
+# ─────────────────────── Issue #407: UI/UX, Prefs Centrais & Performance ───────────────────────
+
+def test_ui_prefs_allowlist_and_central_db_isolation(tmp_path: Path):
+    db_path = tmp_path / "central.db"
+    defaults = domain.get_ui_prefs(db_path=db_path)
+    assert defaults == {
+        "theme": "dark",
+        "zoom_percent": 100,
+        "sidebar_collapsed": False,
+        "split_layout": "side",
+    }
+
+    updated = domain.set_ui_prefs(
+        {
+            "theme": "light",
+            "zoom_percent": 130,
+            "sidebar_collapsed": True,
+            "split_layout": "stacked",
+            "password": "must-be-ignored",
+            "access_token": "must-be-ignored",
+        },
+        db_path=db_path,
+    )
+    assert updated == {
+        "theme": "light",
+        "zoom_percent": 130,
+        "sidebar_collapsed": True,
+        "split_layout": "stacked",
+    }
+    assert "password" not in updated
+    assert "access_token" not in updated
+    assert not (PLUGIN_DIR / "plugin.db").exists()
+
+
+def test_log_cleanup_runs_once_per_day_and_auth_expires_at(tmp_path: Path):
+    from unittest.mock import patch
+
+    domain._LAST_LOG_CLEANUP_DATE.clear()
+    with patch.object(domain, "cleanup_old_logs", wraps=domain.cleanup_old_logs) as spy:
+        domain.write_log("INFO", "t", "msg1", logs_dir=tmp_path)
+        domain.write_log("INFO", "t", "msg2", logs_dir=tmp_path)
+        assert spy.call_count == 1
+
+    store = domain.AuthSessionStore()
+    st = store.set_token_data("tok123", expires_in=120)
+    assert st["expires_at"] > 0
+    assert domain.cancel_http_request("nao-existe") is False
+
+
+def test_issue_407_ui_contracts_and_perf_guards():
+    html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    css = (PLUGIN_DIR / "ui" / "style.css").read_text(encoding="utf-8")
+    js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+
+    assert 'data-theme="dark"' in html
+    assert 'data-icon="send"' in html
+    assert 'data-icon="sun"' in html
+    assert 'id="zoomControlWidget"' in html
+    assert 'id="modal-favorite"' in html
+    assert 'id="modal-confirm-clear"' in html
+    assert 'id="pane-splitter"' in html
+    assert 'id="btn-cancel-request"' in html
+    assert "[data-theme=\"light\"]" in css
+    assert "--bg-canvas" not in css
+    assert "window.prompt" not in js
+    assert "setInterval(refreshAuthStatus" not in js
+    assert "function buildSeniorXUrlLocal(" in js
+
 
 

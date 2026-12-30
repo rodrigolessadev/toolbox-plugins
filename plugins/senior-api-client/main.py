@@ -98,12 +98,14 @@ class SeniorApiClientApi(BasePluginApi):
             if hk.lower() not in existing_lower:
                 headers[hk] = hv
 
+        request_id = str(data.get("request_id") or "").strip()
         resp = domain.execute_http_request(
             method=method,
             url=url,
             headers=headers,
             body_text=body_text,
             timeout_sec=timeout_sec,
+            request_id=request_id,
         )
 
         # Persiste histórico sanitizado no SQLite Central (Abordagem B)
@@ -379,6 +381,42 @@ class SeniorApiClientApi(BasePluginApi):
             return {"success": True, "removed": removed}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
+
+    # ─────────────────────── Cancelamento, Preferências & Exportação ───────────────────────
+
+    def cancel_request(self, request_id: str) -> Dict[str, Any]:
+        return {"success": domain.cancel_http_request(request_id)}
+
+    def get_ui_prefs(self) -> Dict[str, Any]:
+        try:
+            return {"success": True, "prefs": domain.get_ui_prefs()}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def set_ui_prefs(self, prefs: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return {"success": True, "prefs": domain.set_ui_prefs(prefs or {})}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def save_response_file_dialog(self, content: str, default_name: str = "resposta.json") -> Dict[str, Any]:
+        try:
+            if not webview or not webview.windows:
+                return {"success": False, "error": "Janela principal não encontrada."}
+            win = webview.windows[0]
+            clean_name = str(default_name or "resposta.json").strip() or "resposta.json"
+            result = win.create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename=clean_name,
+                file_types=("JSON (*.json)", "Todos os arquivos (*.*)"),
+            )
+            if not result:
+                return {"success": False, "cancelled": True}
+            save_path = Path(result[0] if isinstance(result, (list, tuple)) else result)
+            save_path.write_text(str(content or ""), encoding="utf-8")
+            return {"success": True, "path": str(save_path)}
+        except Exception as exc:
+            return {"success": False, "error": f"Erro ao salvar arquivo: {exc}"}
 
     # ─────────────────────── Integração Stract JSON ───────────────────────
 

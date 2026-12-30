@@ -3,6 +3,10 @@
   'use strict';
 
   const JOBCONVO_BASE_URL = 'https://app.jobconvo.com/pt-br/api/v2/';
+  const ZOOM_MIN = 60;
+  const ZOOM_MAX = 200;
+  const ZOOM_STEP = 10;
+
   let jobconvoSwaggerUrl = 'https://app.jobconvo.com/pt-br/api/v2/public/swagger/';
   let canOpenStractJson = false;
 
@@ -12,12 +16,45 @@
   let lastErrorItems = [];
   let loadedEndpoints = [];
   let loadedSecuritySchemes = [];
+  let allFavorites = [];
+  let allHistory = [];
+  let editingFavoriteId = null;
+
   let lastAuthTab = 'manual';
+  let activeAuthStatus = { authenticated: false, expires_at: 0, source: '', login_mode: '', auth_header_name: '', tenant: '', has_refresh_token: false };
   let activeAuthTenant = '';
-  let authPollTimer = null;
+  let authCountdownTimer = null;
+  let activeRequestId = '';
+  let endpointFilterTimer = null;
   let toastTimer = null;
 
+  let uiPrefs = {
+    theme: 'dark',
+    zoom_percent: 100,
+    sidebar_collapsed: false,
+    split_layout: 'side',
+  };
+
   const $ = (id) => document.getElementById(id);
+
+  function api() {
+    return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  }
+
+  function showToast(msg) {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = String(msg || '');
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+  }
+
+  function renderIconsSafe(root) {
+    if (window.renderIcons) {
+      window.renderIcons(root || document);
+    }
+  }
 
   async function withButtonLoading(btn, loadingLabel, asyncFn) {
     if (!btn) return asyncFn();
@@ -33,6 +70,234 @@
     }
   }
 
+  function persistPrefs(patch) {
+    uiPrefs = { ...uiPrefs, ...patch };
+    const bridge = api();
+    if (bridge && typeof bridge.set_ui_prefs === 'function') {
+      bridge.set_ui_prefs(patch).catch(() => {});
+    }
+  }
+
+  /* ───── Tema, Sidebar, Layout & Zoom ───── */
+  function applyTheme(theme) {
+    const next = theme === 'light' ? 'light' : 'dark';
+    uiPrefs.theme = next;
+    document.documentElement.setAttribute('data-theme', next);
+    const btn = $('btn-theme-toggle');
+    if (btn) {
+      btn.textContent = '';
+      const span = document.createElement('span');
+      span.setAttribute('data-icon', next === 'light' ? 'moon' : 'sun');
+      btn.appendChild(span);
+      renderIconsSafe(btn);
+    }
+  }
+
+  function applySidebarCollapsed(collapsed) {
+    const isCollapsed = Boolean(collapsed);
+    uiPrefs.sidebar_collapsed = isCollapsed;
+    const sb = $('sidebar');
+    if (sb) sb.classList.toggle('is-collapsed', isCollapsed);
+    const btn = $('btn-toggle-sidebar');
+    if (btn) {
+      btn.textContent = '';
+      const span = document.createElement('span');
+      span.setAttribute('data-icon', isCollapsed ? 'panel-left' : 'panel-left-close');
+      btn.appendChild(span);
+      renderIconsSafe(btn);
+    }
+  }
+
+  function applySplitLayout(layout) {
+    const next = layout === 'stacked' ? 'stacked' : 'side';
+    uiPrefs.split_layout = next;
+    const container = $('split-panes');
+    if (container) {
+      container.classList.toggle('is-stacked', next === 'stacked');
+      if (next === 'stacked') {
+        container.style.removeProperty('--split-left');
+        container.style.removeProperty('--split-right');
+      }
+    }
+  }
+
+  function applyZoom(percent, save = false) {
+    const clamped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round((Number(percent) || 100) / ZOOM_STEP) * ZOOM_STEP));
+    uiPrefs.zoom_percent = clamped;
+    document.documentElement.style.setProperty('--zoom-factor', String(clamped / 100));
+    const resetBtn = $('btnZoomReset');
+    const outBtn = $('btnZoomOut');
+    const inBtn = $('btnZoomIn');
+    if (resetBtn) resetBtn.textContent = `${clamped}%`;
+    if (outBtn) outBtn.disabled = clamped <= ZOOM_MIN;
+    if (inBtn) inBtn.disabled = clamped >= ZOOM_MAX;
+    if (save) persistPrefs({ zoom_percent: clamped });
+    return clamped;
+  }
+
+  function initSplitter() {
+    const splitter = $('pane-splitter');
+    const container = $('split-panes');
+    if (!splitter || !container) return;
+
+    splitter.addEventListener('mousedown', (ev) => {
+      if (container.classList.contains('is-stacked')) return;
+      ev.preventDefault();
+      splitter.classList.add('dragging');
+      const rect = container.getBoundingClientRect();
+
+      const onMove = (moveEv) => {
+        const pct = ((moveEv.clientX - rect.left) / rect.width) * 100;
+        const clamped = Math.max(25, Math.min(75, pct));
+        container.style.setProperty('--split-left', `${clamped}%`);
+        container.style.setProperty('--split-right', `${100 - clamped}%`);
+      };
+      const onUp = () => {
+        splitter.classList.remove('dragging');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  }
+
+  /* ───── Editores CodeMirror 6 ───── */
+  function initEditors() {
+    const factory = window.StractJsonCodeEditor && window.StractJsonCodeEditor.createEditor;
+    if (!factory) return;
+    reqEditor = factory($('req-body-editor'), { doc: '{\n  \n}', readOnly: false });
+    resEditor = factory($('res-body-editor'), { doc: '', readOnly: true });
+  }
+
+  function getReqBody() {
+    return reqEditor ? reqEditor.getValue() : '';
+  }
+
+  function setReqBody(text) {
+    if (reqEditor) {
+      reqEditor.setValue(String(text || ''), { resetHistory: false, silent: true });
+    }
+  }
+
+  function setResBody(text, prettyJson = false) {
+    let content = String(text || '');
+    if (prettyJson && content.trim()) {
+      try {
+        content = JSON.stringify(JSON.parse(content), null, 2);
+      } catch (_) {}
+    }
+    lastResponseBody = content;
+    if (resEditor) {
+      resEditor.setValue(content, { resetHistory: true, silent: true });
+    }
+  }
+
+  /* ───── Key-Value Rows & Prévia Local de URL Bridge (sem IPC) ───── */
+  function collectKvRows(containerId) {
+    const out = {};
+    const container = $(containerId);
+    if (!container) return out;
+    container.querySelectorAll('.kv-row').forEach((row) => {
+      const inputs = row.querySelectorAll('input');
+      const k = (inputs[0].value || '').trim();
+      const v = inputs[1].value || '';
+      if (k) out[k] = v;
+    });
+    return out;
+  }
+
+  function addKvRow(containerId, key = '', value = '') {
+    const row = document.createElement('div');
+    row.className = 'kv-row';
+
+    const kInput = document.createElement('input');
+    kInput.type = 'text';
+    kInput.placeholder = 'Chave';
+    kInput.value = key;
+    kInput.addEventListener('input', refreshUrlPreviewLocal);
+
+    const vInput = document.createElement('input');
+    vInput.type = 'text';
+    vInput.placeholder = 'Valor';
+    vInput.value = value;
+    vInput.addEventListener('input', refreshUrlPreviewLocal);
+
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'btn btn-outlined btn-sm';
+    rmBtn.textContent = 'Remover';
+    rmBtn.addEventListener('click', () => {
+      row.remove();
+      refreshUrlPreviewLocal();
+    });
+
+    row.append(kInput, vInput, rmBtn);
+    $(containerId).appendChild(row);
+  }
+
+  function setKvRows(containerId, obj) {
+    const container = $(containerId);
+    container.textContent = '';
+    Object.entries(obj || {}).forEach(([k, v]) => addKvRow(containerId, k, String(v ?? '')));
+  }
+
+  function buildSeniorXUrlLocal(p) {
+    let host = String(p.host || '').trim();
+    if (!host) return '';
+    if (!/^https?:\/\//i.test(host)) host = `https://${host}`;
+    host = host.replace(/\/+$/, '');
+    const tenant = String(p.tenant || '').trim().replace(/^\/+|\/+$/g, '');
+    const domain = String(p.domain || '').trim().replace(/^\/+|\/+$/g, '');
+    const service = String(p.service || '').trim().replace(/^\/+|\/+$/g, '');
+    const kind = String(p.kind || 'queries').trim().toLowerCase();
+    const primitive = String(p.primitive || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!tenant || !domain || !service || !primitive) return '';
+    let url = `${host}/t/${tenant}/bridge/1.0/rest/${domain}/${service}/${kind}/${primitive}`;
+    const qp = new URLSearchParams();
+    Object.entries(p.query_params || {}).forEach(([k, v]) => {
+      if (k) qp.append(k, String(v ?? ''));
+    });
+    const qs = qp.toString();
+    if (qs) url += `?${qs}`;
+    return url;
+  }
+
+  function currentPayload() {
+    return {
+      preset: $('preset-select').value,
+      method: $('method-select').value,
+      host: $('sx-host').value.trim(),
+      tenant: $('sx-tenant').value.trim(),
+      domain: $('sx-domain').value.trim(),
+      service: $('sx-service').value.trim(),
+      kind: $('sx-kind').value,
+      primitive: $('sx-primitive').value.trim(),
+      url: $('url-input').value.trim(),
+      headers: collectKvRows('headers-rows'),
+      query_params: collectKvRows('params-rows'),
+      body_text: getReqBody(),
+      openapi_path: $('openapi-endpoint-select').value || $('url-input').value.trim(),
+    };
+  }
+
+  function refreshUrlPreviewLocal() {
+    if ($('preset-select').value !== 'senior-x') return;
+    const built = buildSeniorXUrlLocal(currentPayload());
+    if (built) $('url-input').value = built;
+  }
+
+  function updatePresetVisibility() {
+    const preset = $('preset-select').value;
+    $('senior-x-fields').classList.toggle('hidden', preset !== 'senior-x');
+    $('jobconvo-hint').classList.toggle('hidden', preset !== 'jobconvo');
+    if (preset === 'jobconvo' && !$('url-input').value.trim()) {
+      $('url-input').value = JOBCONVO_BASE_URL;
+    }
+    refreshUrlPreviewLocal();
+  }
+
+  /* ───── Helpers Auth & Bridge ───── */
   function selectAuthTab(mode) {
     const target = mode || 'manual';
     lastAuthTab = target;
@@ -87,144 +352,79 @@
       .replace(/\/t\/\{tenant\}\//gi, `/t/${activeTenant}/`);
   }
 
-  function api() {
-    return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
+  function formatCountdown(sec) {
+    const s = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
   }
 
-  function showToast(msg) {
-    const el = $('toast');
-    el.textContent = String(msg || '');
-    el.classList.remove('hidden');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+  function authProviderLabel(st) {
+    if (!st) return '';
+    if (st.source === 'basic') return 'JobConvo';
+    if (st.source === 'api-key') return `API Key (${st.auth_header_name || 'X-API-Key'})`;
+    if (st.source === 'post-login') return 'JobConvo POST';
+    if (st.source === 'manual') return 'Bearer manual';
+    return 'Senior X';
   }
 
-  function initEditors() {
-    const factory = window.StractJsonCodeEditor && window.StractJsonCodeEditor.createEditor;
-    if (!factory) return;
-    reqEditor = factory($('req-body-editor'), {
-      doc: '{\n  \n}',
-      readOnly: false,
-    });
-    resEditor = factory($('res-body-editor'), {
-      doc: '',
-      readOnly: true,
-    });
-  }
+  function renderAuthChipLocal() {
+    const chip = $('btn-auth-status');
+    const label = $('auth-label');
+    const refreshBtn = $('btn-auth-refresh');
+    const logoutBtn = $('btn-auth-logout');
+    const st = activeAuthStatus;
 
-  function getReqBody() {
-    return reqEditor ? reqEditor.getValue() : '';
-  }
-
-  function setReqBody(text) {
-    if (reqEditor) {
-      reqEditor.setValue(String(text || ''), { resetHistory: false, silent: true });
-    }
-  }
-
-  function setResBody(text, prettyJson = false) {
-    let content = String(text || '');
-    if (prettyJson && content.trim()) {
-      try {
-        content = JSON.stringify(JSON.parse(content), null, 2);
-      } catch (_) {
-        // mantém texto bruto
+    chip.classList.remove('authenticated', 'expired');
+    if (st && st.authenticated) {
+      const expiresAt = Number(st.expires_at) || 0;
+      const remaining = expiresAt > 0 ? Math.max(0, Math.round(expiresAt - Date.now() / 1000)) : 0;
+      const expired = expiresAt > 0 && remaining <= 0;
+      const provider = authProviderLabel(st);
+      if (expired) {
+        chip.classList.add('expired');
+        label.textContent = `${provider} · expirado`;
+      } else {
+        chip.classList.add('authenticated');
+        label.textContent = remaining > 0 ? `${provider} · ${formatCountdown(remaining)}` : provider;
       }
+      refreshBtn.disabled = !st.has_refresh_token;
+      logoutBtn.disabled = false;
+    } else {
+      label.textContent = 'Não autenticado';
+      refreshBtn.disabled = true;
+      logoutBtn.disabled = true;
+      clearInterval(authCountdownTimer);
+      authCountdownTimer = null;
     }
-    lastResponseBody = content;
-    if (resEditor) {
-      resEditor.setValue(content, { resetHistory: true, silent: true });
+  }
+
+  function startLocalAuthCountdown() {
+    clearInterval(authCountdownTimer);
+    authCountdownTimer = null;
+    if (activeAuthStatus && activeAuthStatus.authenticated && Number(activeAuthStatus.expires_at) > 0) {
+      authCountdownTimer = setInterval(renderAuthChipLocal, 1000);
     }
   }
 
-  function collectKvRows(containerId) {
-    const out = {};
-    const container = $(containerId);
-    container.querySelectorAll('.kv-row').forEach((row) => {
-      const inputs = row.querySelectorAll('input');
-      const k = (inputs[0].value || '').trim();
-      const v = inputs[1].value || '';
-      if (k) out[k] = v;
-    });
-    return out;
-  }
-
-  function addKvRow(containerId, key = '', value = '') {
-    const row = document.createElement('div');
-    row.className = 'kv-row';
-
-    const kInput = document.createElement('input');
-    kInput.type = 'text';
-    kInput.placeholder = 'Chave';
-    kInput.value = key;
-    kInput.addEventListener('input', refreshUrlPreview);
-
-    const vInput = document.createElement('input');
-    vInput.type = 'text';
-    vInput.placeholder = 'Valor';
-    vInput.value = value;
-    vInput.addEventListener('input', refreshUrlPreview);
-
-    const rmBtn = document.createElement('button');
-    rmBtn.type = 'button';
-    rmBtn.className = 'btn btn-outlined btn-sm';
-    rmBtn.textContent = 'Remover';
-    rmBtn.addEventListener('click', () => {
-      row.remove();
-      refreshUrlPreview();
-    });
-
-    row.append(kInput, vInput, rmBtn);
-    $(containerId).appendChild(row);
-  }
-
-  function setKvRows(containerId, obj) {
-    const container = $(containerId);
-    container.textContent = '';
-    const entries = Object.entries(obj || {});
-    entries.forEach(([k, v]) => addKvRow(containerId, k, String(v ?? '')));
-  }
-
-  function currentPayload() {
-    return {
-      preset: $('preset-select').value,
-      method: $('method-select').value,
-      host: $('sx-host').value.trim(),
-      tenant: $('sx-tenant').value.trim(),
-      domain: $('sx-domain').value.trim(),
-      service: $('sx-service').value.trim(),
-      kind: $('sx-kind').value,
-      primitive: $('sx-primitive').value.trim(),
-      url: $('url-input').value.trim(),
-      headers: collectKvRows('headers-rows'),
-      query_params: collectKvRows('params-rows'),
-      body_text: getReqBody(),
-      openapi_path: $('openapi-endpoint-select').value || $('url-input').value.trim(),
-    };
-  }
-
-  function updatePresetVisibility() {
-    const preset = $('preset-select').value;
-    $('senior-x-fields').classList.toggle('hidden', preset !== 'senior-x');
-    $('jobconvo-hint').classList.toggle('hidden', preset !== 'jobconvo');
-    if (preset === 'jobconvo' && !$('url-input').value.trim()) {
-      $('url-input').value = JOBCONVO_BASE_URL;
-    }
-    refreshUrlPreview();
-  }
-
-  async function refreshUrlPreview() {
+  async function refreshAuthStatus() {
     const bridge = api();
-    const preset = $('preset-select').value;
-    if (!bridge || preset !== 'senior-x') return;
-    const p = currentPayload();
-    if (!p.host || !p.tenant || !p.domain || !p.service || !p.primitive) return;
-    const res = await bridge.build_url(p);
-    if (res && res.success) {
-      $('url-input').value = res.url;
-    }
+    if (!bridge) return;
+    const st = await bridge.auth_get_status();
+    activeAuthStatus = st || { authenticated: false, expires_at: 0 };
+    activeAuthTenant = (st && st.tenant) ? String(st.tenant).trim() : '';
+    renderAuthChipLocal();
+    startLocalAuthCountdown();
   }
 
+  function showAuthFeedback(msg, ok) {
+    const el = $('auth-feedback');
+    el.textContent = String(msg || '');
+    el.className = 'auth-feedback ' + (ok ? 'ok' : 'err');
+    el.classList.remove('hidden');
+  }
+
+  /* ───── Resposta & Diagnóstico ───── */
   function formatBytes(n) {
     const v = Number(n) || 0;
     if (v < 1024) return `${v} B`;
@@ -310,21 +510,35 @@
     });
   }
 
+  function updateResponseActionButtons(hasBody) {
+    $('btn-copy-response').classList.toggle('hidden', !hasBody);
+    $('btn-save-response').classList.toggle('hidden', !hasBody);
+    $('btn-open-stract').classList.toggle('hidden', !canOpenStractJson || !hasBody);
+  }
+
   async function handleSend() {
     const bridge = api();
     if (!bridge) return;
     const sendBtn = $('btn-send');
+    const cancelBtn = $('btn-cancel-request');
+    const rid = `req-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    activeRequestId = rid;
     sendBtn.disabled = true;
     sendBtn.textContent = 'Enviando...';
+    cancelBtn.classList.remove('hidden');
     try {
-      const res = await bridge.send_request(currentPayload());
+      const payload = currentPayload();
+      payload.request_id = rid;
+      const res = await bridge.send_request(payload);
+      if (activeRequestId !== rid) return;
       if (!res || !res.success) {
         setResBody((res && res.error) || 'Falha na requisição.');
-        $('resp-status').textContent = 'ERRO';
-        $('resp-status').className = 'status-pill err';
+        $('resp-status').textContent = res && res.cancelled ? 'CANCELADA' : 'ERRO';
+        $('resp-status').className = 'status-pill ' + (res && res.cancelled ? 'warn' : 'err');
+        $('resp-status').classList.remove('hidden');
         $('resp-time').classList.add('hidden');
         $('resp-size').classList.add('hidden');
-        $('btn-open-stract').classList.add('hidden');
+        updateResponseActionButtons(false);
         renderErrorDiagnostics((res && res.error) || 'Falha de conexão.', []);
         return;
       }
@@ -345,7 +559,7 @@
         || String(res.body || '').trim().startsWith('[');
       setResBody(res.body || '', isJson);
       renderHeadersTable(res.headers || {});
-      $('btn-open-stract').classList.toggle('hidden', !canOpenStractJson || !res.body);
+      updateResponseActionButtons(Boolean(res.body));
 
       if (res.parsed_error) {
         renderErrorDiagnostics(res.parsed_error.summary, res.parsed_error.items || []);
@@ -359,8 +573,10 @@
 
       await loadHistory();
     } finally {
+      if (activeRequestId === rid) activeRequestId = '';
       sendBtn.disabled = false;
       sendBtn.textContent = 'Enviar';
+      cancelBtn.classList.add('hidden');
     }
   }
 
@@ -393,7 +609,7 @@
     }
   }
 
-  /* ───── OpenAPI / Swagger ───── */
+  /* ───── OpenAPI / Swagger & Endpoints (debounce + grupos por tag) ───── */
   function renderSecurityHint() {
     const el = $('auth-security-hint');
     if (!el) return;
@@ -408,6 +624,61 @@
     });
     el.textContent = `Esquema(s) declarado(s) no OpenAPI: ${parts.join(' • ')}`;
     el.classList.remove('hidden');
+  }
+
+  function createEndpointRow(ep) {
+    const row = document.createElement('div');
+    row.className = 'endpoint-row';
+
+    const top = document.createElement('div');
+    top.className = 'endpoint-row-top';
+    const badge = document.createElement('span');
+    badge.className = `method-badge ${ep.method}`;
+    badge.textContent = ep.method;
+    const pathEl = document.createElement('span');
+    pathEl.className = 'endpoint-path';
+    pathEl.textContent = ep.path || '';
+    top.append(badge, pathEl);
+    row.appendChild(top);
+
+    if (ep.summary) {
+      const sumEl = document.createElement('div');
+      sumEl.className = 'endpoint-summary';
+      sumEl.textContent = ep.summary;
+      row.appendChild(sumEl);
+    }
+
+    row.addEventListener('click', async () => {
+      $('method-select').value = ep.method;
+      const rawTarget = (ep.full_url && ep.full_url.startsWith('http')) ? ep.full_url : (ep.path || '');
+      const resolvedUrl = applyTenantPlaceholder(rawTarget);
+      const bridgeParts = parseSeniorBridgeUrl(resolvedUrl);
+
+      if (bridgeParts) {
+        $('preset-select').value = 'senior-x';
+        $('sx-host').value = bridgeParts.host;
+        if (!/^(?:senior\.com\.br|\{tenant\})$/i.test(bridgeParts.tenant)) {
+          $('sx-tenant').value = bridgeParts.tenant;
+        }
+        $('sx-domain').value = bridgeParts.domain;
+        $('sx-service').value = bridgeParts.service;
+        $('sx-kind').value = bridgeParts.kind;
+        $('sx-primitive').value = bridgeParts.primitive;
+        $('url-input').value = resolvedUrl;
+        updatePresetVisibility();
+      } else if (resolvedUrl.startsWith('http')) {
+        $('preset-select').value = resolvedUrl.includes('jobconvo.com') ? 'jobconvo' : 'custom';
+        $('url-input').value = resolvedUrl;
+        updatePresetVisibility();
+      } else {
+        $('url-input').value = resolvedUrl;
+      }
+      $('openapi-endpoint-select').value = `${ep.method}::${ep.path}`;
+      await loadRulesForSelectedEndpoint();
+      activateTabGroup('req-tab', 'rules', 'req-tab-');
+    });
+
+    return row;
   }
 
   function renderEndpointsList() {
@@ -445,59 +716,30 @@
       return;
     }
 
+    // Agrupa em blocos recolhíveis por tag quando houver múltiplas tags
+    const groups = new Map();
     filtered.forEach((ep) => {
-      const row = document.createElement('div');
-      row.className = 'endpoint-row';
+      const tag = (Array.isArray(ep.tags) && ep.tags.length) ? String(ep.tags[0]) : 'Geral';
+      if (!groups.has(tag)) groups.set(tag, []);
+      groups.get(tag).push(ep);
+    });
 
-      const top = document.createElement('div');
-      top.className = 'endpoint-row-top';
-      const badge = document.createElement('span');
-      badge.className = `method-badge ${ep.method}`;
-      badge.textContent = ep.method;
-      const pathEl = document.createElement('span');
-      pathEl.className = 'endpoint-path';
-      pathEl.textContent = ep.path || '';
-      top.append(badge, pathEl);
-      row.appendChild(top);
+    if (groups.size <= 1) {
+      filtered.forEach((ep) => container.appendChild(createEndpointRow(ep)));
+      return;
+    }
 
-      if (ep.summary) {
-        const sumEl = document.createElement('div');
-        sumEl.className = 'endpoint-summary';
-        sumEl.textContent = ep.summary;
-        row.appendChild(sumEl);
-      }
-
-      row.addEventListener('click', async () => {
-        $('method-select').value = ep.method;
-        const rawTarget = (ep.full_url && ep.full_url.startsWith('http')) ? ep.full_url : (ep.path || '');
-        const resolvedUrl = applyTenantPlaceholder(rawTarget);
-        const bridgeParts = parseSeniorBridgeUrl(resolvedUrl);
-
-        if (bridgeParts) {
-          $('preset-select').value = 'senior-x';
-          $('sx-host').value = bridgeParts.host;
-          if (!/^(?:senior\.com\.br|\{tenant\})$/i.test(bridgeParts.tenant)) {
-            $('sx-tenant').value = bridgeParts.tenant;
-          }
-          $('sx-domain').value = bridgeParts.domain;
-          $('sx-service').value = bridgeParts.service;
-          $('sx-kind').value = bridgeParts.kind;
-          $('sx-primitive').value = bridgeParts.primitive;
-          $('url-input').value = resolvedUrl;
-          updatePresetVisibility();
-        } else if (resolvedUrl.startsWith('http')) {
-          $('preset-select').value = resolvedUrl.includes('jobconvo.com') ? 'jobconvo' : 'custom';
-          $('url-input').value = resolvedUrl;
-          updatePresetVisibility();
-        } else {
-          $('url-input').value = resolvedUrl;
-        }
-        $('openapi-endpoint-select').value = `${ep.method}::${ep.path}`;
-        await loadRulesForSelectedEndpoint();
-        activateTabGroup('req-tab', 'rules', 'req-tab-');
-      });
-
-      container.appendChild(row);
+    Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0])).forEach(([tag, eps]) => {
+      const details = document.createElement('details');
+      details.className = 'endpoint-tag-group';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.textContent = `${tag} (${eps.length})`;
+      const itemsWrap = document.createElement('div');
+      itemsWrap.className = 'endpoint-tag-items';
+      eps.forEach((ep) => itemsWrap.appendChild(createEndpointRow(ep)));
+      details.append(summary, itemsWrap);
+      container.appendChild(details);
     });
   }
 
@@ -558,51 +800,7 @@
     });
   }
 
-  /* ───── Autenticação em Memória ───── */
-  function formatCountdown(sec) {
-    const s = Math.max(0, Number(sec) || 0);
-    const m = Math.floor(s / 60);
-    const r = s % 60;
-    return `${m}:${String(r).padStart(2, '0')}`;
-  }
-
-  async function refreshAuthStatus() {
-    const bridge = api();
-    if (!bridge) return;
-    const st = await bridge.auth_get_status();
-    activeAuthTenant = (st && st.tenant) ? String(st.tenant).trim() : '';
-    const chip = $('btn-auth-status');
-    const label = $('auth-label');
-    const refreshBtn = $('btn-auth-refresh');
-    const logoutBtn = $('btn-auth-logout');
-
-    chip.classList.remove('authenticated', 'expired');
-    if (st && st.authenticated) {
-      if (st.expired) {
-        chip.classList.add('expired');
-        label.textContent = 'Token expirado';
-      } else {
-        chip.classList.add('authenticated');
-        const rem = st.expires_in_remaining > 0 ? ` (${formatCountdown(st.expires_in_remaining)})` : '';
-        label.textContent = `Autenticado${rem}`;
-      }
-      refreshBtn.disabled = !st.has_refresh_token;
-      logoutBtn.disabled = false;
-    } else {
-      label.textContent = 'Não autenticado';
-      refreshBtn.disabled = true;
-      logoutBtn.disabled = true;
-    }
-  }
-
-  function showAuthFeedback(msg, ok) {
-    const el = $('auth-feedback');
-    el.textContent = String(msg || '');
-    el.className = 'auth-feedback ' + (ok ? 'ok' : 'err');
-    el.classList.remove('hidden');
-  }
-
-  /* ───── Favoritos & Histórico ───── */
+  /* ───── Favoritos & Histórico (com filtro instantâneo e modal M3) ───── */
   function applySavedItem(item) {
     $('preset-select').value = item.preset || 'custom';
     $('method-select').value = item.method || 'GET';
@@ -619,21 +817,24 @@
     updatePresetVisibility();
   }
 
-  async function loadFavorites() {
-    const bridge = api();
-    if (!bridge) return;
-    const res = await bridge.list_favorites();
+  function renderFavoritesList() {
     const list = $('favorites-list');
+    const q = ($('favorites-search')?.value || '').trim().toLowerCase();
+    const filtered = allFavorites.filter((f) => (
+      !q
+      || String(f.name || '').toLowerCase().includes(q)
+      || String(f.url || '').toLowerCase().includes(q)
+      || String(f.method || '').toLowerCase().includes(q)
+    ));
     list.textContent = '';
-    const items = (res && res.favorites) || [];
-    if (!items.length) {
+    if (!filtered.length) {
       const empty = document.createElement('div');
       empty.className = 'muted small';
-      empty.textContent = 'Nenhum favorito salvo.';
+      empty.textContent = allFavorites.length ? 'Nenhum favorito encontrado.' : 'Nenhum favorito salvo.';
       list.appendChild(empty);
       return;
     }
-    items.forEach((fav) => {
+    filtered.forEach((fav) => {
       const card = document.createElement('div');
       card.className = 'sidebar-item';
       const top = document.createElement('div');
@@ -644,43 +845,58 @@
       const title = document.createElement('span');
       title.className = 'sidebar-item-title';
       title.textContent = fav.name;
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'btn-link danger';
-      del.textContent = '✕';
-      del.title = 'Remover favorito';
-      del.addEventListener('click', async (ev) => {
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn-link';
+      editBtn.textContent = '✎';
+      editBtn.title = 'Editar/renomear favorito';
+      editBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
+        openFavoriteModal(fav);
+      });
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-link danger';
+      delBtn.textContent = '✕';
+      delBtn.title = 'Remover favorito';
+      delBtn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const bridge = api();
+        if (!bridge) return;
         await bridge.delete_favorite(fav.id);
         await loadFavorites();
       });
-      top.append(badge, title, del);
 
+      top.append(badge, title, editBtn, delBtn);
       const urlEl = document.createElement('div');
       urlEl.className = 'sidebar-item-url';
       urlEl.textContent = fav.url || '';
-
       card.append(top, urlEl);
       card.addEventListener('click', () => applySavedItem(fav));
       list.appendChild(card);
     });
   }
 
-  async function loadHistory() {
-    const bridge = api();
-    if (!bridge) return;
-    const res = await bridge.list_history(50);
+  function renderHistoryList() {
     const list = $('history-list');
+    const q = ($('history-search')?.value || '').trim().toLowerCase();
+    const filtered = allHistory.filter((h) => (
+      !q
+      || String(h.url || '').toLowerCase().includes(q)
+      || String(h.method || '').toLowerCase().includes(q)
+      || String(h.status_code || '').includes(q)
+    ));
     list.textContent = '';
-    const items = (res && res.history) || [];
-    if (!items.length) {
+    if (!filtered.length) {
       const empty = document.createElement('div');
       empty.className = 'muted small';
-      empty.textContent = 'Sem requisições no histórico.';
+      empty.textContent = allHistory.length ? 'Nenhuma entrada encontrada.' : 'Sem requisições no histórico.';
       list.appendChild(empty);
       return;
     }
-    items.forEach((h) => {
+    filtered.forEach((h) => {
       const card = document.createElement('div');
       card.className = 'sidebar-item';
       const top = document.createElement('div');
@@ -696,10 +912,41 @@
       const urlEl = document.createElement('div');
       urlEl.className = 'sidebar-item-url';
       urlEl.textContent = h.url || '';
-
       card.append(top, urlEl);
       card.addEventListener('click', () => applySavedItem(h));
       list.appendChild(card);
+    });
+  }
+
+  async function loadFavorites() {
+    const bridge = api();
+    if (!bridge) return;
+    const res = await bridge.list_favorites();
+    allFavorites = (res && res.favorites) || [];
+    renderFavoritesList();
+  }
+
+  async function loadHistory() {
+    const bridge = api();
+    if (!bridge) return;
+    const res = await bridge.list_history(50);
+    allHistory = (res && res.history) || [];
+    renderHistoryList();
+  }
+
+  function openFavoriteModal(existingFav = null) {
+    editingFavoriteId = existingFav ? existingFav.id : null;
+    $('fav-modal-title').textContent = existingFav ? 'Editar favorito' : 'Salvar favorito';
+    $('fav-name-input').value = existingFav ? (existingFav.name || '') : '';
+    $('fav-modal-error').classList.add('hidden');
+    $('modal-favorite').classList.remove('hidden');
+    setTimeout(() => $('fav-name-input').focus(), 20);
+  }
+
+  function closeAllModals() {
+    ['auth-modal', 'modal-favorite', 'modal-confirm-clear'].forEach((id) => {
+      const el = $(id);
+      if (el) el.classList.add('hidden');
     });
   }
 
@@ -707,11 +954,18 @@
   function bindEvents() {
     $('preset-select').addEventListener('change', updatePresetVisibility);
     ['sx-host', 'sx-tenant', 'sx-domain', 'sx-service', 'sx-kind', 'sx-primitive'].forEach((id) => {
-      $(id).addEventListener('input', refreshUrlPreview);
-      $(id).addEventListener('change', refreshUrlPreview);
+      $(id).addEventListener('input', refreshUrlPreviewLocal);
+      $(id).addEventListener('change', refreshUrlPreviewLocal);
     });
 
     $('btn-send').addEventListener('click', handleSend);
+    $('btn-cancel-request').addEventListener('click', async () => {
+      const bridge = api();
+      if (bridge && activeRequestId && typeof bridge.cancel_request === 'function') {
+        await bridge.cancel_request(activeRequestId);
+        showToast('Cancelando requisição...');
+      }
+    });
     $('btn-validate').addEventListener('click', handleValidate);
     $('btn-insert-missing').addEventListener('click', handleInsertMissing);
     $('btn-add-param').addEventListener('click', () => addKvRow('params-rows'));
@@ -724,6 +978,8 @@
         document.querySelectorAll('.sidebar-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${key}`));
       });
     });
+    $('favorites-search').addEventListener('input', renderFavoritesList);
+    $('history-search').addEventListener('input', renderHistoryList);
 
     document.querySelectorAll('[data-req-tab]').forEach((btn) => {
       btn.addEventListener('click', () => activateTabGroup('req-tab', btn.getAttribute('data-req-tab'), 'req-tab-'));
@@ -732,45 +988,121 @@
       btn.addEventListener('click', () => activateTabGroup('res-tab', btn.getAttribute('data-res-tab'), 'res-tab-'));
     });
 
+    // Tema, Sidebar, Layout & Zoom
     $('btn-theme-toggle').addEventListener('click', () => {
-      document.documentElement.classList.toggle('light-theme');
+      const next = uiPrefs.theme === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      persistPrefs({ theme: next });
     });
+    $('btn-toggle-sidebar').addEventListener('click', () => {
+      const next = !uiPrefs.sidebar_collapsed;
+      applySidebarCollapsed(next);
+      persistPrefs({ sidebar_collapsed: next });
+    });
+    $('btn-layout-toggle').addEventListener('click', () => {
+      const next = uiPrefs.split_layout === 'stacked' ? 'side' : 'stacked';
+      applySplitLayout(next);
+      persistPrefs({ split_layout: next });
+    });
+    $('btnZoomOut').addEventListener('click', () => applyZoom(uiPrefs.zoom_percent - ZOOM_STEP, true));
+    $('btnZoomIn').addEventListener('click', () => applyZoom(uiPrefs.zoom_percent + ZOOM_STEP, true));
+    $('btnZoomReset').addEventListener('click', () => applyZoom(100, true));
+    window.addEventListener('wheel', (ev) => {
+      if (ev.ctrlKey || ev.metaKey) {
+        ev.preventDefault();
+        const delta = ev.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
+        applyZoom(uiPrefs.zoom_percent + delta, true);
+      }
+    }, { passive: false });
 
-    $('btn-save-fav').addEventListener('click', async () => {
+    // Modal Favorito M3
+    $('btn-save-fav').addEventListener('click', () => openFavoriteModal(null));
+    $('btn-close-fav-modal').addEventListener('click', () => $('modal-favorite').classList.add('hidden'));
+    $('btn-cancel-fav-modal').addEventListener('click', () => $('modal-favorite').classList.add('hidden'));
+    $('btn-confirm-fav-modal').addEventListener('click', async () => {
       const bridge = api();
+      const name = $('fav-name-input').value.trim();
+      if (!name) {
+        $('fav-modal-error').textContent = 'Informe um nome para o favorito.';
+        $('fav-modal-error').classList.remove('hidden');
+        return;
+      }
       if (!bridge) return;
-      const name = window.prompt('Nome do favorito:');
-      if (!name || !name.trim()) return;
-      const payload = currentPayload();
-      payload.name = name.trim();
+      let payload;
+      if (editingFavoriteId) {
+        const prev = allFavorites.find((f) => f.id === editingFavoriteId) || currentPayload();
+        payload = { ...prev, id: editingFavoriteId, name };
+      } else {
+        payload = { ...currentPayload(), name };
+      }
       const res = await bridge.save_favorite(payload);
       if (res && res.success) {
-        showToast('Favorito salvo.');
+        $('modal-favorite').classList.add('hidden');
+        showToast(editingFavoriteId ? 'Favorito atualizado.' : 'Favorito salvo.');
         await loadFavorites();
       } else {
-        showToast((res && res.error) || 'Erro ao salvar favorito.');
+        $('fav-modal-error').textContent = (res && res.error) || 'Erro ao salvar favorito.';
+        $('fav-modal-error').classList.remove('hidden');
+      }
+    });
+    $('fav-name-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        $('btn-confirm-fav-modal').click();
       }
     });
 
-    $('btn-clear-history').addEventListener('click', async () => {
+    // Modal Confirmação Limpar Histórico
+    $('btn-clear-history').addEventListener('click', () => $('modal-confirm-clear').classList.remove('hidden'));
+    $('btn-close-clear-modal').addEventListener('click', () => $('modal-confirm-clear').classList.add('hidden'));
+    $('btn-cancel-clear-history').addEventListener('click', () => $('modal-confirm-clear').classList.add('hidden'));
+    $('btn-confirm-clear-history').addEventListener('click', async () => {
       const bridge = api();
       if (!bridge) return;
       const res = await bridge.clear_history();
+      $('modal-confirm-clear').classList.add('hidden');
       if (res && res.success) {
         showToast('Histórico limpo.');
         await loadHistory();
       }
     });
 
+    // Fechar modais ao clicar no backdrop
+    ['auth-modal', 'modal-favorite', 'modal-confirm-clear'].forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.addEventListener('click', (ev) => {
+          if (ev.target === el) el.classList.add('hidden');
+        });
+      }
+    });
+
+    // Ações da resposta
+    $('btn-copy-response').addEventListener('click', async () => {
+      if (!lastResponseBody) return;
+      try {
+        await navigator.clipboard.writeText(lastResponseBody);
+        showToast('Resposta copiada para a área de transferência.');
+      } catch (_) {
+        showToast('Não foi possível copiar automaticamente.');
+      }
+    });
+    $('btn-save-response').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge || !lastResponseBody || typeof bridge.save_response_file_dialog !== 'function') return;
+      const res = await bridge.save_response_file_dialog(lastResponseBody, 'resposta.json');
+      if (res && res.cancelled) return;
+      if (res && res.success) {
+        showToast('Resposta salva com sucesso.');
+      } else {
+        showToast((res && res.error) || 'Erro ao salvar resposta.');
+      }
+    });
     $('btn-open-stract').addEventListener('click', async () => {
       const bridge = api();
       if (!bridge || !lastResponseBody) return;
       const res = await bridge.open_in_stract_json(lastResponseBody);
-      if (res && res.success) {
-        showToast('Resposta aberta no Stract JSON.');
-      } else {
-        showToast((res && res.error) || 'Não foi possível abrir no Stract JSON.');
-      }
+      showToast(res && res.success ? 'Resposta aberta no Stract JSON.' : ((res && res.error) || 'Erro ao abrir no Stract JSON.'));
     });
 
     /* OpenAPI */
@@ -786,7 +1118,6 @@
         showToast((res && res.error) || 'Erro ao importar contrato.');
       }
     });
-
     $('btn-openapi-url').addEventListener('click', async () => {
       const bridge = api();
       const url = $('openapi-url-input').value.trim();
@@ -799,7 +1130,6 @@
         showToast((res && res.error) || 'Erro ao carregar contrato pela URL.');
       }
     });
-
     $('btn-load-jobconvo-swagger').addEventListener('click', async () => {
       $('openapi-url-input').value = jobconvoSwaggerUrl;
       activateTabGroup('req-tab', 'rules', 'req-tab-');
@@ -814,7 +1144,7 @@
       }
     });
 
-    /* Catálogo em cascata dev.senior.com.br (#406) */
+    /* Catálogo em cascata dev.senior.com.br */
     $('btn-load-senior-catalog').addEventListener('click', async () => {
       const bridge = api();
       if (!bridge || typeof bridge.fetch_senior_products !== 'function') return;
@@ -849,7 +1179,6 @@
       prodSel.disabled = false;
       setCatalogStatus(`${res.products.length} produto(s) disponível(is)${res.cached ? ' (cache)' : ''}.`);
     });
-
     $('senior-product-select').addEventListener('change', async () => {
       const bridge = api();
       const prodId = $('senior-product-select').value;
@@ -883,7 +1212,6 @@
         $('senior-product-select').disabled = false;
       }
     });
-
     $('senior-category-select').addEventListener('change', async () => {
       const bridge = api();
       const prodId = $('senior-product-select').value;
@@ -905,9 +1233,12 @@
       }
     });
 
-    $('endpoints-filter-input').addEventListener('input', renderEndpointsList);
+    // Debounce de 120ms no filtro de Endpoints
+    $('endpoints-filter-input').addEventListener('input', () => {
+      clearTimeout(endpointFilterTimer);
+      endpointFilterTimer = setTimeout(renderEndpointsList, 120);
+    });
     $('endpoints-method-filter').addEventListener('change', renderEndpointsList);
-
     $('openapi-endpoint-select').addEventListener('change', loadRulesForSelectedEndpoint);
 
     $('btn-generate-example').addEventListener('click', async () => {
@@ -937,22 +1268,16 @@
       $('auth-tenant').value = $('sx-tenant').value.trim();
       $('auth-feedback').classList.add('hidden');
       const preset = $('preset-select').value;
-      if (preset === 'senior-x') {
-        selectAuthTab('login');
-      } else if (preset === 'jobconvo') {
-        selectAuthTab('basic');
-      } else {
-        selectAuthTab(lastAuthTab || 'manual');
-      }
+      if (preset === 'senior-x') selectAuthTab('login');
+      else if (preset === 'jobconvo') selectAuthTab('basic');
+      else selectAuthTab(lastAuthTab || 'manual');
       syncAuthLoginModeFields();
       $('auth-modal').classList.remove('hidden');
     });
     $('btn-close-auth').addEventListener('click', () => $('auth-modal').classList.add('hidden'));
 
     document.querySelectorAll('[data-auth-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectAuthTab(btn.getAttribute('data-auth-mode'));
-      });
+      btn.addEventListener('click', () => selectAuthTab(btn.getAttribute('data-auth-mode')));
     });
 
     $('btn-auth-login').addEventListener('click', async () => {
@@ -995,23 +1320,18 @@
       showAuthFeedback('Sessão encerrada e removida da memória.', true);
       await refreshAuthStatus();
     };
-    $('btn-auth-logout').addEventListener('click', doLogout);
-    $('btn-auth-logout-manual').addEventListener('click', doLogout);
-    $('btn-auth-logout-basic').addEventListener('click', doLogout);
-    $('btn-auth-logout-post').addEventListener('click', doLogout);
+    ['btn-auth-logout', 'btn-auth-logout-manual', 'btn-auth-logout-basic', 'btn-auth-logout-post'].forEach((id) => {
+      $(id).addEventListener('click', doLogout);
+    });
 
     $('btn-auth-set-manual').addEventListener('click', async () => {
       const bridge = api();
       if (!bridge) return;
       const token = $('auth-manual-token').value.trim();
       const kind = $('auth-manual-kind').value;
-      let res;
-      if (kind === 'api-key') {
-        const headerName = $('auth-api-key-header').value.trim() || 'X-API-Key';
-        res = await bridge.auth_set_api_key(token, headerName);
-      } else {
-        res = await bridge.auth_set_manual_token(token, 0);
-      }
+      const res = kind === 'api-key'
+        ? await bridge.auth_set_api_key(token, $('auth-api-key-header').value.trim() || 'X-API-Key')
+        : await bridge.auth_set_manual_token(token, 0);
       $('auth-manual-token').value = '';
       if (res && res.success) {
         showAuthFeedback('Credencial aplicada em memória.', true);
@@ -1029,10 +1349,10 @@
       $('auth-basic-password').value = '';
       const res = await bridge.auth_set_basic(user, pwd);
       if (res && res.success) {
-        showAuthFeedback('Basic Auth aplicado em memória.', true);
+        showAuthFeedback('Auth JobConvo aplicada em memória.', true);
         await refreshAuthStatus();
       } else {
-        showAuthFeedback((res && res.error) || 'Credenciais Basic inválidas.', false);
+        showAuthFeedback((res && res.error) || 'Credenciais inválidas.', false);
       }
     });
 
@@ -1052,18 +1372,39 @@
         showAuthFeedback((res && res.error) || 'Falha no login POST.', false);
       }
     });
+
+    // Atalhos globais de teclado
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        closeAllModals();
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        handleSend();
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 's') {
+        ev.preventDefault();
+        openFavoriteModal(null);
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        activateTabGroup('req-tab', 'endpoints', 'req-tab-');
+        $('endpoints-filter-input').focus();
+      }
+    });
   }
 
   async function bootstrap() {
-    if (window.ToolboxIcons && typeof window.ToolboxIcons.getSvg === 'function') {
-      $('brand-icon').innerHTML = window.ToolboxIcons.getSvg('send', 18);
-    }
+    renderIconsSafe(document);
+    applyTheme(uiPrefs.theme);
+    applyZoom(uiPrefs.zoom_percent, false);
     initEditors();
+    initSplitter();
     bindEvents();
     updatePresetVisibility();
 
     const bridge = api();
     if (!bridge) return;
+
     const ver = await bridge.get_plugin_version();
     if (ver && ver.version) {
       $('plugin-version').textContent = `v${ver.version}`;
@@ -1073,12 +1414,18 @@
       jobconvoSwaggerUrl = defs.jobconvo_swagger_url || jobconvoSwaggerUrl;
       canOpenStractJson = Boolean(defs.can_open_stract_json);
     }
+    if (typeof bridge.get_ui_prefs === 'function') {
+      const pRes = await bridge.get_ui_prefs();
+      if (pRes && pRes.success && pRes.prefs) {
+        applyTheme(pRes.prefs.theme);
+        applyZoom(pRes.prefs.zoom_percent, false);
+        applySidebarCollapsed(pRes.prefs.sidebar_collapsed);
+        applySplitLayout(pRes.prefs.split_layout);
+      }
+    }
     await refreshAuthStatus();
     await loadFavorites();
     await loadHistory();
-
-    clearInterval(authPollTimer);
-    authPollTimer = setInterval(refreshAuthStatus, 1000);
   }
 
   if (window.pywebview) {
