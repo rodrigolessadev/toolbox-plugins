@@ -19,6 +19,7 @@ O **Quick Chat** centraliza pequenos utilitários do dia a dia em uma interface 
 - **Intervalo entre datas:** calcule rapidamente diferença em dias e períodos úteis ou corridos.
 - **Gerador de CPF para testes:** produza CPFs sintéticos válidos para ambientes de QA e desenvolvimento.
 - **Transformações de texto:** converta maiúsculas/minúsculas, remova espaços extras e aplique formatações úteis em segundos.
+- **Formatação de listas (`AS >` e `AD >`):** cole múltiplos itens (um por linha, com `Shift + Enter` no composer multilinha) para gerar listas com **aspas simples (SQL, `AS >`)** ou **aspas duplas (JSON, `AD >`)**, com escape seguro e botão secundário para copiar no formato oposto.
 - **Arquitetura extensível:** novos comandos rápidos podem ser adicionados sem poluir o launcher principal.
 
 ---

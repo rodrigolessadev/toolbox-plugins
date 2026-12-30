@@ -47,6 +47,8 @@
               <code>MA &gt; texto</code>
               <code>MI &gt; TEXTO</code>
               <code>PRI &gt; joão da silva</code>
+              <code>AS &gt; lista</code>
+              <code>AD &gt; lista</code>
             </div>
           </div>
         </div>
@@ -65,12 +67,12 @@
         </div>
 
         <form id="chatForm" class="composer">
-          <input
+          <textarea
             id="chatInput"
-            type="text"
-            placeholder="Digite um comando e pressione Enter..."
+            rows="1"
+            placeholder="Digite um comando (Enter envia, Shift+Enter quebra linha)..."
             autocomplete="off"
-          >
+          ></textarea>
           <button id="btnSend" class="btn btn-primary" type="submit">
             <span data-icon="send"></span> Enviar
           </button>

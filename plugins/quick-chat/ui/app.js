@@ -57,7 +57,8 @@
     card.appendChild(title);
 
     const body = document.createElement("div");
-    body.className = res.success ? "msg-result" : "msg-note";
+    const isMonoResult = res.success && (res.command_id === "quote_single" || res.command_id === "quote_double");
+    body.className = res.success ? (isMonoResult ? "msg-result is-mono" : "msg-result") : "msg-note";
     body.textContent = res.success ? res.result : (res.error || "Não foi possível processar.");
     card.appendChild(body);
 
@@ -118,6 +119,12 @@
     input.value = out;
   }
 
+  function autoResizeChatInput(textarea) {
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 160)}px`;
+  }
+
   function handleCommandClick(cmd) {
     if (cmd.action_type === "instant") {
       submitCommand(cmd.template);
@@ -130,6 +137,7 @@
     }
     const input = $("chatInput");
     input.value = cmd.template;
+    autoResizeChatInput(input);
     input.focus();
     const len = input.value.length;
     input.setSelectionRange(len, len);
@@ -214,12 +222,22 @@
 
     $("commandFilter").addEventListener("input", (e) => renderCommands(e.target.value));
 
+    const chatInput = $("chatInput");
+    chatInput.addEventListener("input", () => autoResizeChatInput(chatInput));
+    chatInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        $("chatForm").requestSubmit();
+      }
+    });
+
     $("chatForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const input = $("chatInput");
       const val = input.value;
       if (!val.trim()) return;
       input.value = "";
+      autoResizeChatInput(input);
       await submitCommand(val);
     });
 
