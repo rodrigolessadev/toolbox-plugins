@@ -445,9 +445,11 @@ def test_dev_senior_catalog_allowlist_html_parse_cache_and_fallback():
         calls.append(url)
         if url == "https://dev.senior.com.br/apis_privadas/":
             return (
-                '<a href="/apis_privadas/hcm/">Gestão de Pessoas (HCM)</a>'
-                '<a href="/apis_privadas/agro/">Agro</a>'
-                '<a href="https://evil.example/apis_privadas/hack/">Evil</a>'
+                '<nav><a href="/apis_privadas/menu_ignorado/">Menu</a></nav>'
+                '<ul class="kbse"><li class="cat inner"><a href="/apis_privadas/ignorado_kbse/">Cat</a></li></ul>'
+                '<h5><a href="/apis_privadas/hcm/">Gestão de Pessoas (HCM)</a></h5>'
+                '<h5><a href="/apis_privadas/agro/">Agro</a></h5>'
+                '<h5><a href="https://evil.example/apis_privadas/hack/">Evil</a></h5>'
             )
         if url == "https://dev.senior.com.br/apis_privadas/hcm/":
             return (
@@ -738,6 +740,58 @@ def test_issue_408_ui_contracts():
     assert 'id="timeout-select"' in html
     assert "function extractPathParamsLocal(" in js
     assert "function addRequestTab(" in js
+
+
+# ─────────────────────── Issue #423: Filtro <h5>, kbse e feedback Endpoints ───────────────────────
+
+def test_issue_423_products_h5_categories_kbse_and_spec_extraction():
+    domain.clear_dev_senior_cache()
+
+    def fake_fetch(url: str) -> str:
+        if url == "https://dev.senior.com.br/apis_privadas/":
+            return (
+                '<header><a href="/apis_privadas/nav/">Nav</a></header>'
+                '<ul class="kbse"><li class="cat inner"><a href="/apis_privadas/cat_ignorado/">Cat</a></li></ul>'
+                '<h5><a href="https://dev.senior.com.br/apis_privadas/hcm/">Gestão de Pessoas (hcm)</a></h5>'
+                '<h5><a href="/apis_privadas/erp/">ERP</a></h5>'
+            )
+        if url == "https://dev.senior.com.br/apis_privadas/hcm/":
+            return (
+                '<nav><a href="/api_privada/menu_extra/">Extra</a></nav>'
+                '<ul class="kbse">'
+                '  <li class="cat inner"><a href="https://dev.senior.com.br/api_privada/hcm_analytics/">analytics</a></li>'
+                '  <li class="cat inner"><a href="https://dev.senior.com.br/api_privada/hcm_payroll/">payroll</a></li>'
+                '</ul>'
+            )
+        raise RuntimeError(f"404 {url}")
+
+    prods = domain.fetch_senior_products(fetch_fn=fake_fetch)
+    assert prods["success"] is True
+    assert [p["id"] for p in prods["products"]] == ["erp", "hcm"]
+
+    cats = domain.fetch_senior_categories("hcm", fetch_fn=fake_fetch)
+    assert cats["success"] is True
+    assert [c["id"] for c in cats["categories"]] == ["hcm_analytics", "hcm_payroll"]
+
+    # _extract_spec_urls_from_html aceita href, spec-url, data-url e script inline; bloqueia host externo
+    html_spec = (
+        '<a href="/api_privada/hcm_analytics/a.yaml">A</a>'
+        '<redoc spec-url="https://dev.senior.com.br/api_privada/hcm_analytics/b.json"></redoc>'
+        '<div data-url="https://dev.senior.com.br/api_privada/hcm_analytics/c.yml"></div>'
+        '<script>SwaggerUIBundle({ url: "https://dev.senior.com.br/api_privada/hcm_analytics/d.json" });</script>'
+        '<script>SwaggerUIBundle({ url: "https://evil.example/spec.yaml" });</script>'
+    )
+    urls = domain._extract_spec_urls_from_html(html_spec, "https://dev.senior.com.br/api_privada/hcm_analytics/")
+    assert urls == [
+        "https://dev.senior.com.br/api_privada/hcm_analytics/a.yaml",
+        "https://dev.senior.com.br/api_privada/hcm_analytics/b.json",
+        "https://dev.senior.com.br/api_privada/hcm_analytics/c.yml",
+        "https://dev.senior.com.br/api_privada/hcm_analytics/d.json",
+    ]
+
+    js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "function renderEndpointsStatus(" in js
+    assert "renderEndpointsStatus(errMsg, true, true);" in js
 
 
 

@@ -939,6 +939,30 @@
     return row;
   }
 
+  function renderEndpointsStatus(message, isError = false, showImportHint = false) {
+    const container = $('endpoints-list');
+    if (!container) return;
+    container.textContent = '';
+    const box = document.createElement('div');
+    box.className = isError ? 'empty-cell error-hint' : 'empty-cell';
+    const textEl = document.createElement('div');
+    textEl.textContent = String(message || '');
+    box.appendChild(textEl);
+    if (showImportHint) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-tonal btn-sm';
+      btn.style.marginTop = '8px';
+      btn.textContent = 'Importar OpenAPI local (.json/.yaml)';
+      btn.addEventListener('click', () => {
+        activateTabGroup('req-tab', 'rules', 'req-tab-');
+        $('btn-import-openapi')?.click();
+      });
+      box.appendChild(btn);
+    }
+    container.appendChild(box);
+  }
+
   function renderEndpointsList() {
     const container = $('endpoints-list');
     const countBadge = $('endpoints-count');
@@ -1768,15 +1792,27 @@
       if (!bridge || !prodId || !catId) return;
 
       $('senior-category-select').disabled = true;
-      setCatalogStatus(`Baixando spec OpenAPI de ${prodId}/${catId}...`);
+      const loadingMsg = `Baixando spec OpenAPI de ${prodId}/${catId}...`;
+      setCatalogStatus(loadingMsg);
+      renderEndpointsStatus(loadingMsg, false, false);
       try {
         const res = await bridge.fetch_senior_category_spec(prodId, catId);
         if (!res || !res.success) {
-          setCatalogStatus((res && res.error) || 'Spec não encontrado para esta categoria.');
+          const errMsg = (res && res.error) || 'Spec não encontrado para esta categoria.';
+          setCatalogStatus(errMsg);
+          renderEndpointsStatus(errMsg, true, true);
           return;
         }
-        populateEndpoints(res.endpoints || [], res.security_schemes || []);
-        setCatalogStatus(`${res.title}: ${(res.endpoints || []).length} endpoint(s)${res.cached ? ' (cache)' : ''}.`);
+        const endpoints = res.endpoints || [];
+        populateEndpoints(endpoints, res.security_schemes || []);
+        if (!endpoints.length) {
+          renderEndpointsStatus(
+            `Spec carregado (${res.title}), mas nenhum endpoint foi listado.`,
+            false,
+            true,
+          );
+        }
+        setCatalogStatus(`${res.title}: ${endpoints.length} endpoint(s)${res.cached ? ' (cache)' : ''}.`);
       } finally {
         $('senior-category-select').disabled = false;
       }
