@@ -211,7 +211,7 @@
       "command": "senior-api-client",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/senior-api-client-1.0.1/senior-api-client.zip",
-      "sha256": "7c886aa50c5a25a405fdf732c4a59bd81c672829ceb294cc2235b83a724169b9",
+      "sha256": "4a738ba4f28527b2067aeacfdea8e4a0fcf7d108f5ae72ff49fdd3aa390f967f",
       "min_toolbox_version": "1.39.0",
       "theme_version": "material-3",
       "updated_at": "2026-12-30"
