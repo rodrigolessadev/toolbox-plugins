@@ -194,7 +194,7 @@
     {
       "id": "senior-api-client",
       "name": "Senior X API Client",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Cliente de APIs especializado em Senior X Bridge e JobConvo API v2 com login Bearer em memória, OpenAPI/Swagger e diagnóstico de genericError.",
       "author": "Rodrigo Lessa",
       "language": "python",
@@ -210,7 +210,7 @@
       "icon": "send",
       "command": "senior-api-client",
       "entry": "main.py",
-      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/senior-api-client-1.0.0/senior-api-client.zip",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/senior-api-client-1.0.1/senior-api-client.zip",
       "sha256": "7c886aa50c5a25a405fdf732c4a59bd81c672829ceb294cc2235b83a724169b9",
       "min_toolbox_version": "1.39.0",
       "theme_version": "material-3",
