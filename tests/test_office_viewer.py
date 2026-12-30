@@ -375,3 +375,123 @@ console.log(JSON.stringify(out));
     tab = res["session"]["tabs"][0]
     for k in ("base64", "text", "rows", "html", "content"):
         assert k not in tab
+
+
+def test_issue_387_unified_zoom_and_ctrl_scroll():
+    """Issue #387: valida Zoom unificado na barra de status (docs + planilhas), Ctrl+Scroll e sessão."""
+    ui_dir = ROOT / "plugins" / "office-viewer" / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    # 1. Controle movido de #docToolbar para <footer id="statusBar">
+    doc_toolbar_start = html.index('id="docToolbar"')
+    doc_toolbar_end = html.index("<!-- Main Workspace -->")
+    doc_toolbar_html = html[doc_toolbar_start:doc_toolbar_end]
+    assert 'id="btnZoomOut"' not in doc_toolbar_html
+    assert 'id="btnZoomReset"' not in doc_toolbar_html
+    assert 'id="btnZoomIn"' not in doc_toolbar_html
+
+    status_start = html.index('id="statusBar"')
+    status_html = html[status_start:]
+    for snippet in (
+        'id="zoomControlWidget"',
+        'id="btnZoomOut"',
+        'id="btnZoomReset"',
+        'id="btnZoomIn"',
+    ):
+        assert snippet in status_html, f"Snippet ausente na barra de status: {snippet}"
+
+    # 2. CSS de planilha e listener wheel non-passive
+    assert "--sheet-zoom-factor: 1;" in css
+    assert "calc(12.5px * var(--sheet-zoom-factor, 1))" in css
+    assert 'els.docPaper.style.zoom = `${z}%`;' in app_js
+    assert "{ passive: false }" in app_js
+    assert "ev.preventDefault()" in app_js
+
+    # 3. Helpers puros + applyZoom (docs, planilhas e sem aba) via Node.js
+    app_js_path = (ui_dir / "app.js").resolve()
+    script = f"""
+const assert = require('assert');
+const fs = require('fs');
+const h = require({json.dumps(str(app_js_path))});
+
+assert.strictEqual(h.clampZoom(10), 60);
+assert.strictEqual(h.clampZoom(999), 200);
+assert.strictEqual(h.clampZoom('abc'), 100);
+assert.strictEqual(h.clampZoom(130), 130);
+
+const sess = h.buildSessionPayload([
+  {{ id: 's1', path: '/tmp/p.xlsx', filename: 'p.xlsx', type: 'xlsx', zoom: 140 }},
+  {{ id: 'd1', path: '/tmp/a.docx', filename: 'a.docx', type: 'docx', zoom: 80 }},
+], 's1', 'dark');
+assert.strictEqual(sess.tabs[0].zoom, 140);
+assert.strictEqual(sess.tabs[1].zoom, 80);
+
+const src = fs.readFileSync({json.dumps(str(app_js_path))}, 'utf8');
+const s = src.indexOf('function isSpreadsheetType(type)');
+const e = src.indexOf('function clearDocHighlights()', s);
+if (s < 0 || e < 0) throw new Error('Bloco applyZoom nao encontrado');
+
+const ZOOM_MIN = 60, ZOOM_MAX = 200, ZOOM_STEP = 10;
+const clampZoom = h.clampZoom;
+let activeTab = null;
+let savedCount = 0;
+const cssVars = {{}};
+const makeEl = () => ({{
+  textContent: '',
+  disabled: false,
+  style: {{ zoom: '' }},
+  classList: {{
+    _s: new Set(),
+    add(c) {{ this._s.add(c); }},
+    remove(c) {{ this._s.delete(c); }},
+    contains(c) {{ return this._s.has(c); }},
+  }},
+}});
+const els = {{
+  zoomControlWidget: makeEl(),
+  btnZoomOut: makeEl(),
+  btnZoomReset: makeEl(),
+  btnZoomIn: makeEl(),
+  docPaper: makeEl(),
+}};
+const mockDocument = {{
+  documentElement: {{ style: {{ setProperty(k, v) {{ cssVars[k] = v; }} }} }},
+}};
+function getActiveTab() {{ return activeTab; }}
+function schedulePersistSession() {{ savedCount += 1; }}
+
+(function(document) {{
+  eval(src.slice(s, e));
+  // Sem aba -> oculta e desabilita controle
+  assert.strictEqual(applyZoom(null), null);
+  assert.strictEqual(els.zoomControlWidget.classList.contains('hidden'), true);
+  assert.strictEqual(els.btnZoomIn.disabled, true);
+
+  // Planilha -> usa --sheet-zoom-factor
+  activeTab = {{ type: 'xlsx', zoom: 100 }};
+  assert.strictEqual(adjustZoom(10), 110);
+  assert.strictEqual(cssVars['--sheet-zoom-factor'], '1.1');
+  assert.strictEqual(els.btnZoomReset.textContent, '110%');
+  assert.strictEqual(els.zoomControlWidget.classList.contains('hidden'), false);
+  assert.ok(savedCount >= 1);
+  assert.strictEqual(adjustZoom(500), 200);
+  assert.strictEqual(els.btnZoomIn.disabled, true);
+  assert.strictEqual(adjustZoom(-500), 60);
+  assert.strictEqual(els.btnZoomOut.disabled, true);
+  assert.strictEqual(resetZoom(), 100);
+  assert.strictEqual(cssVars['--sheet-zoom-factor'], '1');
+
+  // Documento -> mantém els.docPaper.style.zoom
+  activeTab = {{ type: 'docx', zoom: 100 }};
+  assert.strictEqual(adjustZoom(20), 120);
+  assert.strictEqual(els.docPaper.style.zoom, '120%');
+  assert.strictEqual(els.btnZoomReset.textContent, '120%');
+}})(mockDocument);
+
+console.log(JSON.stringify({{ ok: true }}));
+"""
+    res = _run_node_json(script)
+    assert res["ok"] is True
+
