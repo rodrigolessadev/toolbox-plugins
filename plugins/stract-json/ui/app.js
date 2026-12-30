@@ -866,6 +866,7 @@
     folderName: 'Explorador',
     jsonOnly: false,
     jsonOnlyUserSet: false,
+    zoomPercent: 100,
     isExplorerCollapsed: false,
     isOutlineCollapsed: false,
     isSidebarVisible: true,
@@ -920,6 +921,7 @@
       'mediaMissingOfficeMsg', 'btnOpenMissingExternal', 'mediaErrorCard', 'mediaErrorMsg',
       'btnOpenErrorExternal',
       'statJsonStatus', 'statCursor', 'statLines', 'statChars', 'statTabInfo',
+      'zoomControlWidget', 'btnZoomOut', 'btnZoomReset', 'btnZoomIn',
       'dropOverlay', 'tabContextMenu', 'explorerContextMenu', 'explorerCtxManageSection',
       'modalCloseConfirm', 'modalCloseText', 'btnCloseCancel', 'btnCloseDiscard', 'btnCloseSave',
       'modalExplorerCreate', 'modalCreateTitle', 'modalCreateLabel', 'explorerCreateInput',
@@ -1621,6 +1623,98 @@
     }
     if (els.btnMediaZoomReset) els.btnMediaZoomReset.textContent = `${zoom}%`;
     if (els.btnMediaImageFit) els.btnMediaImageFit.classList.toggle('active', Boolean(tab.imageFit));
+    syncZoomControlUi(tab);
+  }
+
+  const TEXT_ZOOM_RANGE = { mode: 'text', min: 60, max: 200, step: 10 };
+  const IMAGE_ZOOM_RANGE = { mode: 'image', min: 20, max: 400, step: 20 };
+
+  function getActiveZoomRange(tab = getActiveTab()) {
+    if (tab && String(tab.fileType || '').toLowerCase() === 'pdf') {
+      return { mode: 'pdf', disabled: true, min: 100, max: 100, step: 0 };
+    }
+    if (tab && String(tab.fileType || '').toLowerCase() === 'image') {
+      return IMAGE_ZOOM_RANGE;
+    }
+    return TEXT_ZOOM_RANGE;
+  }
+
+  function clampZoomValue(value, range) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return 100;
+    return Math.min(range.max, Math.max(range.min, Math.round(numeric)));
+  }
+
+  function applyTextZoomFactor(percent) {
+    const safe = clampZoomValue(percent, TEXT_ZOOM_RANGE);
+    state.zoomPercent = safe;
+    if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style) {
+      document.documentElement.style.setProperty('--zoom-factor', String(safe / 100));
+    }
+    if (state.cmEditor && state.cmEditor.view && typeof state.cmEditor.view.requestMeasure === 'function') {
+      try {
+        state.cmEditor.view.requestMeasure();
+      } catch (_) {
+        // ignora caso a view esteja em teardown
+      }
+    }
+    return safe;
+  }
+
+  function syncZoomControlUi(tab = getActiveTab()) {
+    if (!els.zoomControlWidget) return;
+    const range = getActiveZoomRange(tab);
+    if (range.disabled) {
+      els.zoomControlWidget.classList.add('hidden');
+      if (els.btnZoomOut) els.btnZoomOut.disabled = true;
+      if (els.btnZoomReset) els.btnZoomReset.disabled = true;
+      if (els.btnZoomIn) els.btnZoomIn.disabled = true;
+      return;
+    }
+    els.zoomControlWidget.classList.remove('hidden');
+    const current = range.mode === 'image'
+      ? clampZoomValue(tab ? tab.imageZoom : 100, range)
+      : clampZoomValue(state.zoomPercent, range);
+    if (els.btnZoomReset) {
+      els.btnZoomReset.disabled = false;
+      els.btnZoomReset.textContent = `${current}%`;
+    }
+    if (els.btnZoomOut) els.btnZoomOut.disabled = current <= range.min;
+    if (els.btnZoomIn) els.btnZoomIn.disabled = current >= range.max;
+  }
+
+  function applyZoom(value, tab = getActiveTab()) {
+    const range = getActiveZoomRange(tab);
+    if (range.disabled) {
+      syncZoomControlUi(tab);
+      return null;
+    }
+    const next = clampZoomValue(value, range);
+    if (range.mode === 'image' && tab) {
+      tab.imageFit = false;
+      tab.imageZoom = next;
+      applyMediaImageZoomUi(tab);
+      return next;
+    }
+    applyTextZoomFactor(next);
+    syncZoomControlUi(tab);
+    scheduleSessionSave();
+    return next;
+  }
+
+  function adjustZoom(direction) {
+    const tab = getActiveTab();
+    const range = getActiveZoomRange(tab);
+    if (range.disabled) return null;
+    const dir = Number(direction) < 0 ? -1 : 1;
+    const current = range.mode === 'image'
+      ? clampZoomValue(tab ? tab.imageZoom : 100, range)
+      : clampZoomValue(state.zoomPercent, range);
+    return applyZoom(current + dir * range.step, tab);
+  }
+
+  function resetZoom() {
+    return applyZoom(100, getActiveTab());
   }
 
   function renderMediaSpreadsheet(tab) {
@@ -1997,6 +2091,7 @@
       renderTabs();
       renderExplorerTree();
       updateWindowTitle();
+      syncZoomControlUi(next);
       if (next.needsHydration && !next.loadingPreview && next.filePath) {
         hydrateReadOnlyTab(next);
       }
@@ -2017,6 +2112,7 @@
     renderTabs();
     renderExplorerTree();
     updateWindowTitle();
+    syncZoomControlUi(next);
     scheduleSessionSave();
   }
 
@@ -2153,6 +2249,7 @@
       isSidebarVisible: state.isSidebarVisible,
       jsonOnly: state.jsonOnly,
       jsonOnlyUserSet: state.jsonOnlyUserSet,
+      zoomPercent: clampZoomValue(state.zoomPercent, TEXT_ZOOM_RANGE),
       tabs: sessionTabs,
     };
     try {
@@ -2200,6 +2297,9 @@
         if (d.editorTheme) state.editorTheme = d.editorTheme;
         if (typeof d.sidebarWidth === 'number') state.sidebarWidth = Math.max(160, Math.min(480, d.sidebarWidth));
         if (typeof d.sidebarSplitRatio === 'number') state.editorSplitPercent = Math.max(20, Math.min(80, d.sidebarSplitRatio));
+        if (typeof d.zoomPercent === 'number' && !isNaN(d.zoomPercent)) {
+          state.zoomPercent = clampZoomValue(d.zoomPercent, TEXT_ZOOM_RANGE);
+        }
         applyRestoredJsonOnlyPref(d);
         if (typeof d.isExplorerCollapsed === 'boolean') applyExplorerCollapsed(d.isExplorerCollapsed);
         if (typeof d.isOutlineCollapsed === 'boolean') applyOutlineCollapsed(d.isOutlineCollapsed);
@@ -3549,6 +3649,15 @@
       if (state.openedFolder) await refreshExplorer();
       scheduleSessionSave();
     });
+    if (els.btnZoomOut) {
+      els.btnZoomOut.addEventListener('click', () => adjustZoom(-1));
+    }
+    if (els.btnZoomReset) {
+      els.btnZoomReset.addEventListener('click', () => resetZoom());
+    }
+    if (els.btnZoomIn) {
+      els.btnZoomIn.addEventListener('click', () => adjustZoom(1));
+    }
     if (els.btnMediaZoomOut) {
       els.btnMediaZoomOut.addEventListener('click', () => {
         const t = getActiveTab();
@@ -3994,6 +4103,15 @@
       }
     });
 
+    window.addEventListener('wheel', (e) => {
+      if (!e || (!e.ctrlKey && !e.metaKey)) return;
+      const range = getActiveZoomRange(getActiveTab());
+      if (range.disabled) return;
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (!e.deltaY) return;
+      adjustZoom(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+
     window.addEventListener('beforeunload', () => {
       saveSessionNow();
     });
@@ -4025,6 +4143,8 @@
 
     await syncImportedThemesFromDisk();
     await restoreSessionAndInitialFile();
+    applyTextZoomFactor(state.zoomPercent);
+    syncZoomControlUi();
     applyEditorTheme(state.editorTheme, true);
     renderExplorerTree();
     logPluginEvent('INFO', 'stract-json.ui', 'Frontend inicializado.');
