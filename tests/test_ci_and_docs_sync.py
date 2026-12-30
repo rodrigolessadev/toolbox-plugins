@@ -621,8 +621,13 @@ def test_release_workflow_updates_catalog_sha256_safely():
     assert "[skip ci]" in rel_text
     assert "git pull --rebase origin main" in rel_text
 
+    assert "softprops/action-gh-release" not in rel_text
+    assert 'gh release create "$TAG_NAME"' in rel_text
+    assert 'gh release upload "$TAG_NAME" --repo "$GITHUB_REPOSITORY" --clobber' in rel_text
+    assert "gh release upload $env:TAG_NAME --repo $env:GITHUB_REPOSITORY --clobber" in rel_text
+
     uses_re = re.compile(r"uses:\s*([^\s#]+)")
     refs = uses_re.findall(rel_text)
-    assert len(refs) == 10
+    assert len(refs) == 8
     for ref in refs:
         assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"Action não pinada por SHA em release.yml: {ref}"
