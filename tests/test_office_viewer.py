@@ -57,7 +57,8 @@ def _run_node_json(script: str):
 def test_manifest_catalog_and_zero_extra_python_deps():
     manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
     assert manifest["name"] == "Visualizador de Documentos"
-    assert manifest["version"] == "1.0.0"
+    expected_version = manifest["version"]
+    assert len(expected_version.split(".")) == 3 and all(p.isdigit() for p in expected_version.split("."))
     assert manifest["entry"] == "main.py"
     assert manifest["icon"] == "file-spreadsheet"
     assert manifest["theme_version"] == "material-3"
@@ -65,9 +66,9 @@ def test_manifest_catalog_and_zero_extra_python_deps():
     catalog = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
     entries = [p for p in catalog["plugins"] if p["id"] == "office-viewer"]
     assert len(entries) == 1
-    assert entries[0]["version"] == "1.0.0"
+    assert entries[0]["version"] == expected_version
     assert entries[0]["icon"] == "file-spreadsheet"
-    assert entries[0]["download_url"].endswith("/office-viewer-1.0.0/office-viewer.zip")
+    assert entries[0]["download_url"].endswith(f"/office-viewer-{expected_version}/office-viewer.zip")
 
     reqs = (ROOT / "requirements.txt").read_text(encoding="utf-8").lower()
     for forbidden in ("openpyxl", "xlrd", "pandas", "python-docx", "olefile"):
@@ -281,8 +282,9 @@ def test_main_api_wrapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(domain, "get_session_dir", lambda: tmp_path / "sess")
 
     api = plugin_main.OfficeViewerApi(initial_file=str(sample))
+    manifest_ver = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))["version"]
     ver = api.get_plugin_version()
-    assert ver == {"success": True, "version": "1.0.0"}
+    assert ver == {"success": True, "version": manifest_ver}
 
     init = api.get_initial_file()
     assert init["success"] is True and init["type"] == "csv"
@@ -297,10 +299,11 @@ def test_main_api_wrapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_index_html_offline_cache_busting_and_icons():
     html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-    assert 'href="toolbox-theme.css?v=1.0.0"' in html
-    assert 'href="style.css?v=1.0.0"' in html
-    assert 'src="icons.js?v=1.0.0"' in html
-    assert 'src="app.js?v=1.0.0"' in html
+    manifest_ver = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))["version"]
+    assert f'href="toolbox-theme.css?v={manifest_ver}"' in html
+    assert f'href="style.css?v={manifest_ver}"' in html
+    assert f'src="icons.js?v={manifest_ver}"' in html
+    assert f'src="app.js?v={manifest_ver}"' in html
     assert 'src="vendor/xlsx.full.min.js"' in html
     assert 'src="vendor/mammoth.browser.min.js"' in html
 
