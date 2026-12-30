@@ -45,15 +45,15 @@ function inlineMarkdown(text) {
   s = s.replace(/~~((?:\\.|(?!~~).)+?)~~/g, '<del>$1</del>');
   s = s.replace(/^\[x\]\s*/i, '<input type="checkbox" checked disabled class="tb-checkbox" /> ');
   s = s.replace(/^\[ \]\s*/, '<input type="checkbox" disabled class="tb-checkbox" /> ');
-  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, txt, url) => {
-    const trimmedUrl = url.trim();
-    if (/^(javascript|vbscript|data\s*:)/i.test(trimmedUrl)) return txt;
-    return `<a href="${trimmedUrl}" target="_blank" rel="noopener noreferrer" class="tb-link">${txt}</a>`;
-  });
   s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (match, alt, url) => {
     const trimmedUrl = url.trim();
     if (/^(javascript|vbscript|data\s*:)/i.test(trimmedUrl)) return '';
     return `<img src="${trimmedUrl}" alt="${alt}" class="tb-img" loading="lazy" />`;
+  });
+  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, txt, url) => {
+    const trimmedUrl = url.trim();
+    if (/^(javascript|vbscript|data\s*:)/i.test(trimmedUrl)) return txt;
+    return `<a href="${trimmedUrl}" target="_blank" rel="noopener noreferrer" class="tb-link">${txt}</a>`;
   });
   return s;
 }

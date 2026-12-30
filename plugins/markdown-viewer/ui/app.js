@@ -5717,7 +5717,7 @@ const PREVIEW_DROP_TAGS = new Set([
 ]);
 const PREVIEW_ALLOWED_ATTRS = {
   a: new Set(['href', 'title']),
-  img: new Set(['src', 'alt', 'title', 'width', 'height']),
+  img: new Set(['src', 'data-local-src', 'alt', 'title', 'width', 'height']),
   th: new Set(['colspan', 'rowspan']),
   td: new Set(['colspan', 'rowspan']),
   ol: new Set(['start']),
@@ -5786,6 +5786,24 @@ function isSafePreviewHref(url) {
   return compact.startsWith('http:') || compact.startsWith('https:') || compact.startsWith('mailto:');
 }
 
+function isSafeLocalImgSrc(url) {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return false;
+  const compact = trimmed.replace(/[\x00-\x20]+/g, '').toLowerCase();
+  if (
+    compact.startsWith('//') ||
+    compact.startsWith('javascript:') ||
+    compact.startsWith('vbscript:') ||
+    compact.startsWith('data:') ||
+    compact.startsWith('http:') ||
+    compact.startsWith('https:') ||
+    compact.startsWith('ftp:')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function sanitizePreviewHtml(rawHtml) {
   if (!rawHtml || typeof rawHtml !== 'string') return '';
   let input = rawHtml.replace(/<!--[\s\S]*?-->/g, '');
@@ -5815,8 +5833,21 @@ function sanitizePreviewHtml(rawHtml) {
           safeAttrs.push(`href="${escapePreviewAttr(rawVal)}"`);
           if (!rawVal.trim().startsWith('#')) safeAttrs.push('rel="noopener noreferrer"');
         } else if (attrName === 'src') {
-          if (!PREVIEW_SAFE_IMG_DATA_RE.test(rawVal.trim())) continue;
-          safeAttrs.push(`src="${escapePreviewAttr(rawVal.trim())}"`);
+          const trimmedSrc = rawVal.trim();
+          if (PREVIEW_SAFE_IMG_DATA_RE.test(trimmedSrc)) {
+            safeAttrs.push(`src="${escapePreviewAttr(trimmedSrc)}"`);
+          } else if (tag === 'img' && isSafeLocalImgSrc(trimmedSrc)) {
+            safeAttrs.push(`data-local-src="${escapePreviewAttr(trimmedSrc)}"`);
+          } else {
+            continue;
+          }
+        } else if (attrName === 'data-local-src') {
+          const trimmedLocal = rawVal.trim();
+          if (tag === 'img' && isSafeLocalImgSrc(trimmedLocal)) {
+            safeAttrs.push(`data-local-src="${escapePreviewAttr(trimmedLocal)}"`);
+          } else {
+            continue;
+          }
         } else if (attrName === 'colspan' || attrName === 'rowspan' || attrName === 'start' || attrName === 'width' || attrName === 'height') {
           const num = parseInt(rawVal, 10);
           if (!Number.isFinite(num) || num < 0) continue;
@@ -5857,8 +5888,19 @@ function sanitizePreviewDom(rootEl) {
         el.removeAttribute(attr.name);
       } else if (name === 'href' && !isSafePreviewHref(attr.value)) {
         el.removeAttribute(attr.name);
-      } else if (name === 'src' && !PREVIEW_SAFE_IMG_DATA_RE.test(String(attr.value || '').trim())) {
-        el.removeAttribute(attr.name);
+      } else if (name === 'src') {
+        const trimmedSrc = String(attr.value || '').trim();
+        if (!PREVIEW_SAFE_IMG_DATA_RE.test(trimmedSrc)) {
+          if (tag === 'img' && isSafeLocalImgSrc(trimmedSrc)) {
+            el.setAttribute('data-local-src', trimmedSrc);
+          }
+          el.removeAttribute(attr.name);
+        }
+      } else if (name === 'data-local-src') {
+        const trimmedLocal = String(attr.value || '').trim();
+        if (tag !== 'img' || !isSafeLocalImgSrc(trimmedLocal)) {
+          el.removeAttribute(attr.name);
+        }
       }
     }
   }
@@ -6745,7 +6787,7 @@ async function resolvePreviewImages(previewEl, mdPath) {
 
   const basePath = String(mdPath || '');
   await Promise.all(imgs.map(async (img) => {
-    const rawSrc = String(img.getAttribute('src') || '').trim();
+    const rawSrc = String(img.getAttribute('data-local-src') || img.getAttribute('src') || '').trim();
     if (!rawSrc) return;
     if (/^(?:https?:\/\/|data:image\/)/i.test(rawSrc)) return;
 
@@ -6754,6 +6796,7 @@ async function resolvePreviewImages(previewEl, mdPath) {
       const cached = _previewImageCache.get(cacheKey);
       if (cached && PREVIEW_SAFE_IMG_DATA_RE.test(cached)) {
         img.src = cached;
+        img.removeAttribute('data-local-src');
         img.classList.remove('md-img-missing');
         return;
       }
@@ -6764,6 +6807,7 @@ async function resolvePreviewImages(previewEl, mdPath) {
       if (res && res.success && res.data_url && PREVIEW_SAFE_IMG_DATA_RE.test(res.data_url)) {
         _previewImageCache.set(cacheKey, res.data_url);
         img.src = res.data_url;
+        img.removeAttribute('data-local-src');
         img.classList.remove('md-img-missing');
       } else {
         img.classList.add('md-img-missing');
