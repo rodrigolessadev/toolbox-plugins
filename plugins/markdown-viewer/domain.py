@@ -12,6 +12,7 @@ import webbrowser
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional, Any, Dict
+from urllib.parse import quote
 
 
 def read_markdown_file(file_path: str) -> dict:
@@ -1352,6 +1353,11 @@ def _sanitize_image_filename(filename: str) -> str:
     return f"{safe_stem}{ext}"
 
 
+def _encode_markdown_path(posix_path: str) -> str:
+    """Percent-codifica cada segmento de caminho relativo POSIX para uso seguro em `![alt](path)`."""
+    return "/".join(quote(seg, safe="-_.~") for seg in posix_path.split("/"))
+
+
 def prepare_image_for_markdown(image_path: str, md_path: str = "") -> dict:
     """Prepara imagem selecionada para inserção Markdown.
 
@@ -1386,12 +1392,12 @@ def prepare_image_for_markdown(image_path: str, md_path: str = "") -> dict:
     md_dir = md_file.parent
     src_resolved = src.resolve()
 
-    # Caso 1: imagem já dentro da pasta (ou subpasta) do .md -> relativo direto POSIX
+    # Caso 1: imagem já dentro da pasta (ou subpasta) do .md -> relativo direto POSIX codificado
     try:
         rel = src_resolved.relative_to(md_dir)
         return {
             "success": True,
-            "markdown_path": rel.as_posix(),
+            "markdown_path": _encode_markdown_path(rel.as_posix()),
             "alt_text": alt_text,
             "copied": False,
             "file_path": str(src_resolved),
@@ -1424,7 +1430,7 @@ def prepare_image_for_markdown(image_path: str, md_path: str = "") -> dict:
         rel_dest = dest.relative_to(md_dir)
         return {
             "success": True,
-            "markdown_path": rel_dest.as_posix(),
+            "markdown_path": _encode_markdown_path(rel_dest.as_posix()),
             "alt_text": alt_text,
             "copied": True,
             "file_path": str(dest),
