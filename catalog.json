@@ -159,7 +159,7 @@
       "command": "quick-chat",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/quick-chat-1.1.0/quick-chat.zip",
-      "sha256": "b5e66e3de4f7fe3c9ecf3a51881868a617ac20a343a8c7a952de566359f1b442",
+      "sha256": "92c8a199d2ba3ed6569daf1d4276dd2530d3381c854c3a834d5700a075c7c0f1",
       "min_toolbox_version": "1.22.3",
       "theme_version": "material-3",
       "updated_at": "2026-12-30"
