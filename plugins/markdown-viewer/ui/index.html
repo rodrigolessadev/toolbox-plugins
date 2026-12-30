@@ -719,6 +719,12 @@
         <span id="watchStatus">Sincronização em tempo real ativa</span>
         <span>•</span>
         <span class="badge badge-muted">UTF-8</span>
+        <span id="zoomControlSep">•</span>
+        <div id="zoomControlWidget" class="zoom-control-widget" role="group" aria-label="Controle de zoom">
+          <button type="button" id="btnZoomOut" class="zoom-btn" onclick="adjustZoom(-1)" title="Reduzir zoom (Ctrl + Scroll)" aria-label="Reduzir zoom">−</button>
+          <button type="button" id="btnZoomReset" class="zoom-btn zoom-value-btn" onclick="resetZoom()" title="Clique para resetar o zoom para 100%" aria-label="Resetar zoom para 100%">100%</button>
+          <button type="button" id="btnZoomIn" class="zoom-btn" onclick="adjustZoom(1)" title="Aumentar zoom (Ctrl + Scroll)" aria-label="Aumentar zoom">+</button>
+        </div>
       </div>
     </footer>
   </div>

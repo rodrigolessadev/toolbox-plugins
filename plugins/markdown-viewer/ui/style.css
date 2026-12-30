@@ -2421,3 +2421,92 @@ p code, li code {
   background: #b91c1c;
 }
 
+/* ─────────────────────── Zoom Unificado (#385) ─────────────────────── */
+
+:root {
+  --editor-zoom-factor: 1;
+}
+
+#codeMirrorHost .cm-editor .cm-scroller {
+  font-size: calc(13.5px * var(--editor-zoom-factor, 1)) !important;
+}
+
+.editor-textarea {
+  font-size: calc(13px * var(--editor-zoom-factor, 1));
+}
+
+.preview-content {
+  font-size: calc(14px * var(--editor-zoom-factor, 1));
+}
+
+.preview-content h1 {
+  font-size: calc(26px * var(--editor-zoom-factor, 1));
+}
+
+.preview-content h2 {
+  font-size: calc(20px * var(--editor-zoom-factor, 1));
+}
+
+.preview-content h3 {
+  font-size: calc(16px * var(--editor-zoom-factor, 1));
+}
+
+.media-sheet-table {
+  font-size: calc(12px * var(--editor-zoom-factor, 1));
+}
+
+.media-doc-paper {
+  font-size: calc(14px * var(--editor-zoom-factor, 1));
+}
+
+.media-doc-paper pre.doc-legacy-text {
+  font-size: calc(13px * var(--editor-zoom-factor, 1));
+}
+
+.zoom-control-widget {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-elev-1, var(--bg-surface));
+}
+
+.zoom-control-widget.hidden,
+#zoomControlSep.hidden {
+  display: none;
+}
+
+.zoom-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 7px;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.zoom-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.zoom-value-btn {
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  color: var(--fg);
+  font-weight: 500;
+}
+

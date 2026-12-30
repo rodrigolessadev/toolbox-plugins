@@ -19,6 +19,7 @@ let globalState = {
   sidebarSplitRatio: 0.45,
   isExplorerCollapsed: false,
   explorerMdOnly: true,
+  zoomPercent: 100,
 };
 
 let isSyncingScroll = false;
@@ -908,6 +909,8 @@ async function init() {
 
   applySidebarSplitRatio(globalState.sidebarSplitRatio);
   updateViewMode(globalState.viewMode || 'split');
+  applyTextZoomFactor(globalState.zoomPercent);
+  syncZoomControlUi();
   startFileWatcher();
 }
 
@@ -1022,6 +1025,7 @@ async function persistCurrentSession() {
       sidebarSplitRatio: globalState.sidebarSplitRatio || 0.45,
       isExplorerCollapsed: Boolean(globalState.isExplorerCollapsed),
       explorerMdOnly: Boolean(globalState.explorerMdOnly),
+      zoomPercent: clampZoomValue(globalState.zoomPercent, TEXT_ZOOM_RANGE),
       tabs: tabs.map(t => {
         if (isReadOnlyTab(t)) {
           return {
@@ -1156,6 +1160,9 @@ async function restoreSession() {
       }
       if (typeof data.explorerMdOnly === 'boolean') {
         globalState.explorerMdOnly = data.explorerMdOnly;
+      }
+      if (typeof data.zoomPercent === 'number' && !isNaN(data.zoomPercent)) {
+        globalState.zoomPercent = clampZoomValue(data.zoomPercent, TEXT_ZOOM_RANGE);
       }
       if (data.customEditorColors && typeof data.customEditorColors === 'object') {
         saveCustomEditorColors({ ...DRACULA_THEME_DEFAULTS, ...data.customEditorColors });
@@ -1341,6 +1348,7 @@ function activateTab(tabId) {
     updateTitle();
     updateStats();
     renderTabs();
+    syncZoomControlUi();
     if (globalState.openedFolder) renderFileTree();
     renderMediaPreviewTab(targetTab);
     if (targetTab.needsHydration && !targetTab.loadingPreview && targetTab.filePath) {
@@ -1356,6 +1364,7 @@ function activateTab(tabId) {
   }
 
   applyReadOnlyUiState(false);
+  syncZoomControlUi();
 
   // Carrega os dados da nova aba Markdown
   if (cmEditor) {
@@ -6062,6 +6071,121 @@ function applyMediaImageZoomUi(tab) {
   }
   if (resetBtn) resetBtn.textContent = `${zoom}%`;
   if (fitBtn) fitBtn.classList.toggle('is-active', Boolean(tab.imageFit));
+  syncZoomControlUi();
+}
+
+const TEXT_ZOOM_RANGE = { mode: 'text', min: 60, max: 200, step: 10 };
+const IMAGE_ZOOM_RANGE = { mode: 'image', min: 20, max: 400, step: 20 };
+
+function getActiveZoomRange(tab = getActiveTab()) {
+  if (tab && String(tab.fileType || '').toLowerCase() === 'pdf') {
+    return { mode: 'pdf', disabled: true, min: 100, max: 100, step: 0 };
+  }
+  if (tab && String(tab.fileType || '').toLowerCase() === 'image') {
+    return IMAGE_ZOOM_RANGE;
+  }
+  return TEXT_ZOOM_RANGE;
+}
+
+function clampZoomValue(value, range) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return 100;
+  return Math.min(range.max, Math.max(range.min, Math.round(numeric)));
+}
+
+function applyTextZoomFactor(percent) {
+  const safe = clampZoomValue(percent, TEXT_ZOOM_RANGE);
+  globalState.zoomPercent = safe;
+  if (typeof document !== 'undefined' && document.documentElement && document.documentElement.style) {
+    document.documentElement.style.setProperty('--editor-zoom-factor', String(safe / 100));
+  }
+  if (cmEditor && cmEditor.view && typeof cmEditor.view.requestMeasure === 'function') {
+    try {
+      cmEditor.view.requestMeasure();
+    } catch (_) {
+      // ignora caso a view esteja em teardown
+    }
+  }
+  return safe;
+}
+
+function syncZoomControlUi(tab = getActiveTab()) {
+  if (typeof document === 'undefined' || !document.getElementById) return;
+  const widget = document.getElementById('zoomControlWidget');
+  const sep = document.getElementById('zoomControlSep');
+  const btnOut = document.getElementById('btnZoomOut');
+  const btnReset = document.getElementById('btnZoomReset');
+  const btnIn = document.getElementById('btnZoomIn');
+  if (!widget) return;
+
+  const range = getActiveZoomRange(tab);
+  if (range.disabled) {
+    widget.classList.add('hidden');
+    if (sep) sep.classList.add('hidden');
+    if (btnOut) btnOut.disabled = true;
+    if (btnReset) btnReset.disabled = true;
+    if (btnIn) btnIn.disabled = true;
+    return;
+  }
+
+  widget.classList.remove('hidden');
+  if (sep) sep.classList.remove('hidden');
+
+  const current = range.mode === 'image'
+    ? clampZoomValue(tab ? tab.imageZoom : 100, range)
+    : clampZoomValue(globalState.zoomPercent, range);
+
+  if (btnReset) {
+    btnReset.disabled = false;
+    btnReset.textContent = `${current}%`;
+  }
+  if (btnOut) btnOut.disabled = current <= range.min;
+  if (btnIn) btnIn.disabled = current >= range.max;
+}
+
+function applyZoom(value, tab = getActiveTab()) {
+  const range = getActiveZoomRange(tab);
+  if (range.disabled) {
+    syncZoomControlUi(tab);
+    return null;
+  }
+  const next = clampZoomValue(value, range);
+  if (range.mode === 'image' && tab) {
+    tab.imageFit = false;
+    tab.imageZoom = next;
+    applyMediaImageZoomUi(tab);
+    return next;
+  }
+  applyTextZoomFactor(next);
+  syncZoomControlUi(tab);
+  scheduleSessionSave(300);
+  return next;
+}
+
+function adjustZoom(direction) {
+  const tab = getActiveTab();
+  const range = getActiveZoomRange(tab);
+  if (range.disabled) return null;
+  const dir = Number(direction) < 0 ? -1 : 1;
+  const current = range.mode === 'image'
+    ? clampZoomValue(tab ? tab.imageZoom : 100, range)
+    : clampZoomValue(globalState.zoomPercent, range);
+  return applyZoom(current + dir * range.step, tab);
+}
+
+function resetZoom() {
+  return applyZoom(100, getActiveTab());
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('wheel', (e) => {
+    if (!e || (!e.ctrlKey && !e.metaKey)) return;
+    const range = getActiveZoomRange(getActiveTab());
+    if (range.disabled) return;
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (!e.deltaY) return;
+    adjustZoom(e.deltaY < 0 ? 1 : -1);
+  }, { passive: false });
 }
 
 function adjustMediaImageZoom(delta) {
@@ -6223,6 +6347,10 @@ window.sanitizePreviewHtml = sanitizePreviewHtml;
 window.adjustMediaImageZoom = adjustMediaImageZoom;
 window.resetMediaImageZoom = resetMediaImageZoom;
 window.toggleMediaImageFit = toggleMediaImageFit;
+window.getActiveZoomRange = getActiveZoomRange;
+window.applyZoom = applyZoom;
+window.adjustZoom = adjustZoom;
+window.resetZoom = resetZoom;
 window.handleOpenPreviewExternal = handleOpenPreviewExternal;
 window.handleMediaCsvEncodingChange = handleMediaCsvEncodingChange;
 window.handleMediaSheetSearch = handleMediaSheetSearch;
