@@ -864,7 +864,7 @@
     openedFolder: null,
     folderTree: [],
     folderName: 'Explorador',
-    jsonOnly: true,
+    jsonOnly: false,
     isExplorerCollapsed: false,
     isOutlineCollapsed: false,
     isSidebarVisible: true,
@@ -1915,7 +1915,7 @@
 
   function updateWindowTitle() {
     const tab = getActiveTab();
-    const label = tab ? `${tab.dirty ? '● ' : ''}${tab.title} — Stract JSON` : 'Stract JSON';
+    const label = tab ? `${(!isReadOnlyTab(tab) && tab.dirty) ? '● ' : ''}${tab.title} — Stract JSON` : 'Stract JSON';
     document.title = label;
     if (els.editorActiveFileLabel) {
       els.editorActiveFileLabel.textContent = tab ? (tab.filePath || tab.title) : '';
@@ -2082,7 +2082,7 @@
   function requestCloseTabs(tabIds) {
     const ids = tabIds.filter((id) => state.tabs.some((t) => t.id === id));
     if (!ids.length) return;
-    const dirtyTabs = ids.map((id) => state.tabs.find((t) => t.id === id)).filter((t) => t && t.dirty);
+    const dirtyTabs = ids.map((id) => state.tabs.find((t) => t.id === id)).filter((t) => t && !isReadOnlyTab(t) && t.dirty);
     if (dirtyTabs.length === 0) {
       ids.forEach((id) => closeTabImmediate(id));
       return;
@@ -2178,10 +2178,10 @@
         if (typeof d.sidebarSplitRatio === 'number') state.editorSplitPercent = Math.max(20, Math.min(80, d.sidebarSplitRatio));
         if (typeof d.jsonOnly === 'boolean') {
           state.jsonOnly = d.jsonOnly;
-          if (els.btnToggleJsonOnly) {
-            els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
-            els.btnToggleJsonOnly.textContent = state.jsonOnly ? '.json' : 'Tudo';
-          }
+        }
+        if (els.btnToggleJsonOnly) {
+          els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
+          els.btnToggleJsonOnly.textContent = state.jsonOnly ? '.json' : 'Tudo';
         }
         if (typeof d.isExplorerCollapsed === 'boolean') applyExplorerCollapsed(d.isExplorerCollapsed);
         if (typeof d.isOutlineCollapsed === 'boolean') applyOutlineCollapsed(d.isOutlineCollapsed);
@@ -3773,7 +3773,7 @@
       for (const id of ids) {
         const tab = state.tabs.find((t) => t.id === id);
         if (!tab) continue;
-        if (tab.dirty) {
+        if (!isReadOnlyTab(tab) && tab.dirty) {
           const ok = await saveTab(tab, false);
           if (!ok) return;
         }

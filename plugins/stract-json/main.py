@@ -200,7 +200,7 @@ class StractJsonApi(BasePluginApi):
         return domain.get_file_info(path)
 
     # ── Explorador de Diretórios ──
-    def open_folder_dialog(self, json_only: bool = True) -> dict:
+    def open_folder_dialog(self, json_only: bool = False) -> dict:
         try:
             if not webview or not webview.windows:
                 return {"success": False, "error": "Janela principal não encontrada."}
@@ -213,7 +213,7 @@ class StractJsonApi(BasePluginApi):
         except Exception as exc:
             return {"success": False, "error": f"Erro ao abrir pasta: {exc}"}
 
-    def list_folder(self, path: str, json_only: bool = True) -> dict:
+    def list_folder(self, path: str, json_only: bool = False) -> dict:
         return domain.list_directory_tree(path, json_only=bool(json_only))
 
     def create_file(self, parent_dir: str, relative_path: str, root_path: str, initial_content: str = "") -> dict:

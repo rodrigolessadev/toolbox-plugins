@@ -866,3 +866,105 @@ console.log('OK');
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, f"Node #369 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "OK" in proc.stdout
+
+
+def test_issue_377_readonly_close_and_explorer_default_all(tmp_path: Path):
+    """Issue #377: fecha abas somente leitura sem confirmação e exibe todos os arquivos por padrão."""
+    import json
+    import shutil
+    import subprocess
+
+    ui_dir = ROOT / "plugins" / "stract-json" / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    # 1. HTML e estado inicial do Explorador (Tudo / jsonOnly: false)
+    assert 'id="btnToggleJsonOnly" class="chip-toggle"' in html
+    assert 'id="btnToggleJsonOnly" class="chip-toggle active"' not in html
+    assert "jsonOnly: false," in app_js
+    assert "jsonOnly: true," not in app_js
+    assert "(!isReadOnlyTab(tab) && tab.dirty)" in app_js
+    assert "if (!isReadOnlyTab(tab) && tab.dirty)" in app_js
+
+    # 2. Backend defaults json_only=False
+    (tmp_path / "payload.json").write_text('{"ok": true}', encoding="utf-8")
+    (tmp_path / "app.log").write_text("INFO test", encoding="utf-8")
+    (tmp_path / "notas.txt").write_text("oi", encoding="utf-8")
+    (tmp_path / "foto.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "doc.pdf").write_bytes(b"%PDF-1.4")
+    (tmp_path / "planilha.xlsx").write_bytes(b"PK")
+    tree = stract_domain.list_directory_tree(str(tmp_path))
+    assert tree["success"] is True
+    assert tree["json_only"] is False
+    names = {n["name"] for n in tree["tree"]}
+    for expected in ("payload.json", "app.log", "notas.txt", "foto.png", "doc.pdf", "planilha.xlsx"):
+        assert expected in names, f"Arquivo esperado ausente no Explorador padrão: {expected}"
+
+    # 3. requestCloseTabs ignora abas somente leitura e preserva modal em .json dirty
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js não disponível")
+
+    app_js_path = (ui_dir / "app.js").resolve()
+    script = f"""
+const assert = require('assert');
+const fs = require('fs');
+const H = require({json.dumps(str(app_js_path))});
+const src = fs.readFileSync({json.dumps(str(app_js_path))}, 'utf8');
+
+function extract(startMarker, endMarker) {{
+  const s = src.indexOf(startMarker);
+  if (s < 0) throw new Error('Start marker not found: ' + startMarker);
+  const e = src.indexOf(endMarker, s);
+  if (e < 0) throw new Error('End marker not found: ' + endMarker);
+  return src.slice(s, e);
+}}
+
+const getClientFileType = H.getClientFileType;
+const isMediaPreviewType = (t) => ['image', 'pdf', 'spreadsheet', 'document'].includes(String(t || '').toLowerCase());
+const snippet = [
+  extract('function isMediaPreviewTab(tab)', 'function getIconForFileType'),
+  extract('function requestCloseTabs(tabIds)', 'function scheduleSessionSave'),
+].join('\\n');
+
+let closed = [];
+let modalShown = false;
+let modalText = '';
+const state = {{ tabs: [], pendingCloseTabIds: [] }};
+const els = {{
+  modalCloseText: {{ set textContent(v) {{ modalText = v; }} }},
+  modalCloseConfirm: {{ classList: {{ remove(cls) {{ if (cls === 'hidden') modalShown = true; }} }} }},
+}};
+function closeTabImmediate(id) {{ closed.push(id); }}
+
+eval(snippet);
+
+// Somente leitura (inclusive com dirty: true residual) fecha direto sem modal
+state.tabs = [
+  {{ id: 'img', title: 'foto.png', filePath: '/tmp/foto.png', fileType: 'image', readOnly: true, dirty: true }},
+  {{ id: 'pdf', title: 'doc.pdf', filePath: '/tmp/doc.pdf', fileType: 'pdf', readOnly: false, dirty: true }},
+  {{ id: 'log', title: 'app.log', filePath: '/tmp/app.log', fileType: 'text', readOnly: false, dirty: true }},
+  {{ id: 'xls', title: 'p.xlsx', filePath: '/tmp/p.xlsx', fileType: 'spreadsheet', readOnly: false, dirty: true }},
+];
+requestCloseTabs(['img', 'pdf', 'log', 'xls']);
+assert.strictEqual(modalShown, false);
+assert.deepStrictEqual(closed, ['img', 'pdf', 'log', 'xls']);
+
+// Aba .json editável modificada continua abrindo modal de confirmação
+closed = [];
+modalShown = false;
+state.tabs = [
+  {{ id: 'j1', title: 'a.json', filePath: '/tmp/a.json', fileType: 'json', readOnly: false, dirty: true }},
+  {{ id: 'img', title: 'foto.png', filePath: '/tmp/foto.png', fileType: 'image', readOnly: true, dirty: true }},
+];
+requestCloseTabs(['j1', 'img']);
+assert.strictEqual(modalShown, true);
+assert.ok(modalText.includes('"a.json"') && !modalText.includes('"foto.png"'));
+assert.strictEqual(closed.length, 0);
+
+console.log('ISSUE_377_OK');
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node #377 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "ISSUE_377_OK" in proc.stdout
+
