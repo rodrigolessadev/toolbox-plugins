@@ -1174,7 +1174,7 @@ def test_standalone_packaging_ui_and_release_workflow_structure() -> None:
     assert "build-standalone-windows:" in workflow
     assert "if: needs.build.outputs.plugin_id == 'logon-aws'" in workflow
     assert "runs-on: windows-latest" in workflow
-    assert "LogonAWS-Setup-${{ needs.build.outputs.plugin_version }}.exe" in workflow
+    assert "LogonAWS-Setup-$($env:PLUGIN_VERSION).exe" in workflow
 
 
 def test_taskbar_icon_deduplication_and_retry_and_disconnect() -> None:
