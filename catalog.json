@@ -167,7 +167,7 @@
     {
       "id": "office-viewer",
       "name": "Visualizador de Documentos",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Visualizador leve e somente leitura para arquivos CSV, XLS, XLSX, DOCX e DOC.",
       "author": "Rodrigo Lessa",
       "language": "python",
@@ -185,11 +185,11 @@
       "icon": "file-spreadsheet",
       "command": "office-viewer",
       "entry": "main.py",
-      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/office-viewer-1.0.0/office-viewer.zip",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/office-viewer-1.1.0/office-viewer.zip",
       "sha256": "3fa65a9e696adb8718bf7dfe519de82fbd506594a113e4d2865bea8cd4993338",
       "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
-      "updated_at": "2026-12-23"
+      "updated_at": "2026-12-30"
     }
   ]
 }
