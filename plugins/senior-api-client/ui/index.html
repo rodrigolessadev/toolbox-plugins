@@ -23,6 +23,12 @@
       </div>
 
       <div class="topbar-actions">
+        <select id="env-select" class="env-select" aria-label="Ambiente ativo" title="Ambiente ativo para variáveis {{var}}">
+          <option value="">Sem ambiente</option>
+        </select>
+        <button id="btn-manage-envs" class="btn btn-outlined btn-sm" type="button" title="Gerenciar ambientes e variáveis">
+          Ambientes
+        </button>
         <button id="btn-auth-status" class="btn btn-tonal auth-chip" type="button" title="Autenticação em memória">
           <span class="status-dot" id="auth-dot"></span>
           <span id="auth-label">Não autenticado</span>
@@ -50,6 +56,10 @@
         <div class="sidebar-panel active" id="panel-favorites">
           <div class="sidebar-search">
             <input id="favorites-search" type="text" placeholder="Filtrar favoritos..." aria-label="Filtrar favoritos" />
+          </div>
+          <div class="sidebar-toolbar">
+            <button id="btn-export-collection" class="btn-link" type="button" title="Exportar favoritos sanitizados (.json)">Exportar</button>
+            <button id="btn-import-collection" class="btn-link" type="button" title="Importar coleção sanitizada (.json)">Importar</button>
           </div>
           <div class="sidebar-list" id="favorites-list"></div>
         </div>
@@ -262,6 +272,11 @@
             </div>
 
             <div class="pane-content active" id="res-tab-body">
+              <div class="extract-bar">
+                <input id="extract-path-input" type="text" placeholder="Extrair campo JSON (ex.: data.items[0].employeeId)" />
+                <button id="btn-extract-copy" class="btn btn-outlined btn-sm" type="button">Copiar valor</button>
+                <button id="btn-extract-save-var" class="btn btn-tonal btn-sm" type="button">Salvar variável</button>
+              </div>
               <div id="res-body-editor" class="cm-host"></div>
             </div>
 
@@ -332,6 +347,10 @@
       <label class="full-width">
         <span>Nome do favorito</span>
         <input id="fav-name-input" type="text" placeholder="Ex.: Listar Vagas HCM" autocomplete="off" />
+      </label>
+      <label class="full-width">
+        <span>Pasta / Coleção (opcional)</span>
+        <input id="fav-folder-input" type="text" placeholder="Ex.: HCM / Recrutamento" autocomplete="off" />
       </label>
       <div id="fav-modal-error" class="auth-feedback err hidden"></div>
       <div class="modal-actions">
@@ -468,6 +487,51 @@
       </div>
 
       <div id="auth-feedback" class="auth-feedback hidden"></div>
+      <label class="checkbox-inline">
+        <input id="auth-auto-refresh-401" type="checkbox" />
+        <span>Renovar token automaticamente ao receber 401 (máx. 1 tentativa)</span>
+      </label>
+    </div>
+  </div>
+
+  <!-- Modal M3: Ambientes & Variáveis (#409) -->
+  <div id="modal-environments" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="env-modal-title">
+    <div class="modal-card modal-env">
+      <div class="modal-header">
+        <h2 id="env-modal-title">Ambientes &amp; Variáveis ({{var}})</h2>
+        <button id="btn-close-env-modal" class="btn btn-icon" type="button" aria-label="Fechar">✕</button>
+      </div>
+      <p class="modal-note">
+        Armazenados no SQLite Central (<code>toolbox.db</code>). Chaves sensíveis (<code>password</code>, <code>token</code>, <code>secret</code>, <code>api_key</code>) são bloqueadas.
+      </p>
+      <div class="env-layout">
+        <div class="env-sidebar">
+          <button id="btn-new-env" class="btn btn-tonal btn-sm" type="button">+ Novo ambiente</button>
+          <div id="env-list" class="sidebar-list"></div>
+        </div>
+        <div class="env-editor">
+          <label class="full-width">
+            <span>Nome do ambiente</span>
+            <input id="env-name-input" type="text" placeholder="Ex.: Homologação" />
+          </label>
+          <label class="full-width">
+            <span>Variáveis (JSON chave → valor)</span>
+            <textarea id="env-vars-input" rows="5" placeholder='{"host": "platform.senior.com.br", "tenant": "minhaempresa"}'></textarea>
+          </label>
+          <div id="env-modal-error" class="auth-feedback err hidden"></div>
+          <div class="modal-actions">
+            <button id="btn-save-env" class="btn btn-primary btn-sm" type="button">Salvar ambiente</button>
+            <button id="btn-delete-env" class="btn btn-outlined danger btn-sm" type="button" disabled>Excluir</button>
+          </div>
+          <div class="session-vars-box">
+            <div class="kv-toolbar">
+              <span class="muted small">Variáveis de sessão (somente em memória)</span>
+              <button id="btn-clear-session-vars" class="btn-link danger" type="button">Limpar</button>
+            </div>
+            <div id="session-vars-list" class="muted small">Nenhuma variável de sessão.</div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 

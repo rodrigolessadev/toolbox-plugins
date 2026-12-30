@@ -585,4 +585,105 @@ def test_issue_407_ui_contracts_and_perf_guards():
     assert "function buildSeniorXUrlLocal(" in js
 
 
+# ─────────────────────── Issue #409: Ambientes, Pastas, 401 Retry & Extração ───────────────────────
+
+def test_environments_crud_anti_secret_guard_and_interpolation(tmp_path: Path):
+    db_path = tmp_path / "central.db"
+
+    # 1. Bloqueio estrito de chaves sensíveis
+    for bad_key in ("password", "senha", "api_key", "access_token", "client_secret", "Authorization"):
+        with pytest.raises(ValueError):
+            domain.validate_environment_variables({bad_key: "segredo"})
+
+    # 2. CRUD de ambientes
+    r1 = domain.save_environment(
+        {"name": "HML", "variables": {"host": "hml.senior.com.br", "tenant": "demo-hml"}, "is_active": True},
+        db_path=db_path,
+    )
+    assert r1["success"] is True
+    active = domain.get_active_environment(db_path=db_path)
+    assert active and active["name"] == "HML"
+
+    # 3. Interpolação + variáveis não resolvidas
+    out, missing = domain.interpolate_variables(
+        "https://{{host}}/t/{{tenant}}/{{extra}}", active["variables"]
+    )
+    assert out == "https://hml.senior.com.br/t/demo-hml/{{extra}}"
+    assert missing == ["extra"]
+
+    assert domain.delete_environment(r1["id"], db_path=db_path) is True
+    assert domain.list_environments(db_path=db_path) == []
+    assert not (PLUGIN_DIR / "plugin.db").exists()
+
+
+def test_folder_migration_export_import_sanitized_and_size_limit(tmp_path: Path):
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    # Simula tabela antiga sem coluna `folder`
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE plugin_senior_api_client_favorites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                preset TEXT NOT NULL DEFAULT 'senior-x',
+                method TEXT NOT NULL,
+                host TEXT, tenant TEXT, domain TEXT, service TEXT, kind TEXT, primitive TEXT,
+                url TEXT NOT NULL, headers_json TEXT DEFAULT '{}', query_params_json TEXT DEFAULT '{}',
+                body_text TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.commit()
+
+    # Migração idempotente adiciona `folder`
+    domain.init_db(db_path)
+    domain.init_db(db_path)  # segunda chamada não pode falhar
+
+    domain.save_favorite(
+        {
+            "name": "Listar Vagas",
+            "folder": "HCM",
+            "method": "POST",
+            "url": "https://platform.senior.com.br/t/demo/bridge/1.0/rest/hcm/recruitment/queries/list",
+            "headers": {"Authorization": "Bearer secret", "X-Custom": "1"},
+            "body_text": json.dumps({"password": "123", "limit": 10}),
+        },
+        db_path=db_path,
+    )
+    exported = domain.export_favorites_collection(folder="HCM", db_path=db_path)
+    assert exported["schema_version"] == 1
+    assert exported["plugin"] == "senior-api-client"
+    assert len(exported["favorites"]) == 1
+    assert "Authorization" not in exported["favorites"][0]["headers"]
+    assert json.loads(exported["favorites"][0]["body_text"])["password"] == "[REDACTED]"
+
+    # Importação sanitizada em novo banco
+    db2 = tmp_path / "import.db"
+    imp_res = domain.import_favorites_collection(json.dumps(exported), db_path=db2)
+    assert imp_res == {"success": True, "imported": 1}
+    assert domain.list_favorites(db_path=db2)[0]["folder"] == "HCM"
+
+    # Rejeita arquivo > 10 MB
+    big_json = " " * (domain.MAX_RESPONSE_BYTES + 10)
+    assert domain.import_favorites_collection(big_json, db_path=db2)["success"] is False
+
+
+def test_extract_json_path_and_401_single_retry():
+    body = json.dumps({"contextId": "ctx-99", "data": {"items": [{"employeeId": "emp-42"}]}})
+    assert domain.extract_json_path(body, "contextId")["value"] == "ctx-99"
+    assert domain.extract_json_path(body, "data.items[0].employeeId")["value"] == "emp-42"
+    assert domain.extract_json_path(body, "data.items[9].employeeId")["success"] is False
+    assert domain.extract_json_path("not-json", "id")["success"] is False
+
+    # Garante contrato de retry único na UI e main.py
+    main_py = (PLUGIN_DIR / "main.py").read_text(encoding="utf-8")
+    html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "auto_refresh_401" in main_py
+    assert 'id="auth-auto-refresh-401"' in html
+    assert "checked" not in html.split('id="auth-auto-refresh-401"')[1].split(">")[0]
+
+
+
 
