@@ -1823,8 +1823,16 @@ p code, li code {
   display: none;
 }
 
+.cm-editor.cm-wrap-tables .cm-content {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+
 .cm-editor .cm-no-wrap-table-line {
   white-space: pre !important;
+  overflow-x: auto;
 }
 
 .cm-editor .cm-scroller {
