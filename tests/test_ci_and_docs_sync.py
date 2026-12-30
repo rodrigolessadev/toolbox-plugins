@@ -506,3 +506,39 @@ def test_docs_sync_on_readme_workflow_structure_and_sha_pinning():
     assert len(refs) == 2
     for ref in refs:
         assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"Action não pinada por SHA em docs-sync-on-readme.yml: {ref}"
+
+
+# ─────────────────────── Issue #384: SHA-256 obrigatório no catalog.json ───────────────────────
+
+def test_real_catalog_has_valid_sha256_for_all_plugins_and_ci_enforces_it():
+    errors = validate_catalog_mod.validate_catalog(
+        ROOT / "catalog.json",
+        ROOT / "plugins",
+        require_sha256=True,
+    )
+    assert errors == [], f"catalog.json real sem sha256 válido: {errors}"
+
+    ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "python scripts/validate_catalog.py --require-sha256" in ci_text
+
+
+@pytest.mark.parametrize("bad_sha", [None, "", "absent"])
+def test_validate_catalog_require_sha256_rejects_missing_or_empty(tmp_path: Path, bad_sha):
+    manifest = {
+        "id": "demo",
+        "name": "Demo",
+        "description": "Descrição válida.",
+        "version": "1.0.0",
+        "icon": "code",
+        "min_toolbox_version": "1.37.0",
+    }
+    _write_plugin_fixture(tmp_path, "demo", manifest)
+    cat_entry = dict(manifest)
+    cat_entry["download_url"] = "https://github.com/org/repo/releases/download/demo-1.0.0/demo.zip"
+    if bad_sha != "absent":
+        cat_entry["sha256"] = bad_sha
+    cat_path = tmp_path / "catalog.json"
+    cat_path.write_text(json.dumps({"plugins": [cat_entry]}), encoding="utf-8")
+
+    errors = validate_catalog_mod.validate_catalog(cat_path, tmp_path / "plugins", require_sha256=True)
+    assert any("sha256" in err and "obrigatório" in err for err in errors)

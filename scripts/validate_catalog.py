@@ -22,7 +22,11 @@ def _norm_str(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
-def validate_catalog(catalog_path: Path, plugins_dir: Path) -> list[str]:
+def validate_catalog(
+    catalog_path: Path,
+    plugins_dir: Path,
+    require_sha256: bool = False,
+) -> list[str]:
     """Retorna lista de erros encontrados (lista vazia indica catálogo 100% válido)."""
     errors: list[str] = []
 
@@ -57,12 +61,16 @@ def validate_catalog(catalog_path: Path, plugins_dir: Path) -> list[str]:
         if not download_url.startswith("https://"):
             errors.append(f"[{pid}] download_url inválida (deve iniciar com 'https://'): {download_url!r}")
 
-        if "sha256" in entry and entry.get("sha256") is not None and entry.get("sha256") != "":
-            sha_val = entry.get("sha256")
-            if not isinstance(sha_val, str) or not SHA256_HEX_RE.fullmatch(sha_val):
+        sha_val = entry.get("sha256")
+        if sha_val is None or sha_val == "":
+            if require_sha256:
                 errors.append(
-                    f"[{pid}] Campo 'sha256' inválido (esperado hexadecimal lowercase de 64 caracteres): {sha_val!r}"
+                    f"[{pid}] Campo obrigatório 'sha256' ausente ou vazio em catalog.json (--require-sha256)."
                 )
+        elif not isinstance(sha_val, str) or not SHA256_HEX_RE.fullmatch(sha_val):
+            errors.append(
+                f"[{pid}] Campo 'sha256' inválido (esperado hexadecimal lowercase de 64 caracteres): {sha_val!r}"
+            )
 
         manifest_path = plugins_dir / pid / "plugin.json"
         if not manifest_path.is_file():
@@ -96,11 +104,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Valida paridade catalog.json x plugins/*/plugin.json.")
     parser.add_argument("--catalog", default=str(REPO_ROOT / "catalog.json"), help="Caminho para catalog.json.")
     parser.add_argument("--plugins-dir", default=str(REPO_ROOT / "plugins"), help="Pasta raiz dos plugins.")
+    parser.add_argument(
+        "--require-sha256",
+        action="store_true",
+        help="Exige que todas as entradas possuam 'sha256' preenchido (64 hex lowercase).",
+    )
     args = parser.parse_args(argv)
 
     catalog_path = Path(args.catalog)
     plugins_dir = Path(args.plugins_dir)
-    errors = validate_catalog(catalog_path, plugins_dir)
+    errors = validate_catalog(catalog_path, plugins_dir, require_sha256=bool(args.require_sha256))
 
     if errors:
         print(f"ERRO: {len(errors)} divergência(s) encontrada(s) em {catalog_path}:", file=sys.stderr)
