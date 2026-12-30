@@ -15,6 +15,7 @@ OFFICIAL_LUCIDE_ICONS = {
     "temp-secret": "shield-check",
     "quick-chat": "message-square-code",
     "office-viewer": "file-spreadsheet",
+    "senior-api-client": "send",
 }
 
 def test_catalog_exists_and_valid():

@@ -1,0 +1,1271 @@
+"""Domínio do plugin senior-api-client (Senior X Bridge & JobConvo API v2).
+
+100% Python stdlib — sem dependências externas obrigatórias:
+- Logger diário estruturado com retenção automática de 7 dias e sanitização de segredos.
+- Construtor de URLs Senior X Bridge, JobConvo API v2 e URL livre (http/https).
+- Sessão Bearer em memória (login Senior X, refresh, manual, logout).
+- Cliente HTTP com timeout configurável e limite de tamanho (10 MB).
+- Parser OpenAPI/Swagger (.json e .yaml via PyYAML opcional ou fallback stdlib).
+- Validação pré-envio e parser de erros (genericError Senior X, DRF/JobConvo, RFC 7807, FastAPI).
+- DAO SQLite Central (Abordagem B — shared.db_utils.get_central_db_path()).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+PLUGIN_ID = "senior-api-client"
+DEFAULT_TIMEOUT_SEC = 30
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MB
+LOG_RETENTION_DAYS = 7
+JOBCONVO_BASE_URL = "https://app.jobconvo.com/pt-br/api/v2/"
+JOBCONVO_SWAGGER_URL = "https://app.jobconvo.com/pt-br/api/v2/public/swagger/"
+SENIOR_X_DIRECT_LOGIN_URL = "https://api.senior.com.br/platform/authentication/login"
+
+VALID_PRESETS = {"senior-x", "jobconvo", "custom"}
+VALID_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
+VALID_SENIOR_KINDS = {"queries", "actions", "entities"}
+
+SENSITIVE_HEADERS = {
+    "authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "proxy-authorization",
+    "x-auth-token",
+    "x-access-token",
+}
+SENSITIVE_BODY_KEYS = {
+    "password",
+    "passwd",
+    "senha",
+    "access_token",
+    "refresh_token",
+    "client_secret",
+    "token",
+    "secret",
+    "jsontoken",
+    "id_token",
+    "api_key",
+    "apikey",
+}
+
+_LOG_DATE_RE = re.compile(r"^senior-api-client-(\d{2})-(\d{2})-(\d{4})\.log$")
+_BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE)
+
+
+def _get_shared_db_utils():
+    try:
+        from shared import db_utils
+    except ImportError:
+        from plugins.shared import db_utils
+    return db_utils
+
+
+def get_central_db_path() -> Path:
+    return _get_shared_db_utils().get_central_db_path()
+
+
+def get_logs_dir() -> Path:
+    return _get_shared_db_utils().get_central_logs_dir()
+
+
+# ─────────────────────── Sanitização de Segredos ───────────────────────
+
+def redact_inline_secrets(text: str) -> str:
+    """Remove tokens Bearer e valores de senha/token em strings de log."""
+    if not text:
+        return ""
+    out = _BEARER_RE.sub(r"\1[REDACTED]", str(text))
+    out = re.sub(
+        r'("(?:password|senha|access_token|refresh_token|client_secret|token|secret)"\s*:\s*)"[^"]*"',
+        r'\1"[REDACTED]"',
+        out,
+        flags=re.IGNORECASE,
+    )
+    return out
+
+
+def sanitize_headers(headers: Optional[dict[str, Any]]) -> dict[str, str]:
+    """Remove headers sensíveis antes de persistir no SQLite ou registrar em log."""
+    if not isinstance(headers, dict):
+        return {}
+    clean: dict[str, str] = {}
+    for k, v in headers.items():
+        key = str(k or "").strip()
+        if not key:
+            continue
+        if key.lower() in SENSITIVE_HEADERS:
+            continue
+        clean[key] = redact_inline_secrets(str(v or ""))
+    return clean
+
+
+def _redact_json_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for k, v in value.items():
+            if str(k).strip().lower() in SENSITIVE_BODY_KEYS:
+                result[k] = "[REDACTED]"
+            else:
+                result[k] = _redact_json_value(v)
+        return result
+    if isinstance(value, list):
+        return [_redact_json_value(item) for item in value]
+    return value
+
+
+def sanitize_body_text(body_text: str) -> str:
+    """Sanitiza chaves sensíveis em JSON (ou aplica redação regex se não for JSON válido)."""
+    raw = str(body_text or "")
+    if not raw.strip():
+        return ""
+    try:
+        parsed = json.loads(raw)
+        redacted = _redact_json_value(parsed)
+        return json.dumps(redacted, ensure_ascii=False, indent=2)
+    except Exception:
+        return redact_inline_secrets(raw)
+
+
+# ─────────────────────── Logger Diário (Retenção 7 dias) ───────────────────────
+
+def cleanup_old_logs(logs_dir: Optional[Path] = None, retention_days: int = LOG_RETENTION_DAYS, today: Optional[date] = None) -> int:
+    target_dir = logs_dir or get_logs_dir()
+    if not target_dir.is_dir():
+        return 0
+    ref_day = today or date.today()
+    removed = 0
+    for fp in target_dir.iterdir():
+        if not fp.is_file():
+            continue
+        match = _LOG_DATE_RE.match(fp.name)
+        if not match:
+            continue
+        try:
+            file_day = date(int(match.group(3)), int(match.group(2)), int(match.group(1)))
+        except ValueError:
+            continue
+        if ref_day - file_day >= timedelta(days=retention_days):
+            try:
+                fp.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def write_log(level: str, event: str, message: str, logs_dir: Optional[Path] = None) -> Optional[Path]:
+    try:
+        target_dir = logs_dir or get_logs_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        cleanup_old_logs(target_dir)
+        now = datetime.now()
+        log_file = target_dir / f"senior-api-client-{now.strftime('%d-%m-%Y')}.log"
+        safe_msg = redact_inline_secrets(str(message)).replace("\r", " ").replace("\n", " ")
+        line = f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] [{level.upper()}] [{event}] {safe_msg}\n"
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+        return log_file
+    except Exception:
+        return None
+
+
+# ─────────────────────── Construtor de URLs ───────────────────────
+
+def validate_http_url(url: str) -> str:
+    clean = str(url or "").strip()
+    if not clean:
+        raise ValueError("URL não pode estar vazia.")
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"Esquema de URL inválido ({parsed.scheme!r}). Use apenas http:// ou https://.")
+    if not parsed.netloc:
+        raise ValueError("URL sem host válido.")
+    return clean
+
+
+def append_query_params(url: str, query_params: Optional[dict[str, Any]]) -> str:
+    if not query_params:
+        return url
+    parsed = urllib.parse.urlparse(url)
+    existing = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    for k, v in query_params.items():
+        key = str(k or "").strip()
+        if not key:
+            continue
+        existing.append((key, "" if v is None else str(v)))
+    new_query = urllib.parse.urlencode(existing)
+    return urllib.parse.urlunparse(parsed._replace(query=new_query))
+
+
+def build_senior_x_url(
+    host: str,
+    tenant: str,
+    domain: str,
+    service: str,
+    kind: str,
+    primitive: str,
+    query_params: Optional[dict[str, Any]] = None,
+) -> str:
+    clean_host = str(host or "").strip()
+    if not clean_host:
+        raise ValueError("Informe o host da Senior X (ex.: platform.senior.com.br).")
+    if not clean_host.startswith(("http://", "https://")):
+        clean_host = f"https://{clean_host}"
+    clean_host = clean_host.rstrip("/")
+
+    clean_tenant = str(tenant or "").strip().strip("/")
+    clean_domain = str(domain or "").strip().strip("/")
+    clean_service = str(service or "").strip().strip("/")
+    clean_kind = str(kind or "queries").strip().lower().strip("/")
+    clean_primitive = str(primitive or "").strip().strip("/")
+
+    if not clean_tenant:
+        raise ValueError("Informe o tenant da Senior X.")
+    if not clean_domain or not clean_service or not clean_primitive:
+        raise ValueError("Informe domain, service e primitive da rota Senior X.")
+    if clean_kind not in VALID_SENIOR_KINDS:
+        raise ValueError(f"Tipo inválido ({clean_kind!r}). Use: queries, actions ou entities.")
+
+    base = f"{clean_host}/t/{clean_tenant}/bridge/1.0/rest/{clean_domain}/{clean_service}/{clean_kind}/{clean_primitive}"
+    return append_query_params(validate_http_url(base), query_params)
+
+
+def build_jobconvo_url(path: str, query_params: Optional[dict[str, Any]] = None) -> str:
+    clean_path = str(path or "").strip().lstrip("/")
+    if clean_path.startswith(("http://", "https://")):
+        url = clean_path
+    else:
+        url = urllib.parse.urljoin(JOBCONVO_BASE_URL, clean_path)
+    return append_query_params(validate_http_url(url), query_params)
+
+
+def build_request_url(payload: dict[str, Any]) -> str:
+    preset = str(payload.get("preset") or "custom").strip().lower()
+    query_params = payload.get("query_params") or {}
+    if preset == "senior-x":
+        return build_senior_x_url(
+            host=payload.get("host", ""),
+            tenant=payload.get("tenant", ""),
+            domain=payload.get("domain", ""),
+            service=payload.get("service", ""),
+            kind=payload.get("kind", "queries"),
+            primitive=payload.get("primitive", ""),
+            query_params=query_params,
+        )
+    if preset == "jobconvo":
+        raw_path = payload.get("url") or payload.get("primitive") or ""
+        return build_jobconvo_url(raw_path, query_params=query_params)
+    return append_query_params(validate_http_url(payload.get("url", "")), query_params)
+
+
+# ─────────────────────── Cliente HTTP ───────────────────────
+
+def _read_bounded(resp: Any, max_bytes: int) -> tuple[bytes, bool]:
+    chunks: list[bytes] = []
+    total = 0
+    truncated = False
+    while True:
+        chunk = resp.read(65536)
+        if not chunk:
+            break
+        remaining = max_bytes - total
+        if len(chunk) > remaining:
+            chunks.append(chunk[:remaining])
+            total += remaining
+            truncated = True
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks), truncated
+
+
+def execute_http_request(
+    method: str,
+    url: str,
+    headers: Optional[dict[str, str]] = None,
+    body_text: str = "",
+    timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+    max_bytes: int = MAX_RESPONSE_BYTES,
+) -> dict[str, Any]:
+    clean_method = str(method or "GET").strip().upper()
+    if clean_method not in VALID_METHODS:
+        return {"success": False, "error": f"Método HTTP não suportado: {clean_method}"}
+    try:
+        safe_url = validate_http_url(url)
+    except ValueError as exc:
+        return {"success": False, "error": str(exc)}
+
+    timeout = max(1, min(120, int(timeout_sec or DEFAULT_TIMEOUT_SEC)))
+    req_headers: dict[str, str] = {"User-Agent": "Toolbox-SeniorApiClient/1.0.0"}
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            key = str(k or "").strip()
+            if key:
+                req_headers[key] = str(v or "")
+
+    data_bytes: Optional[bytes] = None
+    if clean_method in ("POST", "PUT", "PATCH", "DELETE") and body_text is not None and str(body_text) != "":
+        data_bytes = str(body_text).encode("utf-8")
+        if not any(k.lower() == "content-type" for k in req_headers):
+            req_headers["Content-Type"] = "application/json; charset=utf-8"
+
+    req = urllib.request.Request(safe_url, data=data_bytes, headers=req_headers, method=clean_method)
+    started = time.monotonic()
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_bytes, truncated = _read_bounded(resp, max_bytes)
+            duration_ms = int((time.monotonic() - started) * 1000)
+            resp_headers = {k: v for k, v in resp.headers.items()}
+            text = raw_bytes.decode("utf-8", errors="replace")
+            write_log("INFO", "http", f"{clean_method} {safe_url} -> {resp.status} ({duration_ms}ms, {len(raw_bytes)}B)")
+            return {
+                "success": True,
+                "status_code": int(resp.status),
+                "reason": str(getattr(resp, "reason", "") or ""),
+                "duration_ms": duration_ms,
+                "size_bytes": len(raw_bytes),
+                "truncated": truncated,
+                "headers": resp_headers,
+                "body": text,
+                "url": safe_url,
+                "method": clean_method,
+            }
+    except urllib.error.HTTPError as exc:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        raw_bytes, truncated = _read_bounded(exc, max_bytes)
+        resp_headers = {k: v for k, v in (exc.headers.items() if exc.headers else [])}
+        text = raw_bytes.decode("utf-8", errors="replace")
+        write_log("WARN", "http", f"{clean_method} {safe_url} -> {exc.code} ({duration_ms}ms)")
+        return {
+            "success": True,
+            "status_code": int(exc.code),
+            "reason": str(exc.reason or ""),
+            "duration_ms": duration_ms,
+            "size_bytes": len(raw_bytes),
+            "truncated": truncated,
+            "headers": resp_headers,
+            "body": text,
+            "url": safe_url,
+            "method": clean_method,
+        }
+    except Exception as exc:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        write_log("ERROR", "http", f"{clean_method} {safe_url} falhou: {exc}")
+        return {
+            "success": False,
+            "duration_ms": duration_ms,
+            "error": redact_inline_secrets(str(exc)),
+        }
+
+
+# ─────────────────────── Autenticação Senior X (SOMENTE EM MEMÓRIA) ───────────────────────
+
+def _extract_token_payload(raw_body: str) -> dict[str, Any]:
+    """Extrai access_token, refresh_token e expires_in da resposta Senior X (jsonToken pode ser string JSON)."""
+    parsed = json.loads(raw_body)
+    token_obj: Any = parsed.get("jsonToken") if isinstance(parsed, dict) else None
+    if isinstance(token_obj, str):
+        token_obj = json.loads(token_obj)
+    if not isinstance(token_obj, dict):
+        token_obj = parsed if isinstance(parsed, dict) else {}
+
+    access_token = str(token_obj.get("access_token") or "").strip()
+    if not access_token:
+        raise ValueError("Resposta de autenticação não contém 'access_token'.")
+    refresh_token = str(token_obj.get("refresh_token") or "").strip()
+    try:
+        expires_in = int(token_obj.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        expires_in = 0
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "expires_in": expires_in,
+        "token_type": str(token_obj.get("token_type") or "Bearer"),
+    }
+
+
+class AuthSessionStore:
+    """Mantém Bearer token e refresh_token EXCLUSIVAMENTE em memória."""
+
+    def __init__(self) -> None:
+        self._access_token: str = ""
+        self._refresh_token: str = ""
+        self._expires_at: float = 0.0
+        self._source: str = ""
+        self._host: str = ""
+        self._tenant: str = ""
+        self._login_mode: str = "bridge"
+
+    def set_token_data(
+        self,
+        access_token: str,
+        refresh_token: str = "",
+        expires_in: int = 0,
+        source: str = "login",
+        host: str = "",
+        tenant: str = "",
+        login_mode: str = "bridge",
+    ) -> dict[str, Any]:
+        clean_access = str(access_token or "").strip()
+        if clean_access.lower().startswith("bearer "):
+            clean_access = clean_access[7:].strip()
+        self._access_token = clean_access
+        self._refresh_token = str(refresh_token or "").strip()
+        self._expires_at = (time.time() + max(0, int(expires_in or 0))) if expires_in else 0.0
+        self._source = source
+        self._host = host
+        self._tenant = tenant
+        self._login_mode = login_mode
+        return self.get_status()
+
+    def clear(self) -> dict[str, Any]:
+        self._access_token = ""
+        self._refresh_token = ""
+        self._expires_at = 0.0
+        self._source = ""
+        self._host = ""
+        self._tenant = ""
+        return self.get_status()
+
+    def get_auth_header(self) -> Optional[str]:
+        if not self._access_token:
+            return None
+        return f"Bearer {self._access_token}"
+
+    def get_status(self) -> dict[str, Any]:
+        remaining = max(0, int(round(self._expires_at - time.time()))) if self._expires_at else 0
+        return {
+            "authenticated": bool(self._access_token),
+            "has_refresh_token": bool(self._refresh_token),
+            "expires_in_remaining": remaining,
+            "expired": bool(self._access_token and self._expires_at and remaining <= 0),
+            "source": self._source,
+            "host": self._host,
+            "tenant": self._tenant,
+            "login_mode": self._login_mode,
+        }
+
+    def login_senior_x(
+        self,
+        host: str,
+        tenant: str,
+        username: str,
+        password: str,
+        login_mode: str = "bridge",
+        http_fn=execute_http_request,
+    ) -> dict[str, Any]:
+        if not username or not password:
+            return {"success": False, "error": "Informe usuário e senha."}
+        mode = "direct" if str(login_mode).lower() == "direct" else "bridge"
+        if mode == "direct":
+            login_url = SENIOR_X_DIRECT_LOGIN_URL
+        else:
+            try:
+                login_url = build_senior_x_url(host, tenant, "platform", "authentication", "actions", "login")
+            except ValueError as exc:
+                return {"success": False, "error": str(exc)}
+
+        payload = json.dumps({"username": username, "password": password})
+        resp = http_fn("POST", login_url, headers={"Content-Type": "application/json"}, body_text=payload)
+        if not resp.get("success"):
+            return {"success": False, "error": resp.get("error") or "Falha ao conectar no servidor de login."}
+        status = int(resp.get("status_code") or 0)
+        if status < 200 or status >= 300:
+            err_info = parse_api_error(resp.get("body", ""), status)
+            msg = err_info.get("summary") or f"Falha na autenticação (HTTP {status})."
+            return {"success": False, "status_code": status, "error": msg}
+        try:
+            tok = _extract_token_payload(resp.get("body", ""))
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+        status_info = self.set_token_data(
+            access_token=tok["access_token"],
+            refresh_token=tok["refresh_token"],
+            expires_in=tok["expires_in"],
+            source="login",
+            host=host,
+            tenant=tenant,
+            login_mode=mode,
+        )
+        write_log("INFO", "auth", f"Login Senior X concluído ({mode}, expires_in={tok['expires_in']}s)")
+        return {"success": True, **status_info}
+
+    def refresh_senior_x_token(self, http_fn=execute_http_request) -> dict[str, Any]:
+        if not self._refresh_token:
+            return {"success": False, "error": "Nenhum refresh_token disponível em memória."}
+        if self._login_mode == "direct":
+            refresh_url = "https://api.senior.com.br/platform/authentication/refreshToken"
+        else:
+            try:
+                refresh_url = build_senior_x_url(
+                    self._host, self._tenant, "platform", "authentication", "actions", "refreshToken"
+                )
+            except ValueError as exc:
+                return {"success": False, "error": str(exc)}
+
+        payload = json.dumps({"refreshToken": self._refresh_token})
+        resp = http_fn("POST", refresh_url, headers={"Content-Type": "application/json"}, body_text=payload)
+        if not resp.get("success"):
+            return {"success": False, "error": resp.get("error") or "Falha ao renovar token."}
+        status = int(resp.get("status_code") or 0)
+        if status < 200 or status >= 300:
+            return {"success": False, "status_code": status, "error": f"Falha ao renovar sessão (HTTP {status})."}
+        try:
+            tok = _extract_token_payload(resp.get("body", ""))
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+        status_info = self.set_token_data(
+            access_token=tok["access_token"],
+            refresh_token=tok["refresh_token"] or self._refresh_token,
+            expires_in=tok["expires_in"],
+            source="refresh",
+            host=self._host,
+            tenant=self._tenant,
+            login_mode=self._login_mode,
+        )
+        write_log("INFO", "auth", f"Token Senior X renovado (expires_in={tok['expires_in']}s)")
+        return {"success": True, **status_info}
+
+
+# ─────────────────────── Parser OpenAPI / Swagger (JSON & YAML) ───────────────────────
+
+def _parse_yaml_scalar(raw: str) -> Any:
+    val = raw.strip()
+    if val == "" or val.lower() in ("null", "~"):
+        return None
+    if val.lower() == "true":
+        return True
+    if val.lower() == "false":
+        return False
+    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
+        return val[1:-1]
+    if val.startswith("[") and val.endswith("]"):
+        inner = val[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_yaml_scalar(item) for item in inner.split(",")]
+    if re.fullmatch(r"-?\d+", val):
+        try:
+            return int(val)
+        except ValueError:
+            pass
+    if re.fullmatch(r"-?\d+\.\d+", val):
+        try:
+            return float(val)
+        except ValueError:
+            pass
+    return val
+
+
+def _parse_yaml_subset(text: str) -> Any:
+    """Parser YAML minimalista em stdlib para contratos OpenAPI/Swagger simples."""
+    lines: list[tuple[int, str]] = []
+    for raw in text.replace("\r\n", "\n").splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#") or stripped == "---":
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        lines.append((indent, stripped))
+
+    if not lines:
+        return {}
+
+    def _parse_block(idx: int, min_indent: int) -> tuple[Any, int]:
+        if idx >= len(lines):
+            return {}, idx
+        indent, content = lines[idx]
+        if content.startswith("- "):
+            arr: list[Any] = []
+            while idx < len(lines):
+                cur_indent, cur_content = lines[idx]
+                if cur_indent < indent or not cur_content.startswith("- "):
+                    break
+                item_raw = cur_content[2:].strip()
+                idx += 1
+                if ":" in item_raw and not item_raw.startswith(("http://", "https://", '"', "'")):
+                    k, v = item_raw.split(":", 1)
+                    obj: dict[str, Any] = {k.strip(): _parse_yaml_scalar(v) if v.strip() else None}
+                    if idx < len(lines) and lines[idx][0] > cur_indent:
+                        nested, idx = _parse_block(idx, cur_indent + 1)
+                        if isinstance(nested, dict):
+                            obj.update(nested)
+                    arr.append(obj)
+                elif item_raw:
+                    arr.append(_parse_yaml_scalar(item_raw))
+                elif idx < len(lines) and lines[idx][0] > cur_indent:
+                    nested, idx = _parse_block(idx, cur_indent + 1)
+                    arr.append(nested)
+            return arr, idx
+
+        mapping: dict[str, Any] = {}
+        while idx < len(lines):
+            cur_indent, cur_content = lines[idx]
+            if cur_indent < min_indent or cur_indent < indent:
+                break
+            if cur_content.startswith("- "):
+                break
+            if ":" not in cur_content:
+                idx += 1
+                continue
+            key_raw, val_raw = cur_content.split(":", 1)
+            key = key_raw.strip().strip('"').strip("'")
+            val_clean = val_raw.strip()
+            idx += 1
+            if val_clean and val_clean not in ("|", ">", "|-", ">-"):
+                mapping[key] = _parse_yaml_scalar(val_clean)
+            elif idx < len(lines) and lines[idx][0] > cur_indent:
+                nested, idx = _parse_block(idx, cur_indent + 1)
+                mapping[key] = nested
+            else:
+                mapping[key] = None
+        return mapping, idx
+
+    parsed, _ = _parse_block(0, 0)
+    return parsed
+
+
+def load_openapi_from_text(raw_text: str) -> dict[str, Any]:
+    text = str(raw_text or "").strip()
+    if not text:
+        raise ValueError("Contrato OpenAPI/Swagger vazio.")
+    if text.startswith("{"):
+        spec = json.loads(text)
+    else:
+        try:
+            import yaml  # type: ignore
+
+            spec = yaml.safe_load(text)
+        except ImportError:
+            spec = _parse_yaml_subset(text)
+    if not isinstance(spec, dict) or ("paths" not in spec and "openapi" not in spec and "swagger" not in spec):
+        raise ValueError("Arquivo não parece ser um contrato OpenAPI/Swagger válido.")
+    return spec
+
+
+def load_openapi_from_file(file_path: str) -> dict[str, Any]:
+    path = Path(str(file_path or "").strip())
+    if not path.is_file():
+        raise FileNotFoundError(f"Arquivo não encontrado: {path}")
+    if path.stat().st_size > MAX_RESPONSE_BYTES:
+        raise ValueError("Contrato excede o limite de 10 MB.")
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    return load_openapi_from_text(raw)
+
+
+def load_openapi_from_url(url: str, timeout_sec: int = DEFAULT_TIMEOUT_SEC) -> dict[str, Any]:
+    safe_url = validate_http_url(url)
+    resp = execute_http_request("GET", safe_url, timeout_sec=timeout_sec)
+    if not resp.get("success"):
+        raise ValueError(resp.get("error") or "Falha ao baixar contrato OpenAPI.")
+    status = int(resp.get("status_code") or 0)
+    if status < 200 or status >= 300:
+        raise ValueError(f"Erro HTTP {status} ao baixar contrato OpenAPI.")
+    return load_openapi_from_text(resp.get("body", ""))
+
+
+def _resolve_ref(spec: dict[str, Any], schema: Any, depth: int = 0) -> dict[str, Any]:
+    if not isinstance(schema, dict) or depth > 8:
+        return {}
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/"):
+        node: Any = spec
+        for part in ref[2:].split("/"):
+            if isinstance(node, dict) and part in node:
+                node = node[part]
+            else:
+                return {}
+        return _resolve_ref(spec, node, depth + 1)
+    return schema
+
+
+def list_openapi_endpoints(spec: dict[str, Any]) -> list[dict[str, str]]:
+    paths = spec.get("paths") or {}
+    if not isinstance(paths, dict):
+        return []
+    endpoints: list[dict[str, str]] = []
+    for path, methods_obj in paths.items():
+        if not isinstance(methods_obj, dict):
+            continue
+        for method, op in methods_obj.items():
+            m = method.upper()
+            if m in VALID_METHODS and isinstance(op, dict):
+                endpoints.append({
+                    "method": m,
+                    "path": str(path),
+                    "summary": str(op.get("summary") or op.get("description") or "").strip()[:160],
+                })
+    return endpoints
+
+
+def _extract_request_schema(spec: dict[str, Any], path: str, method: str) -> dict[str, Any]:
+    paths = spec.get("paths") or {}
+    op = None
+    target_method = str(method or "POST").lower()
+    if path in paths and isinstance(paths[path], dict):
+        op = paths[path].get(target_method)
+    else:
+        for p, methods_obj in paths.items():
+            if not isinstance(methods_obj, dict):
+                continue
+            if path.endswith(p) or p.endswith(path):
+                if target_method in methods_obj:
+                    op = methods_obj[target_method]
+                    break
+    if not isinstance(op, dict):
+        return {}
+
+    # OpenAPI 3.x
+    req_body = op.get("requestBody")
+    if isinstance(req_body, dict):
+        req_body = _resolve_ref(spec, req_body)
+        content = req_body.get("content") or {}
+        if isinstance(content, dict):
+            json_entry = content.get("application/json") or next(iter(content.values()), None)
+            if isinstance(json_entry, dict) and isinstance(json_entry.get("schema"), dict):
+                return _resolve_ref(spec, json_entry["schema"])
+
+    # Swagger 2.0
+    for param in op.get("parameters") or []:
+        if not isinstance(param, dict):
+            continue
+        p = _resolve_ref(spec, param)
+        if p.get("in") == "body" and isinstance(p.get("schema"), dict):
+            return _resolve_ref(spec, p["schema"])
+
+    return {}
+
+
+def _flatten_schema_rules(
+    spec: dict[str, Any],
+    schema: dict[str, Any],
+    prefix: str = "",
+    depth: int = 0,
+) -> list[dict[str, Any]]:
+    if depth > 4:
+        return []
+    resolved = _resolve_ref(spec, schema)
+    props = resolved.get("properties")
+    if not isinstance(props, dict):
+        return []
+    required_set = set(resolved.get("required") or [])
+    rules: list[dict[str, Any]] = []
+    for field_name, field_schema_raw in props.items():
+        field_schema = _resolve_ref(spec, field_schema_raw)
+        full_name = f"{prefix}.{field_name}" if prefix else str(field_name)
+        ftype = str(field_schema.get("type") or ("object" if "properties" in field_schema else "any"))
+        fmt_parts: list[str] = []
+        if field_schema.get("format"):
+            fmt_parts.append(str(field_schema["format"]))
+        if isinstance(field_schema.get("enum"), list):
+            enum_vals = ", ".join(str(x) for x in field_schema["enum"][:8])
+            fmt_parts.append(f"enum: {enum_vals}")
+        rules.append({
+            "field": full_name,
+            "type": ftype,
+            "required": field_name in required_set,
+            "format": " | ".join(fmt_parts),
+            "description": str(field_schema.get("description") or "").strip(),
+            "example": field_schema.get("example"),
+            "enum": field_schema.get("enum"),
+        })
+        if ftype == "object" and isinstance(field_schema.get("properties"), dict):
+            rules.extend(_flatten_schema_rules(spec, field_schema, full_name, depth + 1))
+    return rules
+
+
+def extract_endpoint_rules(spec: dict[str, Any], path: str, method: str) -> dict[str, Any]:
+    schema = _extract_request_schema(spec, path, method)
+    rules = _flatten_schema_rules(spec, schema) if schema else []
+    return {
+        "has_schema": bool(schema),
+        "schema": schema,
+        "rules": rules,
+    }
+
+
+def _build_example_value(spec: dict[str, Any], schema: dict[str, Any], depth: int = 0) -> Any:
+    if depth > 4:
+        return None
+    s = _resolve_ref(spec, schema)
+    if "example" in s and s["example"] is not None:
+        return s["example"]
+    if isinstance(s.get("enum"), list) and s["enum"]:
+        return s["enum"][0]
+    t = str(s.get("type") or "")
+    if t == "object" or isinstance(s.get("properties"), dict):
+        obj: dict[str, Any] = {}
+        for k, v in (s.get("properties") or {}).items():
+            obj[k] = _build_example_value(spec, v, depth + 1)
+        return obj
+    if t == "array":
+        items = s.get("items") or {}
+        return [_build_example_value(spec, items, depth + 1)]
+    if t == "integer":
+        return 0
+    if t == "number":
+        return 0.0
+    if t == "boolean":
+        return False
+    fmt = str(s.get("format") or "").lower()
+    if fmt == "date":
+        return "2026-01-01"
+    if fmt == "date-time":
+        return "2026-01-01T12:00:00Z"
+    if fmt == "email":
+        return "usuario@exemplo.com.br"
+    return "string"
+
+
+def generate_example_payload(spec: dict[str, Any], path: str, method: str) -> str:
+    schema = _extract_request_schema(spec, path, method)
+    if not schema:
+        return "{}"
+    example = _build_example_value(spec, schema)
+    return json.dumps(example, indent=2, ensure_ascii=False)
+
+
+def _matches_openapi_type(expected_type: str, value: Any) -> bool:
+    t = str(expected_type or "").lower()
+    if not t or t == "any":
+        return True
+    if t == "string":
+        return isinstance(value, str)
+    if t == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if t == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if t == "boolean":
+        return isinstance(value, bool)
+    if t == "array":
+        return isinstance(value, list)
+    if t == "object":
+        return isinstance(value, dict)
+    return True
+
+
+def validate_payload_against_schema(
+    body_text: str,
+    spec: Optional[dict[str, Any]],
+    path: str,
+    method: str,
+) -> list[dict[str, Any]]:
+    if not spec:
+        return []
+    info = extract_endpoint_rules(spec, path, method)
+    rules = info.get("rules") or []
+    if not rules:
+        return []
+    try:
+        payload = json.loads(body_text or "{}")
+    except Exception as exc:
+        return [{"field": "$body", "issue": f"JSON inválido: {exc}", "expected_type": "object", "received": "texto inválido"}]
+    if not isinstance(payload, dict):
+        return [{"field": "$body", "issue": "Body deve ser um objeto JSON.", "expected_type": "object", "received": type(payload).__name__}]
+
+    issues: list[dict[str, Any]] = []
+    for rule in rules:
+        parts = rule["field"].split(".")
+        cur: Any = payload
+        missing = False
+        for part in parts:
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            else:
+                missing = True
+                break
+        if missing:
+            if rule["required"]:
+                issues.append({
+                    "field": rule["field"],
+                    "issue": "Campo obrigatório ausente",
+                    "expected_type": rule["type"],
+                    "received": "(ausente)",
+                })
+        elif cur is None and rule["required"]:
+            issues.append({
+                "field": rule["field"],
+                "issue": "Campo obrigatório nulo",
+                "expected_type": rule["type"],
+                "received": "null",
+            })
+        elif cur is not None and not _matches_openapi_type(rule["type"], cur):
+            issues.append({
+                "field": rule["field"],
+                "issue": "Tipo incompatível",
+                "expected_type": rule["type"],
+                "received": type(cur).__name__,
+            })
+    return issues
+
+
+# ─────────────────────── Parser de Erros (genericError / DRF / RFC 7807) ───────────────────────
+
+def parse_api_error(
+    body_text: str,
+    status_code: int = 0,
+    spec: Optional[dict[str, Any]] = None,
+    path: str = "",
+    method: str = "",
+) -> dict[str, Any]:
+    """Interpreta erros Senior X genericError, DRF/JobConvo, RFC 7807 e FastAPI."""
+    rule_map: dict[str, dict[str, Any]] = {}
+    if spec and path:
+        for r in extract_endpoint_rules(spec, path, method).get("rules", []):
+            rule_map[r["field"]] = r
+
+    raw = str(body_text or "").strip()
+    if not raw:
+        return {"format": "empty", "summary": f"Erro HTTP {status_code}" if status_code else "", "items": [], "dependency": None}
+
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return {"format": "text", "summary": raw[:300], "items": [], "dependency": None}
+
+    if not isinstance(data, dict):
+        return {"format": "json", "summary": str(data)[:300], "items": [], "dependency": None}
+
+    items: list[dict[str, Any]] = []
+    fmt = "generic"
+    summary = str(data.get("message") or data.get("detail") or data.get("title") or data.get("error") or "").strip()
+    dependency = data.get("dependency") if isinstance(data.get("dependency"), dict) else None
+
+    # 1. Senior X genericError (message, reason, errorCode, fieldErrors[])
+    if "fieldErrors" in data or "errorCode" in data or "reason" in data:
+        fmt = "senior-genericError"
+        if not summary and data.get("reason"):
+            summary = str(data.get("reason"))
+        for fe in data.get("fieldErrors") or []:
+            if not isinstance(fe, dict):
+                continue
+            field = str(fe.get("field") or fe.get("name") or "")
+            msg = str(fe.get("message") or fe.get("error") or "Inválido")
+            expected = rule_map.get(field, {}).get("type", str(fe.get("expectedType") or ""))
+            items.append({
+                "field": field,
+                "issue": msg,
+                "expected_type": expected,
+                "received": str(fe.get("received") if fe.get("received") is not None else fe.get("rejectedValue", "")),
+            })
+
+    # 2. FastAPI (detail como lista)
+    elif isinstance(data.get("detail"), list):
+        fmt = "fastapi"
+        for err in data["detail"]:
+            if not isinstance(err, dict):
+                continue
+            loc = [str(p) for p in (err.get("loc") or []) if str(p) != "body"]
+            field = ".".join(loc)
+            items.append({
+                "field": field,
+                "issue": str(err.get("msg") or "Inválido"),
+                "expected_type": rule_map.get(field, {}).get("type", str(err.get("type") or "")),
+                "received": str(err.get("input", "")),
+            })
+
+    # 3. RFC 7807 (type, title, status, detail)
+    elif any(k in data for k in ("title", "instance")) and "detail" in data:
+        fmt = "rfc7807"
+        summary = f"{data.get('title', '')}: {data.get('detail', '')}".strip(": ")
+
+    # 4. DRF / JobConvo ({ "campo": ["mensagem"] })
+    else:
+        drf_found = False
+        for key, val in data.items():
+            if isinstance(val, list) and val and all(isinstance(x, str) for x in val):
+                drf_found = True
+                items.append({
+                    "field": str(key),
+                    "issue": "; ".join(val),
+                    "expected_type": rule_map.get(str(key), {}).get("type", ""),
+                    "received": "",
+                })
+        if drf_found:
+            fmt = "drf"
+            if not summary:
+                summary = f"Erro de validação em {len(items)} campo(s)."
+
+    return {
+        "format": fmt,
+        "summary": summary or (f"Erro HTTP {status_code}" if status_code else "Erro na requisição"),
+        "reason": str(data.get("reason") or ""),
+        "errorCode": str(data.get("errorCode") or ""),
+        "dependency": dependency,
+        "items": items,
+    }
+
+
+def _default_for_type(expected_type: str) -> Any:
+    t = str(expected_type or "").lower()
+    if t == "integer":
+        return 0
+    if t == "number":
+        return 0.0
+    if t == "boolean":
+        return False
+    if t == "array":
+        return []
+    if t == "object":
+        return {}
+    return ""
+
+
+def insert_missing_fields(body_text: str, error_items: list[dict[str, Any]]) -> str:
+    """Insere campos faltantes/reportados no JSON atual sem sobrescrever valores já preenchidos."""
+    try:
+        payload = json.loads(body_text or "{}")
+        if not isinstance(payload, dict):
+            payload = {}
+    except Exception:
+        payload = {}
+
+    for item in error_items or []:
+        field_path = str(item.get("field") or "").strip()
+        if not field_path or field_path.startswith("$"):
+            continue
+        parts = field_path.split(".")
+        cur = payload
+        for part in parts[:-1]:
+            if part not in cur or not isinstance(cur[part], dict):
+                cur[part] = {}
+            cur = cur[part]
+        leaf = parts[-1]
+        if leaf not in cur:
+            cur[leaf] = _default_for_type(str(item.get("expected_type") or ""))
+
+    return json.dumps(payload, indent=2, ensure_ascii=False)
+
+
+# ─────────────────────── DAO SQLite Central (Abordagem B) ───────────────────────
+
+def _connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
+    target = Path(db_path) if db_path else get_central_db_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(target))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db(db_path: Optional[Path] = None) -> Path:
+    target = Path(db_path) if db_path else get_central_db_path()
+    with _connect(target) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS plugin_senior_api_client_favorites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                preset TEXT NOT NULL DEFAULT 'senior-x',
+                method TEXT NOT NULL,
+                host TEXT,
+                tenant TEXT,
+                domain TEXT,
+                service TEXT,
+                kind TEXT,
+                primitive TEXT,
+                url TEXT NOT NULL,
+                headers_json TEXT DEFAULT '{}',
+                query_params_json TEXT DEFAULT '{}',
+                body_text TEXT DEFAULT '',
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS plugin_senior_api_client_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                preset TEXT NOT NULL DEFAULT 'senior-x',
+                method TEXT NOT NULL,
+                url TEXT NOT NULL,
+                status_code INTEGER,
+                duration_ms INTEGER,
+                body_text TEXT DEFAULT '',
+                headers_sanitized_json TEXT DEFAULT '{}',
+                created_at TEXT DEFAULT (datetime('now'))
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_senior_api_history_created
+                ON plugin_senior_api_client_history(created_at DESC);
+            """
+        )
+        conn.commit()
+    return target
+
+
+def save_favorite(fav: dict[str, Any], db_path: Optional[Path] = None) -> dict[str, Any]:
+    init_db(db_path)
+    name = str(fav.get("name") or "").strip()
+    if not name:
+        raise ValueError("Informe um nome para o favorito.")
+    preset = str(fav.get("preset") or "senior-x").strip().lower()
+    if preset not in VALID_PRESETS:
+        preset = "custom"
+    method = str(fav.get("method") or "GET").strip().upper()
+    if method not in VALID_METHODS:
+        method = "GET"
+
+    safe_headers = sanitize_headers(fav.get("headers") or {})
+    safe_body = sanitize_body_text(fav.get("body_text") or "")
+    qparams_json = json.dumps(fav.get("query_params") or {}, ensure_ascii=False)
+    headers_json = json.dumps(safe_headers, ensure_ascii=False)
+
+    fav_id = fav.get("id")
+    with _connect(db_path) as conn:
+        if fav_id:
+            conn.execute(
+                """
+                UPDATE plugin_senior_api_client_favorites
+                   SET name=?, preset=?, method=?, host=?, tenant=?, domain=?, service=?,
+                       kind=?, primitive=?, url=?, headers_json=?, query_params_json=?,
+                       body_text=?, updated_at=datetime('now')
+                 WHERE id=?
+                """,
+                (
+                    name, preset, method, fav.get("host", ""), fav.get("tenant", ""),
+                    fav.get("domain", ""), fav.get("service", ""), fav.get("kind", "queries"),
+                    fav.get("primitive", ""), str(fav.get("url") or ""),
+                    headers_json, qparams_json, safe_body, int(fav_id),
+                ),
+            )
+            saved_id = int(fav_id)
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO plugin_senior_api_client_favorites
+                    (name, preset, method, host, tenant, domain, service, kind, primitive, url,
+                     headers_json, query_params_json, body_text)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    name, preset, method, fav.get("host", ""), fav.get("tenant", ""),
+                    fav.get("domain", ""), fav.get("service", ""), fav.get("kind", "queries"),
+                    fav.get("primitive", ""), str(fav.get("url") or ""),
+                    headers_json, qparams_json, safe_body,
+                ),
+            )
+            saved_id = int(cur.lastrowid)
+        conn.commit()
+    return {"success": True, "id": saved_id}
+
+
+def list_favorites(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM plugin_senior_api_client_favorites ORDER BY updated_at DESC, id DESC"
+        ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["headers"] = json.loads(item.get("headers_json") or "{}")
+        except Exception:
+            item["headers"] = {}
+        try:
+            item["query_params"] = json.loads(item.get("query_params_json") or "{}")
+        except Exception:
+            item["query_params"] = {}
+        result.append(item)
+    return result
+
+
+def delete_favorite(fav_id: int, db_path: Optional[Path] = None) -> bool:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM plugin_senior_api_client_favorites WHERE id = ?", (int(fav_id),))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def record_history(entry: dict[str, Any], db_path: Optional[Path] = None) -> int:
+    init_db(db_path)
+    safe_headers = sanitize_headers(entry.get("headers") or {})
+    safe_body = sanitize_body_text(entry.get("body_text") or "")
+    preset = str(entry.get("preset") or "custom").strip().lower()
+    method = str(entry.get("method") or "GET").strip().upper()
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO plugin_senior_api_client_history
+                (preset, method, url, status_code, duration_ms, body_text, headers_sanitized_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                preset,
+                method,
+                str(entry.get("url") or ""),
+                int(entry["status_code"]) if entry.get("status_code") is not None else None,
+                int(entry["duration_ms"]) if entry.get("duration_ms") is not None else None,
+                safe_body,
+                json.dumps(safe_headers, ensure_ascii=False),
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def list_history(limit: int = 50, db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+    init_db(db_path)
+    safe_limit = max(1, min(200, int(limit or 50)))
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM plugin_senior_api_client_history ORDER BY created_at DESC, id DESC LIMIT ?",
+            (safe_limit,),
+        ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["headers"] = json.loads(item.get("headers_sanitized_json") or "{}")
+        except Exception:
+            item["headers"] = {}
+        result.append(item)
+    return result
+
+
+def clear_history(db_path: Optional[Path] = None) -> int:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM plugin_senior_api_client_history")
+        conn.commit()
+        return cur.rowcount
+
+
+# ─────────────────────── Integração opcional com Stract JSON ───────────────────────
+
+def find_stract_json_main() -> Optional[Path]:
+    plugins_root = Path(__file__).resolve().parent.parent
+    candidate = plugins_root / "stract-json" / "main.py"
+    return candidate if candidate.is_file() else None
+
+
+def open_response_in_stract_json(response_text: str) -> dict[str, Any]:
+    stract_main = find_stract_json_main()
+    if not stract_main:
+        return {"success": False, "error": "Plugin stract-json não encontrado neste ambiente."}
+    tmp_dir = Path(tempfile.gettempdir()) / "toolbox_senior_api_client"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_file = tmp_dir / f"response_{int(time.time())}.json"
+    tmp_file.write_text(str(response_text or ""), encoding="utf-8")
+    try:
+        subprocess.Popen([sys.executable, str(stract_main), str(tmp_file)])
+        return {"success": True, "path": str(tmp_file)}
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}

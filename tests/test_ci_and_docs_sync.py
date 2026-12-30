@@ -373,7 +373,7 @@ def test_generate_integrity_artifacts_zip_merge_exe_and_sbom(tmp_path: Path):
 def test_all_catalog_plugins_have_valid_readme_without_frontmatter():
     catalog = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
     plugin_ids = [entry["id"] for entry in catalog["plugins"]]
-    assert len(plugin_ids) == 8
+    assert len(plugin_ids) == 9
 
     for pid in plugin_ids:
         readme_path = ROOT / "plugins" / pid / "README.md"

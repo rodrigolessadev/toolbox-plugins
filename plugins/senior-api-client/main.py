@@ -1,0 +1,337 @@
+"""Entrypoint pywebview do plugin senior-api-client (Senior X Bridge & JobConvo API v2)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+PLUGIN_DIR = Path(__file__).resolve().parent
+if str(PLUGIN_DIR) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_DIR))
+PLUGINS_ROOT = PLUGIN_DIR.parent
+if str(PLUGINS_ROOT) not in sys.path:
+    sys.path.insert(0, str(PLUGINS_ROOT))
+
+from shared.web_utils import BasePluginApi, create_plugin_window
+
+try:
+    import webview
+except ImportError:
+    webview = None
+
+_domain_spec = importlib.util.spec_from_file_location(
+    "senior_api_client_domain", PLUGIN_DIR / "domain.py"
+)
+domain = importlib.util.module_from_spec(_domain_spec)
+_domain_spec.loader.exec_module(domain)
+
+
+class SeniorApiClientApi(BasePluginApi):
+    """Bridge IPC exposta ao frontend JS do plugin senior-api-client."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.auth = domain.AuthSessionStore()
+        self.openapi_spec: Optional[dict[str, Any]] = None
+        self.openapi_source: str = ""
+        domain.init_db()
+
+    # ─────────────────────── Metadados & Utilitários ───────────────────────
+
+    def get_plugin_version(self) -> Dict[str, Any]:
+        try:
+            pj = PLUGIN_DIR / "plugin.json"
+            if pj.is_file():
+                data = json.loads(pj.read_text(encoding="utf-8"))
+                return {"success": True, "version": data.get("version", "1.0.0")}
+        except Exception:
+            pass
+        return {"success": True, "version": "1.0.0"}
+
+    def get_defaults(self) -> Dict[str, Any]:
+        return {
+            "success": True,
+            "jobconvo_base_url": domain.JOBCONVO_BASE_URL,
+            "jobconvo_swagger_url": domain.JOBCONVO_SWAGGER_URL,
+            "senior_x_default_host": "platform.senior.com.br",
+            "can_open_stract_json": domain.find_stract_json_main() is not None,
+        }
+
+    def can_open_stract_json(self) -> Dict[str, Any]:
+        return {"success": True, "available": domain.find_stract_json_main() is not None}
+
+    def build_url(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            url = domain.build_request_url(payload or {})
+            return {"success": True, "url": url}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    # ─────────────────────── Execução HTTP ───────────────────────
+
+    def send_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        data = payload or {}
+        preset = str(data.get("preset") or "custom").strip().lower()
+        method = str(data.get("method") or "GET").strip().upper()
+        body_text = str(data.get("body_text") or "")
+        timeout_sec = int(data.get("timeout_sec") or domain.DEFAULT_TIMEOUT_SEC)
+        raw_headers = data.get("headers") if isinstance(data.get("headers"), dict) else {}
+        headers: Dict[str, str] = {
+            str(k).strip(): str(v)
+            for k, v in raw_headers.items()
+            if str(k).strip()
+        }
+
+        try:
+            url = domain.build_request_url(data)
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+        # Injeta Authorization Bearer da sessão em memória se não sobrescrito manualmente
+        has_auth_header = any(k.lower() == "authorization" for k in headers)
+        if not has_auth_header:
+            auth_header = self.auth.get_auth_header()
+            if auth_header:
+                headers["Authorization"] = auth_header
+
+        resp = domain.execute_http_request(
+            method=method,
+            url=url,
+            headers=headers,
+            body_text=body_text,
+            timeout_sec=timeout_sec,
+        )
+
+        # Persiste histórico sanitizado no SQLite Central (Abordagem B)
+        try:
+            domain.record_history(
+                {
+                    "preset": preset,
+                    "method": method,
+                    "url": url,
+                    "status_code": resp.get("status_code"),
+                    "duration_ms": resp.get("duration_ms"),
+                    "body_text": body_text,
+                    "headers": headers,
+                }
+            )
+        except Exception:
+            pass
+
+        if not resp.get("success"):
+            return resp
+
+        status_code = int(resp.get("status_code") or 0)
+        if status_code >= 400:
+            openapi_path = str(data.get("openapi_path") or data.get("url") or url)
+            resp["parsed_error"] = domain.parse_api_error(
+                body_text=resp.get("body", ""),
+                status_code=status_code,
+                spec=self.openapi_spec,
+                path=openapi_path,
+                method=method,
+            )
+        else:
+            resp["parsed_error"] = None
+
+        return resp
+
+    # ─────────────────────── Autenticação (EM MEMÓRIA) ───────────────────────
+
+    def auth_login(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        data = payload or {}
+        return self.auth.login_senior_x(
+            host=str(data.get("host") or "platform.senior.com.br"),
+            tenant=str(data.get("tenant") or ""),
+            username=str(data.get("username") or ""),
+            password=str(data.get("password") or ""),
+            login_mode=str(data.get("login_mode") or "bridge"),
+        )
+
+    def auth_refresh(self) -> Dict[str, Any]:
+        return self.auth.refresh_senior_x_token()
+
+    def auth_set_manual_token(
+        self, token: str, expires_in: int = 0
+    ) -> Dict[str, Any]:
+        clean = str(token or "").strip()
+        if not clean:
+            return {"success": False, "error": "Informe o token Bearer."}
+        status = self.auth.set_token_data(
+            access_token=clean,
+            refresh_token="",
+            expires_in=int(expires_in or 0),
+            source="manual",
+        )
+        domain.write_log("INFO", "auth", "Token Bearer manual definido em memória.")
+        return {"success": True, **status}
+
+    def auth_get_status(self) -> Dict[str, Any]:
+        return {"success": True, **self.auth.get_status()}
+
+    def auth_logout(self) -> Dict[str, Any]:
+        status = self.auth.clear()
+        domain.write_log("INFO", "auth", "Sessão Bearer limpa da memória.")
+        return {"success": True, **status}
+
+    # ─────────────────────── OpenAPI / Swagger ───────────────────────
+
+    def import_openapi_file_dialog(self) -> Dict[str, Any]:
+        try:
+            if not webview or not webview.windows:
+                return {"success": False, "error": "Janela principal não encontrada."}
+            win = webview.windows[0]
+            result = win.create_file_dialog(
+                webview.OPEN_DIALOG,
+                allow_multiple=False,
+                file_types=(
+                    "Contratos OpenAPI/Swagger (*.json;*.yaml;*.yml)",
+                    "Todos os arquivos (*.*)",
+                ),
+            )
+            if not result:
+                return {"success": False, "cancelled": True}
+            file_path = result[0] if isinstance(result, (list, tuple)) else result
+            spec = domain.load_openapi_from_file(file_path)
+            self.openapi_spec = spec
+            self.openapi_source = str(file_path)
+            endpoints = domain.list_openapi_endpoints(spec)
+            title = str((spec.get("info") or {}).get("title") or Path(file_path).name)
+            return {
+                "success": True,
+                "source": self.openapi_source,
+                "title": title,
+                "endpoints": endpoints,
+            }
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def import_openapi_url(self, url: str) -> Dict[str, Any]:
+        try:
+            spec = domain.load_openapi_from_url(url)
+            self.openapi_spec = spec
+            self.openapi_source = str(url).strip()
+            endpoints = domain.list_openapi_endpoints(spec)
+            title = str((spec.get("info") or {}).get("title") or self.openapi_source)
+            return {
+                "success": True,
+                "source": self.openapi_source,
+                "title": title,
+                "endpoints": endpoints,
+            }
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def get_openapi_endpoints(self) -> Dict[str, Any]:
+        if not self.openapi_spec:
+            return {"success": True, "loaded": False, "source": "", "endpoints": []}
+        return {
+            "success": True,
+            "loaded": True,
+            "source": self.openapi_source,
+            "endpoints": domain.list_openapi_endpoints(self.openapi_spec),
+        }
+
+    def get_openapi_rules(self, path: str, method: str) -> Dict[str, Any]:
+        if not self.openapi_spec:
+            return {"success": True, "has_schema": False, "rules": []}
+        info = domain.extract_endpoint_rules(self.openapi_spec, path, method)
+        return {"success": True, "has_schema": info["has_schema"], "rules": info["rules"]}
+
+    def generate_example_payload(self, path: str, method: str) -> Dict[str, Any]:
+        if not self.openapi_spec:
+            return {"success": False, "error": "Importe um contrato OpenAPI/Swagger primeiro."}
+        payload = domain.generate_example_payload(self.openapi_spec, path, method)
+        return {"success": True, "payload": payload}
+
+    def validate_payload(self, body_text: str, path: str, method: str) -> Dict[str, Any]:
+        if not self.openapi_spec:
+            return {
+                "success": False,
+                "error": "Importe um contrato OpenAPI/Swagger para validar o payload.",
+            }
+        issues = domain.validate_payload_against_schema(
+            body_text=body_text,
+            spec=self.openapi_spec,
+            path=path,
+            method=method,
+        )
+        return {"success": True, "valid": len(issues) == 0, "issues": issues}
+
+    def insert_missing_fields(
+        self, body_text: str, error_items: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        try:
+            updated = domain.insert_missing_fields(body_text, error_items or [])
+            return {"success": True, "body_text": updated}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    # ─────────────────────── Favoritos & Histórico (SQLite Central) ───────────────────────
+
+    def list_favorites(self) -> Dict[str, Any]:
+        try:
+            return {"success": True, "favorites": domain.list_favorites()}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def save_favorite(self, fav: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return domain.save_favorite(fav or {})
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def delete_favorite(self, fav_id: int) -> Dict[str, Any]:
+        try:
+            deleted = domain.delete_favorite(int(fav_id))
+            return {"success": deleted}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def list_history(self, limit: int = 50) -> Dict[str, Any]:
+        try:
+            return {"success": True, "history": domain.list_history(limit=limit)}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def clear_history(self) -> Dict[str, Any]:
+        try:
+            removed = domain.clear_history()
+            return {"success": True, "removed": removed}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    # ─────────────────────── Integração Stract JSON ───────────────────────
+
+    def open_in_stract_json(self, response_text: str) -> Dict[str, Any]:
+        return domain.open_response_in_stract_json(response_text)
+
+
+def main() -> None:
+    api = SeniorApiClientApi()
+    ui_index = PLUGIN_DIR / "ui" / "index.html"
+    window = create_plugin_window(
+        title="Senior X API Client",
+        entry_html=ui_index,
+        js_api=api,
+        plugin_dir=PLUGIN_DIR,
+        width=1240,
+        height=820,
+        min_size=(900, 620),
+    )
+
+    if window is not None and hasattr(window, "events"):
+        def _on_closing() -> None:
+            api.auth.clear()
+
+        window.events.closing += _on_closing
+
+    if webview:
+        webview.start(debug=False)
+
+
+if __name__ == "__main__":
+    main()
