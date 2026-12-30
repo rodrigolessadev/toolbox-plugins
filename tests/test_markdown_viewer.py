@@ -3472,6 +3472,44 @@ def test_issue_416_tables_wrap_and_end_key():
     assert "Shift-End" in bundle
 
 
+def test_issue_422_image_regex_order_and_local_src_preservation():
+    """Valida ordem imagem-antes-de-link em markdown-field.js e preservação de data-local-src (#422)."""
+    mv_dir = Path(__file__).resolve().parent.parent / "plugins" / "markdown-viewer"
+    mf_path = mv_dir / "ui" / "vendor" / "markdown-field.js"
+    mf_js = mf_path.read_text(encoding="utf-8")
+    app_js = (mv_dir / "ui" / "app.js").read_text(encoding="utf-8")
+
+    # 1. Regex de imagem (!\[) vem antes da regex de link (\[)
+    img_idx = mf_js.index(r"s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g")
+    link_idx = mf_js.index(r"s.replace(/\[([^\]]+)\]\(([^)]+)\)/g")
+    assert img_idx < link_idx
+
+    # 2. Execução real via Node garante <img> para imagem e <a> para link comum
+    script = f"""
+    const fs = require('fs');
+    const code = fs.readFileSync({str(mf_path)!r}, 'utf8');
+    const vm = require('vm');
+    const ctx = vm.createContext({{ window: {{}}, console }});
+    vm.runInContext(code, ctx);
+    const htmlImg = ctx.inlineMarkdown('![imagem (31)](imagem%20%2831%29.png)');
+    const htmlLink = ctx.inlineMarkdown('[doc](https://example.com)');
+    console.log(JSON.stringify({{ htmlImg, htmlLink }}));
+    """
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    data = json.loads(proc.stdout.strip())
+    assert '<img src="imagem%20%2831%29.png" alt="imagem (31)"' in data["htmlImg"]
+    assert "!<a" not in data["htmlImg"]
+    assert '<a href="https://example.com"' in data["htmlLink"]
+
+    # 3. Sanitizador preserva data-local-src com bloqueio de esquemas inseguros e resolvePreviewImages o consome
+    assert "img: new Set(['src', 'data-local-src', 'alt', 'title', 'width', 'height'])" in app_js
+    assert "function isSafeLocalImgSrc(" in app_js
+    assert 'data-local-src="${escapePreviewAttr(trimmedSrc)}"' in app_js
+    assert "el.setAttribute('data-local-src', trimmedSrc);" in app_js
+    assert "img.getAttribute('data-local-src') || img.getAttribute('src')" in app_js
+    assert "img.removeAttribute('data-local-src');" in app_js
+
+
 
 
 
