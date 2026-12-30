@@ -865,6 +865,7 @@
     folderTree: [],
     folderName: 'Explorador',
     jsonOnly: false,
+    jsonOnlyUserSet: false,
     isExplorerCollapsed: false,
     isOutlineCollapsed: false,
     isSidebarVisible: true,
@@ -2151,6 +2152,7 @@
       isOutlineCollapsed: state.isOutlineCollapsed,
       isSidebarVisible: state.isSidebarVisible,
       jsonOnly: state.jsonOnly,
+      jsonOnlyUserSet: state.jsonOnlyUserSet,
       tabs: sessionTabs,
     };
     try {
@@ -2160,7 +2162,29 @@
     }
   }
 
+  function syncJsonOnlyButtonUi() {
+    if (!els.btnToggleJsonOnly) return;
+    els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
+    els.btnToggleJsonOnly.textContent = state.jsonOnly ? '.json' : 'Tudo';
+    els.btnToggleJsonOnly.title = state.jsonOnly
+      ? 'Filtrando apenas .json/.ndjson/.jsonl. Clique para exibir todos os arquivos suportados (texto, logs, código, imagens, PDF e Office).'
+      : 'Exibindo todos os arquivos suportados (texto, logs, código, imagens, PDF e Office). Clique para filtrar apenas .json/.ndjson/.jsonl.';
+  }
+
+  function applyRestoredJsonOnlyPref(sessionData) {
+    if (sessionData && sessionData.jsonOnlyUserSet === true && typeof sessionData.jsonOnly === 'boolean') {
+      state.jsonOnly = sessionData.jsonOnly;
+      state.jsonOnlyUserSet = true;
+    } else {
+      // Migração de sessões legadas (pré-v2.3.1 gravavam jsonOnly: true como default automático)
+      state.jsonOnly = false;
+      state.jsonOnlyUserSet = false;
+    }
+    syncJsonOnlyButtonUi();
+  }
+
   async function restoreSessionAndInitialFile() {
+    syncJsonOnlyButtonUi();
     if (!state.api) {
       createTab({ content: '' });
       return;
@@ -2176,13 +2200,7 @@
         if (d.editorTheme) state.editorTheme = d.editorTheme;
         if (typeof d.sidebarWidth === 'number') state.sidebarWidth = Math.max(160, Math.min(480, d.sidebarWidth));
         if (typeof d.sidebarSplitRatio === 'number') state.editorSplitPercent = Math.max(20, Math.min(80, d.sidebarSplitRatio));
-        if (typeof d.jsonOnly === 'boolean') {
-          state.jsonOnly = d.jsonOnly;
-        }
-        if (els.btnToggleJsonOnly) {
-          els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
-          els.btnToggleJsonOnly.textContent = state.jsonOnly ? '.json' : 'Tudo';
-        }
+        applyRestoredJsonOnlyPref(d);
         if (typeof d.isExplorerCollapsed === 'boolean') applyExplorerCollapsed(d.isExplorerCollapsed);
         if (typeof d.isOutlineCollapsed === 'boolean') applyOutlineCollapsed(d.isOutlineCollapsed);
         if (typeof d.isSidebarVisible === 'boolean') applySidebarVisibility(d.isSidebarVisible);
@@ -3526,8 +3544,8 @@
     els.btnNewExplorerDir.addEventListener('click', () => openCreateModal('dir', state.openedFolder));
     els.btnToggleJsonOnly.addEventListener('click', async () => {
       state.jsonOnly = !state.jsonOnly;
-      els.btnToggleJsonOnly.classList.toggle('active', state.jsonOnly);
-      els.btnToggleJsonOnly.textContent = state.jsonOnly ? '.json' : 'Tudo';
+      state.jsonOnlyUserSet = true;
+      syncJsonOnlyButtonUi();
       if (state.openedFolder) await refreshExplorer();
       scheduleSessionSave();
     });
