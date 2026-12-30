@@ -3051,3 +3051,129 @@ console.log('ISSUE_376_OK');
     assert "ISSUE_376_OK" in proc.stdout
 
 
+def test_issue_385_zoom_control_and_ctrl_scroll():
+    """Issue #385: valida widget de Zoom na status bar, Ctrl+Scroll, faixas/clamps e persistência."""
+    ui_dir = ROOT / "plugins" / "markdown-viewer" / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    css = (ui_dir / "style.css").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    # 1. Marcação e CSS (font-size via --editor-zoom-factor, sem transform: scale)
+    for snippet in (
+        'id="zoomControlWidget"',
+        'id="btnZoomOut"',
+        'id="btnZoomReset"',
+        'id="btnZoomIn"',
+        'onclick="adjustZoom(-1)"',
+        'onclick="resetZoom()"',
+        'onclick="adjustZoom(1)"',
+    ):
+        assert snippet in html, f"Snippet de zoom ausente em index.html: {snippet}"
+
+    assert "--editor-zoom-factor: 1;" in css
+    assert "#codeMirrorHost .cm-editor .cm-scroller" in css
+    assert "calc(13.5px * var(--editor-zoom-factor, 1))" in css
+    assert ".preview-content" in css
+    assert "calc(14px * var(--editor-zoom-factor, 1))" in css
+    assert ".media-sheet-table" in css
+    assert "calc(12px * var(--editor-zoom-factor, 1))" in css
+    assert "transform: scale(" not in css
+
+    # 2. Persistência e listener wheel non-passive
+    assert "zoomPercent: 100," in app_js
+    assert "zoomPercent: clampZoomValue(globalState.zoomPercent, TEXT_ZOOM_RANGE)" in app_js
+    assert "{ passive: false }" in app_js
+    assert "e.preventDefault()" in app_js
+
+    # 3. Testa roteamento, clamp, reset e ocultação em PDF via Node.js
+    app_js_path = (ui_dir / "app.js").resolve()
+    node_code = f"""
+const assert = require('assert');
+const fs = require('fs');
+const src = fs.readFileSync({json.dumps(str(app_js_path))}, 'utf8');
+const s = src.indexOf('const TEXT_ZOOM_RANGE =');
+const e = src.indexOf("if (typeof window !== 'undefined' && typeof window.addEventListener === 'function')", s);
+if (s < 0 || e < 0) throw new Error('Bloco de zoom nao encontrado');
+
+let activeTab = {{ fileType: 'markdown', imageZoom: 100, imageFit: true }};
+const globalState = {{ zoomPercent: 100 }};
+const cssVars = {{}};
+let measured = 0;
+let saveScheduled = 0;
+let imageUiCalls = 0;
+const makeEl = () => ({{
+  textContent: '',
+  disabled: false,
+  classList: {{
+    _s: new Set(),
+    add(c) {{ this._s.add(c); }},
+    remove(c) {{ this._s.delete(c); }},
+    contains(c) {{ return this._s.has(c); }},
+  }},
+}});
+const els = {{
+  zoomControlWidget: makeEl(),
+  zoomControlSep: makeEl(),
+  btnZoomOut: makeEl(),
+  btnZoomReset: makeEl(),
+  btnZoomIn: makeEl(),
+}};
+const document = {{
+  documentElement: {{ style: {{ setProperty(k, v) {{ cssVars[k] = v; }} }} }},
+  getElementById(id) {{ return els[id] || null; }},
+}};
+const cmEditor = {{ view: {{ requestMeasure() {{ measured += 1; }} }} }};
+function getActiveTab() {{ return activeTab; }}
+function scheduleSessionSave() {{ saveScheduled += 1; }}
+function applyMediaImageZoomUi(tab) {{ imageUiCalls += 1; syncZoomControlUi(tab); }}
+
+eval(src.slice(s, e));
+
+// Markdown/Texto: faixa 60-200, passo 10
+assert.deepStrictEqual(getActiveZoomRange(), {{ mode: 'text', min: 60, max: 200, step: 10 }});
+assert.strictEqual(adjustZoom(1), 110);
+assert.strictEqual(globalState.zoomPercent, 110);
+assert.strictEqual(cssVars['--editor-zoom-factor'], '1.1');
+assert.strictEqual(els.btnZoomReset.textContent, '110%');
+assert.ok(measured >= 1 && saveScheduled >= 1);
+
+assert.strictEqual(applyZoom(999), 200);
+assert.strictEqual(els.btnZoomIn.disabled, true);
+assert.strictEqual(applyZoom(10), 60);
+assert.strictEqual(els.btnZoomOut.disabled, true);
+assert.strictEqual(resetZoom(), 100);
+assert.strictEqual(cssVars['--editor-zoom-factor'], '1');
+
+// Office reutiliza faixa de texto
+activeTab = {{ fileType: 'spreadsheet' }};
+assert.strictEqual(getActiveZoomRange().mode, 'text');
+assert.strictEqual(adjustZoom(1), 110);
+
+// Imagem: faixa 20-400, passo 20, sai de imageFit
+activeTab = {{ fileType: 'image', imageZoom: 100, imageFit: true }};
+assert.strictEqual(getActiveZoomRange().mode, 'image');
+assert.strictEqual(adjustZoom(1), 120);
+assert.strictEqual(activeTab.imageFit, false);
+assert.strictEqual(activeTab.imageZoom, 120);
+assert.strictEqual(els.btnZoomReset.textContent, '120%');
+assert.ok(imageUiCalls >= 1);
+assert.strictEqual(applyZoom(500), 400);
+assert.strictEqual(applyZoom(5), 20);
+assert.strictEqual(resetZoom(), 100);
+
+// PDF: oculta e desabilita controle
+activeTab = {{ fileType: 'pdf' }};
+assert.strictEqual(getActiveZoomRange().disabled, true);
+assert.strictEqual(adjustZoom(1), null);
+syncZoomControlUi();
+assert.strictEqual(els.zoomControlWidget.classList.contains('hidden'), true);
+assert.strictEqual(els.btnZoomIn.disabled, true);
+
+console.log('ISSUE_385_OK');
+"""
+    proc = subprocess.run(["node", "-e", node_code], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, f"Erro Node issue #385: {proc.stderr}\n{proc.stdout}"
+    assert "ISSUE_385_OK" in proc.stdout
+
+
+
