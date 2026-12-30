@@ -2046,32 +2046,66 @@ def _fetch_dev_senior_text(url: str, timeout_sec: int = DEFAULT_TIMEOUT_SEC) -> 
         return raw_bytes.decode("utf-8", errors="replace")
 
 
-def _parse_catalog_links(html_text: str, base_url: str, path_prefix: str) -> list[dict[str, str]]:
+def _parse_catalog_links(
+    html_text: str,
+    base_url: str,
+    path_prefix: str,
+    parent_tag: Optional[str] = None,
+    parent_class: Optional[str] = None,
+) -> list[dict[str, str]]:
     from html.parser import HTMLParser
+
+    want_tag = parent_tag.lower() if parent_tag else None
+    want_class = parent_class.lower() if parent_class else None
+    void_tags = frozenset({
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    })
 
     class _LinkParser(HTMLParser):
         def __init__(self) -> None:
             super().__init__()
+            self._stack: list[tuple[str, frozenset[str]]] = []
             self._cur_href: Optional[str] = None
             self._cur_text: list[str] = []
+            self._cur_allowed: bool = False
             self.items: list[tuple[str, str]] = []
 
+        def _matches_ancestors(self) -> bool:
+            if want_tag and not any(t == want_tag for t, _ in self._stack):
+                return False
+            if want_class and not any(want_class in cls for _, cls in self._stack):
+                return False
+            return True
+
         def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
-            if tag.lower() == "a":
-                attr_map = {k.lower(): (v or "") for k, v in attrs}
+            t_low = tag.lower()
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            if t_low == "a":
                 self._cur_href = attr_map.get("href", "").strip()
                 self._cur_text = []
+                self._cur_allowed = self._matches_ancestors()
+            if t_low not in void_tags:
+                classes = frozenset(c.lower() for c in attr_map.get("class", "").split() if c)
+                self._stack.append((t_low, classes))
 
         def handle_data(self, data: str) -> None:
-            if self._cur_href is not None:
+            if self._cur_href is not None and self._cur_allowed:
                 self._cur_text.append(data)
 
         def handle_endtag(self, tag: str) -> None:
-            if tag.lower() == "a" and self._cur_href is not None:
-                label = " ".join("".join(self._cur_text).split()).strip()
-                self.items.append((self._cur_href, label))
+            t_low = tag.lower()
+            if t_low == "a" and self._cur_href is not None:
+                if self._cur_allowed:
+                    label = " ".join("".join(self._cur_text).split()).strip()
+                    self.items.append((self._cur_href, label))
                 self._cur_href = None
                 self._cur_text = []
+                self._cur_allowed = False
+            for idx in range(len(self._stack) - 1, -1, -1):
+                if self._stack[idx][0] == t_low:
+                    del self._stack[idx:]
+                    break
 
     parser = _LinkParser()
     parser.feed(html_text or "")
@@ -2104,32 +2138,38 @@ def _parse_catalog_links(html_text: str, base_url: str, path_prefix: str) -> lis
 
 def _extract_spec_urls_from_html(html_text: str, page_url: str) -> list[str]:
     candidates: list[str] = []
-    # Busca URLs ou referências relativas para .yaml / .yml / .json
-    for match in re.finditer(
-        r"""(?:href|src|url)\s*[:=]\s*["']?([^"'\s>)]+\.(?:ya?ml|json))(?:\?[^"'\s>)]*)?""",
-        html_text or "",
-        flags=re.IGNORECASE,
-    ):
-        raw = match.group(1).strip()
-        abs_url = urllib.parse.urljoin(page_url, raw)
-        try:
-            safe = _validate_dev_senior_url(abs_url)
-            if safe not in candidates:
-                candidates.append(safe)
-        except ValueError:
-            continue
+    text = html_text or ""
+    patterns = (
+        r"""(?:href|src|url|spec-url|data-url|spec)\s*[:=]\s*["']?([^"'\s>)]+\.(?:ya?ml|json))(?:\?[^"'\s>)]*)?""",
+        r"""["'](https?://[^"'\s>)]+\.(?:ya?ml|json)|/[^"'\s>)]+\.(?:ya?ml|json)|[A-Za-z0-9._/-]+\.(?:ya?ml|json))(?:\?[^"'\s>)]*)?["']""",
+    )
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+            raw = match.group(1).strip()
+            abs_url = urllib.parse.urljoin(page_url, raw)
+            try:
+                safe = _validate_dev_senior_url(abs_url)
+                if safe not in candidates:
+                    candidates.append(safe)
+            except ValueError:
+                continue
     return candidates
 
 
 def fetch_senior_products(fetch_fn=_fetch_dev_senior_text) -> dict[str, Any]:
-    """Lista produtos públicos de https://dev.senior.com.br/apis_privadas/ (com cache em memória 15 min)."""
+    """Lista produtos públicos de https://dev.senior.com.br/apis_privadas/ (apenas links em <h5>)."""
     cache_key = "products"
     cached = _cache_get(cache_key)
     if cached is not None:
         return {"success": True, "products": cached, "cached": True}
     try:
         html_text = fetch_fn(DEV_SENIOR_PRODUCTS_URL)
-        products = _parse_catalog_links(html_text, DEV_SENIOR_PRODUCTS_URL, "/apis_privadas/")
+        products = _parse_catalog_links(
+            html_text,
+            DEV_SENIOR_PRODUCTS_URL,
+            "/apis_privadas/",
+            parent_tag="h5",
+        )
         if not products:
             return {
                 "success": False,
@@ -2157,9 +2197,16 @@ def fetch_senior_categories(product_id: str, fetch_fn=_fetch_dev_senior_text) ->
     url = f"{DEV_SENIOR_ORIGIN}/apis_privadas/{prod}/"
     try:
         html_text = fetch_fn(url)
-        categories = _parse_catalog_links(html_text, url, f"/apis_privadas/{prod}/")
+        # Prioriza <ul class="kbse"> com links /api_privada/{produto}_{categoria}/
+        categories = _parse_catalog_links(
+            html_text,
+            url,
+            "/api_privada/",
+            parent_class="kbse",
+        )
         if not categories:
-            # Tenta também links /api_privada/{produto}_{categoria}/
+            categories = _parse_catalog_links(html_text, url, f"/apis_privadas/{prod}/")
+        if not categories:
             categories = _parse_catalog_links(html_text, url, "/api_privada/")
         if not categories:
             return {
@@ -2227,6 +2274,11 @@ def fetch_senior_category_spec(
             except Exception as exc:
                 last_err = str(exc)
                 continue
+        write_log(
+            "WARN",
+            "catalog",
+            f"Spec OpenAPI/Swagger não encontrado para {prod}/{cat} ({len(spec_urls)} tentativa(s))",
+        )
         return {
             "success": False,
             "error": (
