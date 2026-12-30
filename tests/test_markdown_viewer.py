@@ -3376,6 +3376,37 @@ def test_issue_414_encode_local_image_path(tmp_path: Path):
     assert "/[\\s()]/.test(rawPath)" in app_js
 
 
+def test_issue_416_tables_wrap_and_end_key():
+    """Valida modo Tabelas independente de Total e teclas End/Shift+End no CodeMirror 6 (#416)."""
+    mv_dir = Path(__file__).resolve().parent.parent / "plugins" / "markdown-viewer"
+    cm_editor = (mv_dir / "ui" / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    bundle = (mv_dir / "ui" / "vendor" / "codemirror.bundle.js").read_text(encoding="utf-8")
+    style_css = (mv_dir / "ui" / "style.css").read_text(encoding="utf-8")
+
+    # 1. cursorLineEnd e selectLineEnd importados e registrados antes de defaultKeymap
+    assert "cursorLineEnd" in cm_editor
+    assert "selectLineEnd" in cm_editor
+    end_idx = cm_editor.index("{ key: 'End', run: cursorLineEnd, preventDefault: true }")
+    shift_end_idx = cm_editor.index("{ key: 'Shift-End', run: selectLineEnd, preventDefault: true }")
+    default_idx = cm_editor.index("...defaultKeymap")
+    assert end_idx < default_idx
+    assert shift_end_idx < default_idx
+
+    # 2. requestMeasure() chamado em setWrapMode() e classe cm-wrap-tables aplicada no modo 'tables'
+    assert "view.requestMeasure();" in cm_editor
+    assert "cm-wrap-tables" in cm_editor
+
+    # 3. Regras CSS isolam largura de .cm-content no modo Tabelas e habilitam scroll na linha de tabela
+    assert ".cm-editor.cm-wrap-tables .cm-content" in style_css
+    assert "max-width: 100%;" in style_css
+    assert "overflow-x: auto;" in style_css
+
+    # 4. Bundle offline sincronizado com cm-editor.js
+    assert "cm-wrap-tables" in bundle
+    assert "requestMeasure" in bundle
+    assert "Shift-End" in bundle
+
+
 
 
 

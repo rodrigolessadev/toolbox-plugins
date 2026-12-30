@@ -17,7 +17,14 @@ import {
   lineNumbers,
   rectangularSelection,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, redo } from '@codemirror/commands';
+import {
+  cursorLineEnd,
+  defaultKeymap,
+  history,
+  historyKeymap,
+  redo,
+  selectLineEnd,
+} from '@codemirror/commands';
 import {
   highlightSelectionMatches,
   search,
@@ -233,7 +240,13 @@ function getFocusExtensions(enabled) {
 
 function getWrapExtensions(mode) {
   if (mode === 'none') return [tableHighlightPlugin];
-  if (mode === 'tables') return [EditorView.lineWrapping, tableHighlightNoWrapPlugin];
+  if (mode === 'tables') {
+    return [
+      EditorView.editorAttributes.of({ class: 'cm-wrap-tables' }),
+      EditorView.lineWrapping,
+      tableHighlightNoWrapPlugin,
+    ];
+  }
   return [EditorView.lineWrapping, tableHighlightPlugin];
 }
 
@@ -471,6 +484,8 @@ function createEditor(container, options = {}) {
         { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
         { key: 'Ctrl-Shift-z', run: redo, preventDefault: true },
         { key: 'Ctrl-Shift-Z', run: redo, preventDefault: true },
+        { key: 'End', run: cursorLineEnd, preventDefault: true },
+        { key: 'Shift-End', run: selectLineEnd, preventDefault: true },
         ...closeBracketsKeymap,
         ...foldKeymap,
         ...searchKeymap,
@@ -626,6 +641,7 @@ function createEditor(container, options = {}) {
       view.dispatch({
         effects: wrapCompartment.reconfigure(getWrapExtensions(currentWrapMode)),
       });
+      view.requestMeasure();
     },
     getWrapMode() {
       return currentWrapMode;
