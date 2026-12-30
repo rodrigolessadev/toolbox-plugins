@@ -186,7 +186,7 @@
       "command": "office-viewer",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/office-viewer-1.1.0/office-viewer.zip",
-      "sha256": "e0a7ec963c2f5cd5170728572bd17f568337bbcf6e782a613e13261c069046b2",
+      "sha256": "10c9569f37c53f154714e16867a3f51dd99608ff96da9611e1a60c9d171c711c",
       "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
       "updated_at": "2026-12-30"
