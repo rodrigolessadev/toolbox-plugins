@@ -494,7 +494,7 @@ html, body {
   min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--sheet-zoom-factor, 1));
 }
 
 .data-table thead th {
@@ -914,3 +914,44 @@ mark.find-hit.is-current {
 .toast.is-success { border-left-color: var(--success); }
 .toast.is-error { border-left-color: var(--danger); }
 .toast.is-warning { border-left-color: var(--warning); }
+
+/* ─────────────────────── Barra de Status & Zoom Unificado (#387) ─────────────────────── */
+
+:root {
+  --sheet-zoom-factor: 1;
+}
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 14px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--fg-subtle);
+  flex-shrink: 0;
+}
+
+.status-left,
+.status-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.zoom-controls.hidden {
+  display: none;
+}
+
+.zoom-controls .btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.zoom-label {
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}

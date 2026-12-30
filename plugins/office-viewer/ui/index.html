@@ -114,15 +114,6 @@
       </div>
 
       <div class="sub-toolbar-right">
-        <div class="zoom-controls" aria-label="Zoom do documento">
-          <button type="button" id="btnZoomOut" class="btn btn-secondary btn-xs icon-only-btn" title="Diminuir zoom" aria-label="Diminuir zoom">
-            <span data-icon="minus"></span>
-          </button>
-          <button type="button" id="btnZoomReset" class="btn btn-ghost btn-xs zoom-label" title="Redefinir zoom para 100%">100%</button>
-          <button type="button" id="btnZoomIn" class="btn btn-secondary btn-xs icon-only-btn" title="Aumentar zoom" aria-label="Aumentar zoom">
-            <span data-icon="plus"></span>
-          </button>
-        </div>
         <span id="docMetaSummary" class="meta-text"></span>
       </div>
     </div>
@@ -215,6 +206,24 @@
         </div>
       </div>
     </div>
+
+    <!-- Global Status Bar -->
+    <footer id="statusBar" class="status-bar" role="contentinfo">
+      <div class="status-left">
+        <span class="meta-text">Somente leitura • 100% offline</span>
+      </div>
+      <div class="status-right">
+        <div id="zoomControlWidget" class="zoom-controls hidden" role="group" aria-label="Controle de zoom">
+          <button type="button" id="btnZoomOut" class="btn btn-secondary btn-xs icon-only-btn" title="Diminuir zoom (Ctrl + Scroll)" aria-label="Diminuir zoom">
+            <span data-icon="minus"></span>
+          </button>
+          <button type="button" id="btnZoomReset" class="btn btn-ghost btn-xs zoom-label" title="Clique para redefinir zoom para 100%" aria-label="Redefinir zoom para 100%">100%</button>
+          <button type="button" id="btnZoomIn" class="btn btn-secondary btn-xs icon-only-btn" title="Aumentar zoom (Ctrl + Scroll)" aria-label="Aumentar zoom">
+            <span data-icon="plus"></span>
+          </button>
+        </div>
+      </div>
+    </footer>
 
     <!-- Toast Container -->
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>

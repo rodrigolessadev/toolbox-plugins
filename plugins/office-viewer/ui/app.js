@@ -299,8 +299,22 @@
     };
   }
 
+  const ZOOM_MIN = 60;
+  const ZOOM_MAX = 200;
+  const ZOOM_STEP = 10;
+
+  function clampZoom(value) {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return 100;
+    return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(num)));
+  }
+
   const OfficeViewerHelpers = {
     PAGE_SIZE,
+    ZOOM_MIN,
+    ZOOM_MAX,
+    ZOOM_STEP,
+    clampZoom,
     sanitizeDocHtml,
     detectCsvDelimiter,
     escapeMarkdownCell,
@@ -350,6 +364,7 @@
       "btnCopyMarkdown", "btnExportCsv",
       "docToolbar", "docSearchInput", "docSearchCount", "docSearchNav",
       "btnDocFindPrev", "btnDocFindNext", "btnZoomOut", "btnZoomReset", "btnZoomIn", "docMetaSummary",
+      "statusBar", "zoomControlWidget",
       "emptyState", "sheetView", "tableScrollContainer", "sheetTable", "sheetThead", "sheetTbody",
       "sheetEmptyFilter", "sheetTabsBar", "sheetMetaInfo", "btnPagePrev", "pageIndicator", "btnPageNext",
       "docView", "docPaper", "docContent",
@@ -394,10 +409,17 @@
     persistSession();
   }
 
+  let sessionSaveTimer = null;
+
   function persistSession() {
     if (!hasPywebview() || !window.pywebview.api.save_session) return;
     const payload = buildSessionPayload(state.tabs, state.activeTabId, state.theme);
     window.pywebview.api.save_session(payload).catch(() => {});
+  }
+
+  function schedulePersistSession(delayMs = 300) {
+    clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = setTimeout(persistSession, delayMs);
   }
 
   /* ------------------------------------------------------------------------
@@ -757,13 +779,59 @@
     els.pageIndicator.textContent = `Pág. ${tab.page} / ${totalPages}`;
     els.btnPagePrev.disabled = tab.page <= 1;
     els.btnPageNext.disabled = tab.page >= totalPages;
+    applyZoom(tab);
   }
 
-  function applyDocZoom(tab) {
-    const z = Math.min(200, Math.max(60, Number(tab.zoom) || 100));
+  function isSpreadsheetType(type) {
+    return type === "csv" || type === "xls" || type === "xlsx";
+  }
+
+  function applyZoom(tab) {
+    if (!tab) {
+      if (els.zoomControlWidget) els.zoomControlWidget.classList.add("hidden");
+      if (els.btnZoomOut) els.btnZoomOut.disabled = true;
+      if (els.btnZoomReset) els.btnZoomReset.disabled = true;
+      if (els.btnZoomIn) els.btnZoomIn.disabled = true;
+      return null;
+    }
+
+    const z = clampZoom(tab.zoom);
     tab.zoom = z;
-    els.btnZoomReset.textContent = `${z}%`;
-    els.docPaper.style.zoom = `${z}%`;
+
+    if (els.zoomControlWidget) els.zoomControlWidget.classList.remove("hidden");
+    if (els.btnZoomReset) {
+      els.btnZoomReset.disabled = false;
+      els.btnZoomReset.textContent = `${z}%`;
+    }
+    if (els.btnZoomOut) els.btnZoomOut.disabled = z <= ZOOM_MIN;
+    if (els.btnZoomIn) els.btnZoomIn.disabled = z >= ZOOM_MAX;
+
+    if (isSpreadsheetType(tab.type)) {
+      if (typeof document !== "undefined" && document.documentElement && document.documentElement.style) {
+        document.documentElement.style.setProperty("--sheet-zoom-factor", String(z / 100));
+      }
+    } else if (els.docPaper) {
+      els.docPaper.style.zoom = `${z}%`;
+    }
+    return z;
+  }
+
+  function adjustZoom(delta) {
+    const tab = getActiveTab();
+    if (!tab) return null;
+    tab.zoom = clampZoom((Number(tab.zoom) || 100) + delta);
+    const applied = applyZoom(tab);
+    schedulePersistSession(300);
+    return applied;
+  }
+
+  function resetZoom() {
+    const tab = getActiveTab();
+    if (!tab) return null;
+    tab.zoom = 100;
+    const applied = applyZoom(tab);
+    schedulePersistSession(300);
+    return applied;
   }
 
   function clearDocHighlights() {
@@ -862,7 +930,7 @@
     }
     els.docMetaSummary.textContent = `${tab.type.toUpperCase()} • ${formatBytes(tab.size)}`;
     els.docSearchInput.value = tab.docSearch || "";
-    applyDocZoom(tab);
+    applyZoom(tab);
     if (tab.docSearch) runDocSearch(tab.docSearch);
   }
 
@@ -878,6 +946,7 @@
       els.docToolbar.classList.add("hidden");
       els.legacyDocBanner.classList.add("hidden");
       els.liveWatchBanner.classList.add("hidden");
+      applyZoom(null);
       return;
     }
 
@@ -1239,27 +1308,18 @@
     els.btnDocFindPrev.addEventListener("click", () => stepDocHit(-1));
     els.btnDocFindNext.addEventListener("click", () => stepDocHit(1));
 
-    els.btnZoomOut.addEventListener("click", () => {
+    els.btnZoomOut.addEventListener("click", () => adjustZoom(-ZOOM_STEP));
+    els.btnZoomReset.addEventListener("click", () => resetZoom());
+    els.btnZoomIn.addEventListener("click", () => adjustZoom(ZOOM_STEP));
+
+    window.addEventListener("wheel", (ev) => {
+      if (!ev || (!ev.ctrlKey && !ev.metaKey)) return;
       const tab = getActiveTab();
       if (!tab) return;
-      tab.zoom = Math.max(60, (tab.zoom || 100) - 10);
-      applyDocZoom(tab);
-      persistSession();
-    });
-    els.btnZoomReset.addEventListener("click", () => {
-      const tab = getActiveTab();
-      if (!tab) return;
-      tab.zoom = 100;
-      applyDocZoom(tab);
-      persistSession();
-    });
-    els.btnZoomIn.addEventListener("click", () => {
-      const tab = getActiveTab();
-      if (!tab) return;
-      tab.zoom = Math.min(200, (tab.zoom || 100) + 10);
-      applyDocZoom(tab);
-      persistSession();
-    });
+      ev.preventDefault();
+      if (!ev.deltaY) return;
+      adjustZoom(ev.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP);
+    }, { passive: false });
 
     // Links externos abrem apenas no navegador padrão do sistema
     els.docContent.addEventListener("click", (ev) => {
