@@ -6540,8 +6540,16 @@ async function handleInsertImageFromDisk() {
   }
 
   const selText = getEditorSelectionText().trim();
-  const alt = selText || res.alt_text || 'imagem';
-  const snippet = `![${alt}](${res.markdown_path})`;
+  const rawAlt = selText || res.alt_text || 'imagem';
+  const alt = rawAlt.replace(/([\[\]])/g, '\\$1');
+  const rawPath = String(res.markdown_path || '').trim();
+  const safePath = /[\s()]/.test(rawPath)
+    ? rawPath
+        .split('/')
+        .map((seg) => encodeURIComponent(seg).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()))
+        .join('/')
+    : rawPath;
+  const snippet = `![${alt}](${safePath})`;
 
   if (cmEditor) {
     cmEditor.focus();

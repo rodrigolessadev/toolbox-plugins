@@ -3317,6 +3317,65 @@ def test_issue_402_image_insert_and_preview_resolution(tmp_path: Path):
     assert "Ctrl + Click" in readme and "Inserir Imagem" in readme
 
 
+def test_issue_414_encode_local_image_path(tmp_path: Path):
+    """Valida percent-encoding de espaços, parênteses e acentos ao inserir imagem local (#414)."""
+    mv_dir = Path(__file__).resolve().parent.parent / "plugins" / "markdown-viewer"
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mv_domain_414", mv_dir / "domain.py")
+    assert spec and spec.loader
+    mv_domain = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mv_domain)
+
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    md_file = docs_dir / "guia.md"
+    md_file.write_text("# Guia\n", encoding="utf-8")
+
+    # 1. Mesma pasta com espaço e parênteses: imagem (31).png
+    same_img = docs_dir / "imagem (31).png"
+    same_img.write_bytes(b"\x89PNG\r\n\x1a\nSAME")
+    res_same = mv_domain.prepare_image_for_markdown(str(same_img), str(md_file))
+    assert res_same["success"] is True
+    assert res_same["copied"] is False
+    assert res_same["markdown_path"] == "imagem%20%2831%29.png"
+    assert res_same["alt_text"] == "imagem (31)"
+    prev_same = mv_domain.resolve_preview_image(str(md_file), res_same["markdown_path"])
+    assert prev_same["success"] is True
+    assert prev_same["data_url"].startswith("data:image/png;base64,")
+
+    # 2. Subpasta com espaço, acento e parênteses
+    sub_dir = docs_dir / "minha pasta"
+    sub_dir.mkdir()
+    sub_img = sub_dir / "relatório (1).png"
+    sub_img.write_bytes(b"\x89PNG\r\n\x1a\nSUB")
+    res_sub = mv_domain.prepare_image_for_markdown(str(sub_img), str(md_file))
+    assert res_sub["success"] is True
+    assert res_sub["copied"] is False
+    assert res_sub["markdown_path"] == "minha%20pasta/relat%C3%B3rio%20%281%29.png"
+    prev_sub = mv_domain.resolve_preview_image(str(md_file), res_sub["markdown_path"])
+    assert prev_sub["success"] is True
+    assert prev_sub["data_url"].startswith("data:image/png;base64,")
+
+    # 3. Imagem externa com espaço e parênteses copiada para ./assets/
+    ext_dir = tmp_path / "externas"
+    ext_dir.mkdir()
+    ext_img = ext_dir / "foto externa (2).png"
+    ext_img.write_bytes(b"\x89PNG\r\n\x1a\nEXT")
+    res_ext = mv_domain.prepare_image_for_markdown(str(ext_img), str(md_file))
+    assert res_ext["success"] is True
+    assert res_ext["copied"] is True
+    assert res_ext["markdown_path"] == "assets/foto-externa-%282%29.png"
+    prev_ext = mv_domain.resolve_preview_image(str(md_file), res_ext["markdown_path"])
+    assert prev_ext["success"] is True
+    assert prev_ext["data_url"].startswith("data:image/png;base64,")
+
+    # 4. ui/app.js escapa colchetes no alt e faz encoding defensivo de espaços/parênteses
+    app_js = (mv_dir / "ui" / "app.js").read_text(encoding="utf-8")
+    assert r"rawAlt.replace(/([\[\]])/g, '\\$1')" in app_js
+    assert "/[\\s()]/.test(rawPath)" in app_js
+
+
 
 
 
