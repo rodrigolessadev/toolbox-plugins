@@ -32,7 +32,7 @@ jobs:
           python -m pip install -r requirements.lock
 
       - name: Validate catalog.json integrity
-        run: python scripts/validate_catalog.py
+        run: python scripts/validate_catalog.py --require-sha256
 
       - name: Run Test Suite (non-Windows)
         run: pytest -m "not windows_only" -v

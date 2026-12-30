@@ -5,7 +5,7 @@
     {
       "id": "converter-data",
       "name": "Converter Data",
-      "description": "Converte data e hora para número serial Excel/Lotus e vice-versa.",
+      "description": "Conversão bidirecional de datas, timestamps Epoch Unix, ISO 8601 e Excel Serial.",
       "version": "1.2.0",
       "author": "Rodrigo Lessa",
       "language": "python",
@@ -18,6 +18,7 @@
       "icon": "calendar-sync",
       "command": "converter-data",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/converter-data-1.2.0/converter-data.zip",
+      "sha256": "7ca3b1347ef679c2c53a76deb91de143253f25bf9f47734b71d000af558b8c94",
       "min_toolbox_version": "1.22.3",
       "updated_at": "2026-08-26",
       "theme_version": "material-3"
@@ -25,7 +26,7 @@
     {
       "id": "stract-json",
       "name": "Stract JSON",
-      "description": "Extrai valores de um campo específico a partir de um JSON colado. Útil para transformar listas de objetos em listas de valores.",
+      "description": "Editor e visualizador de JSON & Logs Kibana com CodeMirror 6, tema Dracula, extração de campos, Sumário e preview somente leitura.",
       "version": "2.3.2",
       "author": "Rodrigo Lessa",
       "language": "python",
@@ -38,6 +39,7 @@
       "icon": "scan-search",
       "command": "stract-json",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/stract-json-2.3.2/stract-json.zip",
+      "sha256": "f9d82fec73e6a40cbd864c57800f8b3c310b8ee7f5eeb39d831546dd9a6e3fc9",
       "min_toolbox_version": "1.37.0",
       "updated_at": "2026-12-30",
       "theme_version": "material-3"
@@ -61,6 +63,7 @@
       "command": "logon-aws",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/logon-aws-1.7.2/logon-aws.zip",
+      "sha256": "f26b89d6efd1d7d7cd1cf0120703656ce72e92c7f7fa00b992253b46cc63f963",
       "min_toolbox_version": "1.35.00",
       "theme_version": "material-3",
       "updated_at": "2026-12-23"
@@ -84,6 +87,7 @@
       "command": "markdown-viewer",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/markdown-viewer-1.18.1/markdown-viewer.zip",
+      "sha256": "7d21a4bdd33420713ae0a7b791f0f01fa5f4e450adce09a0321b99ac03960e25",
       "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
       "updated_at": "2026-12-29"
@@ -107,6 +111,7 @@
       "command": "tarefas",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/tarefas-1.6.0/tarefas.zip",
+      "sha256": "a80ba206a642839816296543c64e3cbba7f1f7dd955e90773b0ac3743db52f21",
       "min_toolbox_version": "1.22.3",
       "theme_version": "material-3",
       "updated_at": "2026-09-18"
@@ -130,6 +135,7 @@
       "command": "temp-secret",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/temp-secret-1.0.1/temp-secret.zip",
+      "sha256": "5bbebe0214b006b97fc6fe25c3b3021a35440d2c18b8f59dd5369ad711a7d383",
       "min_toolbox_version": "1.22.3",
       "theme_version": "material-3",
       "updated_at": "2026-12-22"
@@ -153,6 +159,7 @@
       "command": "quick-chat",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/quick-chat-1.0.1/quick-chat.zip",
+      "sha256": "b5e66e3de4f7fe3c9ecf3a51881868a617ac20a343a8c7a952de566359f1b442",
       "min_toolbox_version": "1.22.3",
       "theme_version": "material-3",
       "updated_at": "2026-12-22"
@@ -179,6 +186,7 @@
       "command": "office-viewer",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/office-viewer-1.0.0/office-viewer.zip",
+      "sha256": "3fa65a9e696adb8718bf7dfe519de82fbd506594a113e4d2865bea8cd4993338",
       "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
       "updated_at": "2026-12-23"
