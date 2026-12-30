@@ -54,6 +54,7 @@ O **Senior X API Client** é um cliente HTTP offline-first especializado nos flu
 - **Pastas & Coleções:** favoritos agrupados por pasta com **Exportar/Importar JSON sanitizado** (`<= 10 MB`).
 - **Auto-refresh em `401` (opcional):** checkbox no modal **Autenticar** (desativado por padrão; executa renovação e **no máximo 1 retry**).
 - **Extração de variáveis da resposta:** percorre caminhos JSON (ex.: `data.items[0].employeeId`, sem `eval`) para copiar ou salvar como variável de sessão em memória (descartada ao fechar).
+- **Múltiplas Abas, Path Params, cURL & Timeout:** barra de abas exclusivamente em memória (nova/duplicar/alternar/fechar, compartilhando a sessão de autenticação), detecção automática de `{param}` na URL (com URL-encoding no envio sem sobrescrever o template), **Importar cURL** via `shlex.split` seguro (sem executar shell), **Copiar cURL** sanitizado por padrão (`[REDACTED]`) e seletor de timeout (`10s`, `30s`, `60s`, `120s`).
 
 ---
 
