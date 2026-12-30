@@ -26,12 +26,14 @@ O **Senior X API Client** é um cliente HTTP offline-first especializado nos flu
 - Modal **Autenticar** para obter `access_token`, `refresh_token` e `expires_in` via:
   - `POST https://{host}/t/{tenant}/bridge/1.0/rest/platform/authentication/actions/login` (Bridge); ou
   - `POST https://api.senior.com.br/platform/authentication/login` (opcional).
-- Contador regressivo de expiração em tempo real, injeção automática de `Authorization: Bearer <token>`, **Renovar sessão** (`refresh_token`), **Token manual** e **Sair / Limpar token**.
-- **Zero persistência de segredos:** senhas e tokens permanecem **exclusivamente em memória** e são descartados ao fechar a janela ou clicar em **Sair**.
+- Contador regressivo de expiração em tempo real, injeção automática de `Authorization: Bearer <token>`, **Renovar sessão** (`refresh_token`), **Token manual**, **API Key (`X-API-Key` ou header customizado)**, **Basic Auth**, **Login POST configurável** (extrai `token`, `access_token` ou `access`) e **Sair / Limpar token**.
+- Dica visual automática dos esquemas de autenticação (`securitySchemes` / `securityDefinitions`) quando presentes no contrato OpenAPI/Swagger importado.
+- **Zero persistência de segredos:** senhas, API keys, Basic Auth e tokens permanecem **exclusivamente em memória** e são descartados ao fechar a janela ou clicar em **Sair**.
 
 ### 3. Regras da API via OpenAPI / Swagger (Local ou URL)
 - Importe contratos **`.json` ou `.yaml`** de **arquivo local** (inclusive APIs privadas/offline) ou **URL explícita** informada pelo usuário.
 - Aba **Regras da API** exibindo **`Campo | Tipo | Obrigatório | Formato/Enum | Descrição`**.
+- Aba **Endpoints** pesquisável com filtro por texto (`path`, resumo, tag) e por método HTTP (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`): clicar em um item preenche automaticamente **Método**, **URL completa** (preservando `{id}`) e carrega suas **Regras da API**.
 - Botão **Gerar payload exemplo** preenchendo o Editor CodeMirror 6 com a estrutura esperada.
 
 ### 4. Validação Pré-Envio & Diagnóstico de Erros

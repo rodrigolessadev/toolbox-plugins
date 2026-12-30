@@ -10,6 +10,8 @@
   let resEditor = null;
   let lastResponseBody = '';
   let lastErrorItems = [];
+  let loadedEndpoints = [];
+  let loadedSecuritySchemes = [];
   let authPollTimer = null;
   let toastTimer = null;
 
@@ -322,21 +324,116 @@
   }
 
   /* ───── OpenAPI / Swagger ───── */
-  function populateEndpoints(endpoints) {
+  function renderSecurityHint() {
+    const el = $('auth-security-hint');
+    if (!el) return;
+    if (!loadedSecuritySchemes.length) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    const parts = loadedSecuritySchemes.map((s) => {
+      const detail = [s.type, s.scheme, s.header_name || s.in].filter(Boolean).join(', ');
+      return detail ? `${s.name} (${detail})` : s.name;
+    });
+    el.textContent = `Esquema(s) declarado(s) no OpenAPI: ${parts.join(' • ')}`;
+    el.classList.remove('hidden');
+  }
+
+  function renderEndpointsList() {
+    const container = $('endpoints-list');
+    const countBadge = $('endpoints-count');
+    if (!container) return;
+
+    if (countBadge) {
+      countBadge.textContent = String(loadedEndpoints.length);
+      countBadge.classList.toggle('hidden', loadedEndpoints.length === 0);
+    }
+
+    const query = ($('endpoints-filter-input')?.value || '').trim().toLowerCase();
+    const methodFilter = ($('endpoints-method-filter')?.value || 'ALL').toUpperCase();
+
+    const filtered = loadedEndpoints.filter((ep) => {
+      if (methodFilter !== 'ALL' && ep.method !== methodFilter) return false;
+      if (!query) return true;
+      const tagsTxt = Array.isArray(ep.tags) ? ep.tags.join(' ') : '';
+      return (
+        String(ep.path || '').toLowerCase().includes(query)
+        || String(ep.summary || '').toLowerCase().includes(query)
+        || tagsTxt.toLowerCase().includes(query)
+      );
+    });
+
+    container.textContent = '';
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-cell';
+      empty.textContent = loadedEndpoints.length
+        ? 'Nenhum endpoint corresponde ao filtro.'
+        : 'Importe um contrato OpenAPI/Swagger na aba Regras da API para navegar pelos endpoints.';
+      container.appendChild(empty);
+      return;
+    }
+
+    filtered.forEach((ep) => {
+      const row = document.createElement('div');
+      row.className = 'endpoint-row';
+
+      const top = document.createElement('div');
+      top.className = 'endpoint-row-top';
+      const badge = document.createElement('span');
+      badge.className = `method-badge ${ep.method}`;
+      badge.textContent = ep.method;
+      const pathEl = document.createElement('span');
+      pathEl.className = 'endpoint-path';
+      pathEl.textContent = ep.path || '';
+      top.append(badge, pathEl);
+      row.appendChild(top);
+
+      if (ep.summary) {
+        const sumEl = document.createElement('div');
+        sumEl.className = 'endpoint-summary';
+        sumEl.textContent = ep.summary;
+        row.appendChild(sumEl);
+      }
+
+      row.addEventListener('click', async () => {
+        $('method-select').value = ep.method;
+        if (ep.full_url && ep.full_url.startsWith('http')) {
+          $('preset-select').value = ep.full_url.includes('jobconvo.com') ? 'jobconvo' : 'custom';
+          $('url-input').value = ep.full_url;
+          updatePresetVisibility();
+        } else {
+          $('url-input').value = ep.path || '';
+        }
+        $('openapi-endpoint-select').value = `${ep.method}::${ep.path}`;
+        await loadRulesForSelectedEndpoint();
+        activateTabGroup('req-tab', 'rules', 'req-tab-');
+      });
+
+      container.appendChild(row);
+    });
+  }
+
+  function populateEndpoints(endpoints, securitySchemes = []) {
+    loadedEndpoints = Array.isArray(endpoints) ? endpoints : [];
+    loadedSecuritySchemes = Array.isArray(securitySchemes) ? securitySchemes : [];
     const sel = $('openapi-endpoint-select');
     sel.textContent = '';
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';
-    emptyOpt.textContent = endpoints.length
-      ? `Selecione um endpoint (${endpoints.length})...`
+    emptyOpt.textContent = loadedEndpoints.length
+      ? `Selecione um endpoint (${loadedEndpoints.length})...`
       : 'Nenhum endpoint encontrado.';
     sel.appendChild(emptyOpt);
-    endpoints.forEach((ep) => {
+    loadedEndpoints.forEach((ep) => {
       const opt = document.createElement('option');
       opt.value = `${ep.method}::${ep.path}`;
       opt.textContent = `${ep.method} ${ep.path}${ep.summary ? ' — ' + ep.summary : ''}`;
       sel.appendChild(opt);
     });
+    renderEndpointsList();
+    renderSecurityHint();
   }
 
   function selectedEndpointParts() {
@@ -596,7 +693,7 @@
       const res = await bridge.import_openapi_file_dialog();
       if (res && res.cancelled) return;
       if (res && res.success) {
-        populateEndpoints(res.endpoints || []);
+        populateEndpoints(res.endpoints || [], res.security_schemes || []);
         showToast(`Contrato carregado: ${res.title}`);
       } else {
         showToast((res && res.error) || 'Erro ao importar contrato.');
@@ -609,7 +706,7 @@
       if (!bridge || !url) return;
       const res = await bridge.import_openapi_url(url);
       if (res && res.success) {
-        populateEndpoints(res.endpoints || []);
+        populateEndpoints(res.endpoints || [], res.security_schemes || []);
         showToast(`Contrato carregado: ${res.title}`);
       } else {
         showToast((res && res.error) || 'Erro ao carregar contrato pela URL.');
@@ -623,12 +720,15 @@
       if (!bridge) return;
       const res = await bridge.import_openapi_url(jobconvoSwaggerUrl);
       if (res && res.success) {
-        populateEndpoints(res.endpoints || []);
+        populateEndpoints(res.endpoints || [], res.security_schemes || []);
         showToast('Swagger JobConvo carregado.');
       } else {
         showToast((res && res.error) || 'Falha ao carregar Swagger JobConvo.');
       }
     });
+
+    $('endpoints-filter-input').addEventListener('input', renderEndpointsList);
+    $('endpoints-method-filter').addEventListener('change', renderEndpointsList);
 
     $('openapi-endpoint-select').addEventListener('change', loadRulesForSelectedEndpoint);
 
@@ -707,18 +807,57 @@
     };
     $('btn-auth-logout').addEventListener('click', doLogout);
     $('btn-auth-logout-manual').addEventListener('click', doLogout);
+    $('btn-auth-logout-basic').addEventListener('click', doLogout);
+    $('btn-auth-logout-post').addEventListener('click', doLogout);
 
     $('btn-auth-set-manual').addEventListener('click', async () => {
       const bridge = api();
       if (!bridge) return;
       const token = $('auth-manual-token').value.trim();
-      const res = await bridge.auth_set_manual_token(token, 0);
+      const kind = $('auth-manual-kind').value;
+      let res;
+      if (kind === 'api-key') {
+        const headerName = $('auth-api-key-header').value.trim() || 'X-API-Key';
+        res = await bridge.auth_set_api_key(token, headerName);
+      } else {
+        res = await bridge.auth_set_manual_token(token, 0);
+      }
       $('auth-manual-token').value = '';
       if (res && res.success) {
-        showAuthFeedback('Token Bearer aplicado em memória.', true);
+        showAuthFeedback('Credencial aplicada em memória.', true);
         await refreshAuthStatus();
       } else {
-        showAuthFeedback((res && res.error) || 'Token inválido.', false);
+        showAuthFeedback((res && res.error) || 'Credencial inválida.', false);
+      }
+    });
+
+    $('btn-auth-set-basic').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge) return;
+      const user = $('auth-basic-username').value.trim();
+      const pwd = $('auth-basic-password').value;
+      $('auth-basic-password').value = '';
+      const res = await bridge.auth_set_basic(user, pwd);
+      if (res && res.success) {
+        showAuthFeedback('Basic Auth aplicado em memória.', true);
+        await refreshAuthStatus();
+      } else {
+        showAuthFeedback((res && res.error) || 'Credenciais Basic inválidas.', false);
+      }
+    });
+
+    $('btn-auth-post-login').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge) return;
+      const url = $('auth-post-url').value.trim();
+      const body = $('auth-post-body').value;
+      $('auth-post-body').value = '';
+      const res = await bridge.auth_login_token_endpoint({ url, body });
+      if (res && res.success) {
+        showAuthFeedback('Login POST concluído (token mantido apenas em memória).', true);
+        await refreshAuthStatus();
+      } else {
+        showAuthFeedback((res && res.error) || 'Falha no login POST.', false);
       }
     });
   }

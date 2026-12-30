@@ -139,6 +139,7 @@
               <button class="pane-tab" data-req-tab="params" type="button">Params</button>
               <button class="pane-tab" data-req-tab="headers" type="button">Headers</button>
               <button class="pane-tab" data-req-tab="rules" type="button">Regras da API</button>
+              <button class="pane-tab" data-req-tab="endpoints" type="button">Endpoints <span id="endpoints-count" class="badge-count neutral hidden">0</span></button>
             </div>
 
             <div class="pane-content active" id="req-tab-body">
@@ -188,6 +189,23 @@
                     <tr><td colspan="5" class="empty-cell">Importe um contrato OpenAPI/Swagger para visualizar as regras do endpoint.</td></tr>
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            <div class="pane-content" id="req-tab-endpoints">
+              <div class="endpoints-toolbar">
+                <input id="endpoints-filter-input" type="text" placeholder="Filtrar por path, resumo ou tag..." />
+                <select id="endpoints-method-filter" aria-label="Filtrar por método HTTP">
+                  <option value="ALL">Todos</option>
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                </select>
+              </div>
+              <div id="endpoints-list" class="endpoints-list">
+                <div class="empty-cell">Importe um contrato OpenAPI/Swagger na aba Regras da API para navegar pelos endpoints.</div>
               </div>
             </div>
           </section>
@@ -268,9 +286,13 @@
         As credenciais e tokens nunca são gravados em disco, SQLite ou logs. A sessão é descartada ao fechar o plugin.
       </p>
 
+      <div id="auth-security-hint" class="auth-hint hidden"></div>
+
       <div class="auth-tabs">
         <button class="auth-tab active" data-auth-mode="login" type="button">Login Senior X</button>
-        <button class="auth-tab" data-auth-mode="manual" type="button">Colar Token Bearer</button>
+        <button class="auth-tab" data-auth-mode="manual" type="button">Bearer / API Key</button>
+        <button class="auth-tab" data-auth-mode="basic" type="button">Basic Auth</button>
+        <button class="auth-tab" data-auth-mode="post-login" type="button">Login POST</button>
       </div>
 
       <div id="auth-pane-login" class="auth-pane active">
@@ -307,13 +329,58 @@
       </div>
 
       <div id="auth-pane-manual" class="auth-pane">
+        <div class="form-grid">
+          <label>
+            <span>Tipo</span>
+            <select id="auth-manual-kind">
+              <option value="bearer">Authorization: Bearer</option>
+              <option value="api-key">API Key (header customizado)</option>
+            </select>
+          </label>
+          <label>
+            <span>Nome do header (para API Key)</span>
+            <input id="auth-api-key-header" type="text" value="X-API-Key" placeholder="X-API-Key" />
+          </label>
+        </div>
         <label class="full-width">
-          <span>Token Bearer (sem prefixo ou com "Bearer ")</span>
-          <textarea id="auth-manual-token" rows="4" placeholder="eyJhbGciOi..."></textarea>
+          <span>Token Bearer ou API Key</span>
+          <textarea id="auth-manual-token" rows="3" placeholder="eyJhbGciOi... ou sua chave de API"></textarea>
         </label>
         <div class="modal-actions">
-          <button id="btn-auth-set-manual" class="btn btn-primary" type="button">Aplicar token em memória</button>
+          <button id="btn-auth-set-manual" class="btn btn-primary" type="button">Aplicar em memória</button>
           <button id="btn-auth-logout-manual" class="btn btn-outlined" type="button">Limpar sessão</button>
+        </div>
+      </div>
+
+      <div id="auth-pane-basic" class="auth-pane">
+        <div class="form-grid">
+          <label>
+            <span>Usuário</span>
+            <input id="auth-basic-username" type="text" autocomplete="off" />
+          </label>
+          <label>
+            <span>Senha</span>
+            <input id="auth-basic-password" type="password" autocomplete="new-password" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-auth-set-basic" class="btn btn-primary" type="button">Aplicar Basic Auth</button>
+          <button id="btn-auth-logout-basic" class="btn btn-outlined" type="button">Limpar sessão</button>
+        </div>
+      </div>
+
+      <div id="auth-pane-post-login" class="auth-pane">
+        <label class="full-width">
+          <span>URL do endpoint POST de login / token</span>
+          <input id="auth-post-url" type="text" placeholder="https://app.jobconvo.com/pt-br/api/v2/token/" />
+        </label>
+        <label class="full-width">
+          <span>Body JSON (extrai token, access_token ou access da resposta)</span>
+          <textarea id="auth-post-body" rows="4" placeholder='{"username": "", "password": ""}'></textarea>
+        </label>
+        <div class="modal-actions">
+          <button id="btn-auth-post-login" class="btn btn-primary" type="button">Autenticar via POST</button>
+          <button id="btn-auth-logout-post" class="btn btn-outlined" type="button">Limpar sessão</button>
         </div>
       </div>
 
