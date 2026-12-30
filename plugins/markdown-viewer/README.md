@@ -50,6 +50,8 @@ O **Visualizador de Markdown** é um visualizador e editor completo com **CodeMi
 - `Ctrl + Shift + Z` / `Ctrl + Y`: Refazer (*redo*)
 - `Alt + Arrastar`: Seleção em blocos (retangular/colunar) no CodeMirror 6
 - `Ctrl + /` ou `F1`: Abrir lista completa de atalhos de teclado
+- `F2`: Renomear arquivo ou pasta selecionado no Explorador (ou arquivo da aba ativa dentro da pasta aberta)
+- **Arrastar e soltar no Explorador:** mova arquivos e pastas para outra pasta ou para a raiz diretamente na árvore lateral
 
 ---
 

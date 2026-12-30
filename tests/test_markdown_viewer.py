@@ -3376,6 +3376,71 @@ def test_issue_414_encode_local_image_path(tmp_path: Path):
     assert "/[\\s()]/.test(rawPath)" in app_js
 
 
+def test_issue_417_explorer_f2_and_dnd(tmp_path: Path):
+    """Valida atalho F2, drag-and-drop isolado no Explorador e regras de move_path (#417)."""
+    mv_dir = Path(__file__).resolve().parent.parent / "plugins" / "markdown-viewer"
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mv_domain_417", mv_dir / "domain.py")
+    assert spec and spec.loader
+    mv_domain = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mv_domain)
+
+    app_js = (mv_dir / "ui" / "app.js").read_text(encoding="utf-8")
+    index_html = (mv_dir / "ui" / "index.html").read_text(encoding="utf-8")
+    style_css = (mv_dir / "ui" / "style.css").read_text(encoding="utf-8")
+
+    # 1. Atalho F2 e seleção no Explorador
+    assert "explorerSelectedTarget" in app_js
+    assert "handleExplorerF2Rename()" in app_js
+    assert "e.key === 'F2'" in app_js
+    assert 'tabindex="0"' in app_js
+    assert "<kbd>F2</kbd>" in index_html
+
+    # 2. Drag-and-drop interno isolado do overlay global de window
+    assert "EXPLORER_DRAG_MIME = 'application/x-toolbox-explorer-path'" in app_js
+    assert 'draggable="true"' in app_js
+    assert "isExplorerInternalDragEvent(e)" in app_js
+    assert "container.ondragstart" in app_js
+    assert "container.ondrop" in app_js
+
+    # 3. Regras CSS de seleção e arraste
+    assert ".file-tree-row.is-selected" in style_css
+    assert ".file-tree-row.is-dragging" in style_css
+    assert ".file-tree-row.is-drop-target" in style_css
+    assert "#fileTreeList.is-root-drop-target" in style_css
+
+    # 4. Regras de segurança de domain.move_path
+    root = tmp_path / "vault"
+    root.mkdir()
+    sub_a = root / "pasta_a"
+    sub_a.mkdir()
+    sub_b = root / "pasta_b"
+    sub_b.mkdir()
+    nested = sub_a / "interna"
+    nested.mkdir()
+    doc = sub_a / "nota.md"
+    doc.write_text("# Nota", encoding="utf-8")
+
+    # Bloqueia mover a raiz
+    assert mv_domain.move_path(str(root), str(sub_a), str(root))["success"] is False
+    # Bloqueia mover pasta para dentro de si mesma / subpasta
+    assert mv_domain.move_path(str(sub_a), str(sub_a), str(root))["success"] is False
+    assert mv_domain.move_path(str(sub_a), str(nested), str(root))["success"] is False
+    # Bloqueia escape de root_path
+    outside = tmp_path / "fora"
+    outside.mkdir()
+    assert mv_domain.move_path(str(doc), str(outside), str(root))["success"] is False
+
+    # Move para subpasta e volta para raiz
+    res_move = mv_domain.move_path(str(doc), str(sub_b), str(root))
+    assert res_move["success"] is True
+    assert (sub_b / "nota.md").is_file()
+    res_root = mv_domain.move_path(str(sub_b / "nota.md"), str(root), str(root))
+    assert res_root["success"] is True
+    assert (root / "nota.md").is_file()
+
+
 def test_issue_416_tables_wrap_and_end_key():
     """Valida modo Tabelas independente de Total e teclas End/Shift+End no CodeMirror 6 (#416)."""
     mv_dir = Path(__file__).resolve().parent.parent / "plugins" / "markdown-viewer"

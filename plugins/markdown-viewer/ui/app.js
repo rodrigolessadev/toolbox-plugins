@@ -2376,21 +2376,40 @@ function setupEventListeners() {
     } else if (e.key === 'F1') {
       e.preventDefault();
       openShortcutsModal();
+    } else if (e.key === 'F2') {
+      const target = e.target;
+      const isEditable = Boolean(
+        target && (
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          (target.closest && target.closest('.cm-editor'))
+        )
+      );
+      const hasOpenModal = Boolean(document.querySelector('.modal-overlay[style*="flex"]'));
+      if (!isEditable && !hasOpenModal) {
+        e.preventDefault();
+        handleExplorerF2Rename();
+      }
     }
   });
 
-  // Drag & Drop
+  // Drag & Drop (externo do SO — ignora drag interno do Explorador)
   window.addEventListener('dragover', (e) => {
+    if (isExplorerInternalDragEvent(e)) return;
     e.preventDefault();
     document.body.classList.add('drag-over');
   });
 
   window.addEventListener('dragleave', (e) => {
+    if (isExplorerInternalDragEvent(e)) return;
     e.preventDefault();
     document.body.classList.remove('drag-over');
   });
 
   window.addEventListener('drop', async (e) => {
+    if (isExplorerInternalDragEvent(e)) return;
     e.preventDefault();
     document.body.classList.remove('drag-over');
 
@@ -4300,14 +4319,19 @@ function renderFileTree() {
     `</span>`
   );
 
+  const selectedLower = explorerSelectedTarget && explorerSelectedTarget.path
+    ? explorerSelectedTarget.path.toLowerCase()
+    : '';
+
   const renderNodes = (nodes, depth) => {
     for (const node of nodes) {
       const padLeft = 6 + depth * 12;
+      const isSelected = Boolean(selectedLower && node.path && node.path.toLowerCase() === selectedLower);
       if (node.type === 'dir') {
         const isExpanded = Boolean(query) || explorerExpandedDirs.has(node.path);
         const iconName = isExpanded ? 'chevron-down' : 'chevron-right';
         rows.push(
-          `<div class="file-tree-row file-tree-dir" role="treeitem" aria-expanded="${isExpanded}" style="padding-left:${padLeft}px" data-dir-path="${escapeHtml(node.path)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="1" title="${escapeHtml(node.path)}">` +
+          `<div class="file-tree-row file-tree-dir${isSelected ? ' is-selected' : ''}" role="treeitem" tabindex="0" draggable="true" aria-expanded="${isExpanded}" style="padding-left:${padLeft}px" data-dir-path="${escapeHtml(node.path)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="1" title="${escapeHtml(node.path)}">` +
             `<span data-icon="${iconName}"></span>` +
             `<span class="file-tree-label">${escapeHtml(node.name)}</span>` +
             buildActionButtons(node.path, node.name, true) +
@@ -4321,7 +4345,7 @@ function renderFileTree() {
         const nodeType = node.file_type || getClientFileType(node.name);
         const nodeIcon = getIconForFileType(nodeType);
         rows.push(
-          `<div class="file-tree-row file-tree-file${isActive ? ' is-active' : ''}" role="treeitem" style="padding-left:${padLeft + 14}px" data-file-path="${escapeHtml(node.path)}" data-file-name="${escapeHtml(node.name)}" data-file-type="${escapeHtml(nodeType)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="0" title="${escapeHtml(node.path)}">` +
+          `<div class="file-tree-row file-tree-file${isActive ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}" role="treeitem" tabindex="0" draggable="true" style="padding-left:${padLeft + 14}px" data-file-path="${escapeHtml(node.path)}" data-file-name="${escapeHtml(node.name)}" data-file-type="${escapeHtml(nodeType)}" data-item-name="${escapeHtml(node.name)}" data-item-is-dir="0" title="${escapeHtml(node.path)}">` +
             `<span data-icon="${nodeIcon}"></span>` +
             `<span class="file-tree-label">${escapeHtml(node.name)}</span>` +
             buildActionButtons(node.path, node.name, false) +
@@ -4350,6 +4374,11 @@ function renderFileTree() {
     const dirRow = e.target.closest('[data-dir-path]');
     if (dirRow) {
       const dPath = dirRow.getAttribute('data-dir-path');
+      explorerSelectedTarget = {
+        path: dPath,
+        name: dirRow.getAttribute('data-item-name') || '',
+        isDir: true,
+      };
       if (explorerExpandedDirs.has(dPath)) explorerExpandedDirs.delete(dPath);
       else explorerExpandedDirs.add(dPath);
       renderFileTree();
@@ -4359,6 +4388,13 @@ function renderFileTree() {
     if (fileRow) {
       const fPath = fileRow.getAttribute('data-file-path');
       const fName = fileRow.getAttribute('data-file-name');
+      explorerSelectedTarget = {
+        path: fPath,
+        name: fName || fileRow.getAttribute('data-item-name') || '',
+        isDir: false,
+      };
+      container.querySelectorAll('.file-tree-row.is-selected').forEach((el) => el.classList.remove('is-selected'));
+      fileRow.classList.add('is-selected');
       const existing = tabs.find(t => t.filePath && t.filePath.toLowerCase() === fPath.toLowerCase());
       if (existing) {
         activateTab(existing.id);
@@ -4397,15 +4433,146 @@ function renderFileTree() {
     const isDir = row.getAttribute('data-item-is-dir') === '1';
     const path = isDir ? row.getAttribute('data-dir-path') : row.getAttribute('data-file-path');
     const name = row.getAttribute('data-item-name') || '';
+    explorerSelectedTarget = { path, name, isDir };
     explorerContextTarget = { path, name, isDir, isEmptyArea: false };
     openExplorerContextMenu(e.clientX, e.clientY);
+  };
+
+  container.ondragstart = (e) => {
+    const row = e.target.closest('.file-tree-row');
+    if (!row || e.target.closest('[data-explorer-action]')) return;
+    const isDir = row.getAttribute('data-item-is-dir') === '1';
+    const sourcePath = isDir ? row.getAttribute('data-dir-path') : row.getAttribute('data-file-path');
+    if (!sourcePath || !e.dataTransfer) return;
+    explorerDraggedPath = sourcePath;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(EXPLORER_DRAG_MIME, sourcePath);
+    e.dataTransfer.setData('text/plain', sourcePath);
+    row.classList.add('is-dragging');
+  };
+
+  container.ondragover = (e) => {
+    if (!isExplorerInternalDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+
+    container.querySelectorAll('.file-tree-row.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'));
+    container.classList.remove('is-root-drop-target');
+
+    const sourcePath = explorerDraggedPath;
+    const dirRow = e.target.closest('.file-tree-dir');
+    if (dirRow) {
+      const destDir = dirRow.getAttribute('data-dir-path');
+      if (destDir && (!sourcePath || !isPathSameOrInside(sourcePath, destDir))) {
+        dirRow.classList.add('is-drop-target');
+      }
+      return;
+    }
+    if (!e.target.closest('.file-tree-row') && globalState.openedFolder) {
+      container.classList.add('is-root-drop-target');
+    }
+  };
+
+  container.ondragleave = (e) => {
+    if (!isExplorerInternalDragEvent(e)) return;
+    const dirRow = e.target.closest('.file-tree-dir');
+    if (dirRow && !dirRow.contains(e.relatedTarget)) {
+      dirRow.classList.remove('is-drop-target');
+    }
+    if (e.target === container && !container.contains(e.relatedTarget)) {
+      container.classList.remove('is-root-drop-target');
+    }
+  };
+
+  container.ondrop = async (e) => {
+    if (!isExplorerInternalDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const sourcePath = (e.dataTransfer && e.dataTransfer.getData(EXPLORER_DRAG_MIME)) || explorerDraggedPath;
+    clearExplorerDragStyles(container);
+    explorerDraggedPath = '';
+    if (!sourcePath || !globalState.openedFolder) return;
+
+    const dirRow = e.target.closest('.file-tree-dir');
+    const destDir = dirRow ? dirRow.getAttribute('data-dir-path') : globalState.openedFolder;
+    if (!destDir || isPathSameOrInside(sourcePath, destDir)) return;
+
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.move_path) return;
+    try {
+      const res = await window.pywebview.api.move_path(sourcePath, destDir, globalState.openedFolder);
+      if (res && res.success) {
+        if (!res.unchanged) {
+          _syncTabsAfterPathChange(res.old_path, res.new_path, Boolean(res.is_dir));
+          if (explorerSelectedTarget && explorerSelectedTarget.path && explorerSelectedTarget.path.toLowerCase() === String(res.old_path || '').toLowerCase()) {
+            explorerSelectedTarget = { ...explorerSelectedTarget, path: res.new_path };
+          }
+          await refreshExplorerFolder();
+          showToast(`Movido para ${dirRow ? dirRow.getAttribute('data-item-name') || 'pasta' : 'raiz'}.`);
+        }
+      } else if (res && res.error) {
+        showToast(res.error);
+      }
+    } catch (err) {
+      showToast(`Falha ao mover: ${err.message || err}`);
+    }
+  };
+
+  container.ondragend = () => {
+    explorerDraggedPath = '';
+    clearExplorerDragStyles(container);
   };
 
   if (window.renderIcons) window.renderIcons(container);
 }
 
+const EXPLORER_DRAG_MIME = 'application/x-toolbox-explorer-path';
 let explorerContextTarget = null;
+let explorerSelectedTarget = null;
+let explorerDraggedPath = '';
 let explorerCreateState = { kind: 'file', parentDir: '' };
+
+function isExplorerInternalDragEvent(e) {
+  if (explorerDraggedPath) return true;
+  const types = e && e.dataTransfer && e.dataTransfer.types;
+  if (!types) return false;
+  return Array.from(types).includes(EXPLORER_DRAG_MIME);
+}
+
+function isPathSameOrInside(sourcePath, candidateDestDir) {
+  const norm = (p) => String(p || '').replace(/[\\]+/g, '/').replace(/\/+$/, '').toLowerCase();
+  const src = norm(sourcePath);
+  const dst = norm(candidateDestDir);
+  if (!src || !dst) return false;
+  return src === dst || dst.startsWith(`${src}/`);
+}
+
+function clearExplorerDragStyles(container) {
+  const root = container || document.getElementById('fileTreeList');
+  if (!root) return;
+  root.classList.remove('is-root-drop-target');
+  root.querySelectorAll('.is-dragging, .is-drop-target').forEach((el) => {
+    el.classList.remove('is-dragging', 'is-drop-target');
+  });
+}
+
+function handleExplorerF2Rename() {
+  if (explorerSelectedTarget && explorerSelectedTarget.path) {
+    openExplorerRenameModal(explorerSelectedTarget);
+    return;
+  }
+  const activeTab = getActiveTab();
+  const rootFolder = globalState.openedFolder || '';
+  if (activeTab && activeTab.filePath && rootFolder) {
+    const norm = (p) => String(p || '').replace(/[\\]+/g, '/').replace(/\/+$/, '').toLowerCase();
+    const fileNorm = norm(activeTab.filePath);
+    const rootNorm = norm(rootFolder);
+    if (fileNorm.startsWith(`${rootNorm}/`)) {
+      const name = String(activeTab.filePath).replace(/^.*[\\/]/, '');
+      openExplorerRenameModal({ path: activeTab.filePath, name, isDir: false });
+    }
+  }
+}
 
 function _resolveParentDirFromPath(target) {
   const rootPath = globalState.openedFolder || '';
@@ -4608,7 +4775,8 @@ function openExplorerRenameModal(target) {
   const modal = document.getElementById('modalExplorerRename');
   const label = document.getElementById('explorerRenameLabel');
   const input = document.getElementById('explorerRenameInput');
-  if (!modal || !input) return;
+  if (!modal || !input || !target) return;
+  explorerContextTarget = target;
   if (label) label.textContent = `Renomear ${target.isDir ? 'pasta' : 'arquivo'} "${target.name}":`;
   input.value = target.name || '';
   modal.style.display = 'flex';
