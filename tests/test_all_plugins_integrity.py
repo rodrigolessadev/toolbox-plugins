@@ -43,6 +43,13 @@ def test_all_plugin_manifests_and_icons():
         assert plugin_id in cat_plugins, f"Plugin {plugin_id} deve estar no catalog.json"
         assert cat_plugins[plugin_id].get("icon") == expected_icon, f"Ícone no catálogo para {plugin_id} deve ser {expected_icon}"
 
+        # Validação obrigatória do ícone físico .ico para barra de tarefas do Windows (#398)
+        ico_file = p_dir / "ui" / "assets" / f"{expected_icon}.ico"
+        assert ico_file.is_file(), f"Ícone {ico_file} deve existir para {plugin_id}"
+        ico_bytes = ico_file.read_bytes()
+        assert len(ico_bytes) > 0, f"Ícone {ico_file} não pode estar vazio"
+        assert ico_bytes[:4] == b"\x00\x00\x01\x00", f"Arquivo {ico_file} deve possuir cabeçalho ICO válido"
+
 
 def test_all_plugins_shared_ui_sync():
     """
