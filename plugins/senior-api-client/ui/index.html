@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Senior X API Client</title>
+  <link rel="stylesheet" href="toolbox-theme.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-icon" id="brand-icon"></span>
+        <div class="brand-text">
+          <h1>Senior X API Client</h1>
+          <span class="brand-sub" id="plugin-version">v1.0.0</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-auth-status" class="btn btn-tonal auth-chip" type="button" title="Autenticação Bearer em memória">
+          <span class="status-dot" id="auth-dot"></span>
+          <span id="auth-label">Não autenticado</span>
+        </button>
+        <button id="btn-save-fav" class="btn btn-outlined" type="button" title="Salvar requisição nos favoritos">
+          Salvar favorito
+        </button>
+        <button id="btn-theme-toggle" class="btn btn-icon" type="button" title="Alternar tema claro/escuro" aria-label="Alternar tema">
+          ◐
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Sidebar: Favoritos & Histórico -->
+      <aside class="sidebar">
+        <div class="sidebar-tabs" role="tablist">
+          <button class="sidebar-tab active" data-sidebar="favorites" type="button">Favoritos</button>
+          <button class="sidebar-tab" data-sidebar="history" type="button">Histórico</button>
+        </div>
+
+        <div class="sidebar-panel active" id="panel-favorites">
+          <div class="sidebar-list" id="favorites-list"></div>
+        </div>
+
+        <div class="sidebar-panel" id="panel-history">
+          <div class="sidebar-toolbar">
+            <span class="muted small">Sanitizado (sem tokens)</span>
+            <button id="btn-clear-history" class="btn-link danger" type="button">Limpar histórico</button>
+          </div>
+          <div class="sidebar-list" id="history-list"></div>
+        </div>
+      </aside>
+
+      <!-- Main Area -->
+      <main class="main-area">
+        <!-- Preset + Method + URL Bar -->
+        <section class="card request-builder">
+          <div class="preset-row">
+            <label class="field-inline">
+              <span>Preset</span>
+              <select id="preset-select">
+                <option value="senior-x">Senior X Bridge</option>
+                <option value="jobconvo">JobConvo API v2</option>
+                <option value="custom">URL livre</option>
+              </select>
+            </label>
+
+            <label class="field-inline">
+              <span>Método</span>
+              <select id="method-select" class="method-select">
+                <option value="GET">GET</option>
+                <option value="POST" selected>POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+                <option value="DELETE">DELETE</option>
+              </select>
+            </label>
+
+            <input id="url-input" class="url-input" type="text" placeholder="URL completa ou preview da rota Senior X..." />
+
+            <button id="btn-validate" class="btn btn-outlined" type="button" title="Validar body contra contrato OpenAPI carregado">
+              Validar
+            </button>
+            <button id="btn-send" class="btn btn-primary" type="button">
+              Enviar
+            </button>
+          </div>
+
+          <!-- Campos estruturados Senior X Bridge -->
+          <div id="senior-x-fields" class="senior-grid">
+            <label>
+              <span>Host</span>
+              <input id="sx-host" type="text" value="platform.senior.com.br" placeholder="platform.senior.com.br" />
+            </label>
+            <label>
+              <span>Tenant</span>
+              <input id="sx-tenant" type="text" placeholder="minhaempresa" />
+            </label>
+            <label>
+              <span>Domain</span>
+              <input id="sx-domain" type="text" placeholder="hcm" />
+            </label>
+            <label>
+              <span>Service</span>
+              <input id="sx-service" type="text" placeholder="recruitment" />
+            </label>
+            <label>
+              <span>Kind</span>
+              <select id="sx-kind">
+                <option value="queries">queries</option>
+                <option value="actions">actions</option>
+                <option value="entities">entities</option>
+              </select>
+            </label>
+            <label>
+              <span>Primitive</span>
+              <input id="sx-primitive" type="text" placeholder="listVacancies" />
+            </label>
+          </div>
+
+          <!-- Atalho JobConvo -->
+          <div id="jobconvo-hint" class="jobconvo-hint hidden">
+            <span>Base: <code>https://app.jobconvo.com/pt-br/api/v2/</code></span>
+            <button id="btn-load-jobconvo-swagger" class="btn-link" type="button">
+              Carregar Swagger JobConvo
+            </button>
+          </div>
+        </section>
+
+        <!-- Split Pane: Request / Response -->
+        <div class="split-panes">
+          <!-- Request Panel -->
+          <section class="card pane">
+            <div class="pane-tabs">
+              <button class="pane-tab active" data-req-tab="body" type="button">Body (JSON)</button>
+              <button class="pane-tab" data-req-tab="params" type="button">Params</button>
+              <button class="pane-tab" data-req-tab="headers" type="button">Headers</button>
+              <button class="pane-tab" data-req-tab="rules" type="button">Regras da API</button>
+            </div>
+
+            <div class="pane-content active" id="req-tab-body">
+              <div id="req-body-editor" class="cm-host"></div>
+            </div>
+
+            <div class="pane-content" id="req-tab-params">
+              <div class="kv-toolbar">
+                <span class="muted small">Query params adicionados automaticamente à URL</span>
+                <button id="btn-add-param" class="btn btn-outlined btn-sm" type="button">+ Parâmetro</button>
+              </div>
+              <div id="params-rows" class="kv-rows"></div>
+            </div>
+
+            <div class="pane-content" id="req-tab-headers">
+              <div class="kv-toolbar">
+                <span class="muted small">O header Authorization Bearer é injetado automaticamente em memória</span>
+                <button id="btn-add-header" class="btn btn-outlined btn-sm" type="button">+ Header</button>
+              </div>
+              <div id="headers-rows" class="kv-rows"></div>
+            </div>
+
+            <div class="pane-content" id="req-tab-rules">
+              <div class="openapi-toolbar">
+                <button id="btn-openapi-file" class="btn btn-outlined btn-sm" type="button">Importar arquivo (.json/.yaml)</button>
+                <input id="openapi-url-input" type="text" placeholder="URL do contrato OpenAPI/Swagger..." />
+                <button id="btn-openapi-url" class="btn btn-tonal btn-sm" type="button">Carregar URL</button>
+              </div>
+              <div class="openapi-endpoint-row">
+                <select id="openapi-endpoint-select">
+                  <option value="">Selecione um endpoint do contrato...</option>
+                </select>
+                <button id="btn-generate-example" class="btn btn-primary btn-sm" type="button">Gerar payload exemplo</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Campo</th>
+                      <th>Tipo</th>
+                      <th>Obrigatório</th>
+                      <th>Formato / Enum</th>
+                      <th>Descrição</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rules-tbody">
+                    <tr><td colspan="5" class="empty-cell">Importe um contrato OpenAPI/Swagger para visualizar as regras do endpoint.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Response Panel -->
+          <section class="card pane">
+            <div class="pane-tabs">
+              <button class="pane-tab active" data-res-tab="body" type="button">Resposta</button>
+              <button class="pane-tab" data-res-tab="headers" type="button">Headers</button>
+              <button class="pane-tab" data-res-tab="errors" type="button">
+                Diagnóstico de Erros <span id="errors-badge" class="badge-count hidden">0</span>
+              </button>
+              <div class="resp-meta">
+                <span id="resp-status" class="status-pill hidden"></span>
+                <span id="resp-time" class="meta-pill hidden"></span>
+                <span id="resp-size" class="meta-pill hidden"></span>
+                <button id="btn-open-stract" class="btn btn-outlined btn-sm hidden" type="button" title="Abrir resposta no Stract JSON">
+                  Abrir no Stract JSON
+                </button>
+              </div>
+            </div>
+
+            <div class="pane-content active" id="res-tab-body">
+              <div id="res-body-editor" class="cm-host"></div>
+            </div>
+
+            <div class="pane-content" id="res-tab-headers">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Header</th><th>Valor</th></tr>
+                  </thead>
+                  <tbody id="resp-headers-tbody">
+                    <tr><td colspan="2" class="empty-cell">Nenhuma resposta recebida ainda.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="pane-content" id="res-tab-errors">
+              <div id="error-summary-box" class="error-summary hidden"></div>
+              <div class="kv-toolbar">
+                <span class="muted small">Campos reportados pelo servidor ou pela validação pré-envio</span>
+                <button id="btn-insert-missing" class="btn btn-tonal btn-sm" type="button" disabled>
+                  Inserir campos faltantes no JSON
+                </button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Campo</th>
+                      <th>Problema</th>
+                      <th>Tipo esperado</th>
+                      <th>Recebido</th>
+                    </tr>
+                  </thead>
+                  <tbody id="errors-tbody">
+                    <tr><td colspan="4" class="empty-cell">Nenhum erro diagnosticado.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal de Autenticação (SOMENTE EM MEMÓRIA) -->
+  <div id="auth-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="auth-modal-title">Autenticação Bearer (em memória)</h2>
+        <button id="btn-close-auth" class="btn btn-icon" type="button" aria-label="Fechar">✕</button>
+      </div>
+      <p class="modal-note">
+        As credenciais e tokens nunca são gravados em disco, SQLite ou logs. A sessão é descartada ao fechar o plugin.
+      </p>
+
+      <div class="auth-tabs">
+        <button class="auth-tab active" data-auth-mode="login" type="button">Login Senior X</button>
+        <button class="auth-tab" data-auth-mode="manual" type="button">Colar Token Bearer</button>
+      </div>
+
+      <div id="auth-pane-login" class="auth-pane active">
+        <div class="form-grid">
+          <label>
+            <span>Modo</span>
+            <select id="auth-login-mode">
+              <option value="bridge">Bridge (/t/{tenant}/bridge/.../login)</option>
+              <option value="direct">Direto (api.senior.com.br)</option>
+            </select>
+          </label>
+          <label>
+            <span>Host</span>
+            <input id="auth-host" type="text" value="platform.senior.com.br" />
+          </label>
+          <label>
+            <span>Tenant</span>
+            <input id="auth-tenant" type="text" placeholder="minhaempresa" />
+          </label>
+          <label>
+            <span>Usuário</span>
+            <input id="auth-username" type="text" autocomplete="off" />
+          </label>
+          <label>
+            <span>Senha</span>
+            <input id="auth-password" type="password" autocomplete="new-password" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button id="btn-auth-login" class="btn btn-primary" type="button">Autenticar</button>
+          <button id="btn-auth-refresh" class="btn btn-tonal" type="button" disabled>Renovar token</button>
+          <button id="btn-auth-logout" class="btn btn-outlined" type="button" disabled>Encerrar sessão</button>
+        </div>
+      </div>
+
+      <div id="auth-pane-manual" class="auth-pane">
+        <label class="full-width">
+          <span>Token Bearer (sem prefixo ou com "Bearer ")</span>
+          <textarea id="auth-manual-token" rows="4" placeholder="eyJhbGciOi..."></textarea>
+        </label>
+        <div class="modal-actions">
+          <button id="btn-auth-set-manual" class="btn btn-primary" type="button">Aplicar token em memória</button>
+          <button id="btn-auth-logout-manual" class="btn btn-outlined" type="button">Limpar sessão</button>
+        </div>
+      </div>
+
+      <div id="auth-feedback" class="auth-feedback hidden"></div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="icons.js"></script>
+  <script src="vendor/codemirror.bundle.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "name": "Senior X API Client",
+  "version": "1.0.0",
+  "description": "Cliente de APIs especializado em Senior X Bridge e JobConvo API v2 com login Bearer em memória, OpenAPI/Swagger e diagnóstico de genericError.",
+  "language": "python",
+  "entry": "main.py",
+  "icon": "send",
+  "theme_version": "material-3",
+  "min_toolbox_version": "1.39.0"
+}

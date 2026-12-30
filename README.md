@@ -16,6 +16,7 @@ A documentação completa de uso de cada plugin é mantida exclusivamente em `pl
 | **[Tarefas](plugins/tarefas/README.md)** | `tarefas` | `check-square` | Gerenciador de tarefas com chat ágil, abas dinâmicas, Markdown e anexos |
 | **[Credenciais Temporárias](plugins/temp-secret/README.md)** | `temp-secret` | `shield-check` | Credenciais temporárias criptografadas (AES-256-GCM + DPAPI) em pastas de evidências |
 | **[Quick Chat](plugins/quick-chat/README.md)** | `quick-chat` | `message-square-code` | Chat de comandos rápidos extensível (datas, CPF e texto) |
+| **[Senior X API Client](plugins/senior-api-client/README.md)** | `senior-api-client` | `send` | Cliente de APIs para Senior X Bridge e JobConvo API v2 com login Bearer em memória, OpenAPI e diagnóstico de erros |
 
 ---
 
