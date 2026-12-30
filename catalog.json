@@ -72,7 +72,7 @@
       "id": "markdown-viewer",
       "name": "Visualizador de Markdown",
       "description": "Visualizador e editor de Markdown com títulos dinâmicos de abas, retenção de sessão (Hot Exit) e suporte a GFM.",
-      "version": "1.21.1",
+      "version": "1.21.2",
       "author": "Rodrigo Lessa",
       "language": "python",
       "tags": [
@@ -86,7 +86,7 @@
       "icon": "file-text",
       "command": "markdown-viewer",
       "entry": "main.py",
-      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/markdown-viewer-1.21.1/markdown-viewer.zip",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/markdown-viewer-1.21.2/markdown-viewer.zip",
       "sha256": "3008874b879187955ad28103dfa7188cb482868730a79b22ae4f3b3fe60f161e",
       "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
