@@ -1936,3 +1936,83 @@ body.layout-media-preview #mediaPreviewPane {
 .toast.toast-success { border-color: var(--success); }
 .toast.toast-error { border-color: var(--danger); }
 .toast.toast-warn { border-color: var(--warning); }
+
+/* ─────────────────────── Zoom Unificado (#386) ─────────────────────── */
+
+:root {
+  --zoom-factor: 1;
+}
+
+#editorCmHost .cm-editor .cm-scroller {
+  font-size: calc(13px * var(--zoom-factor, 1)) !important;
+}
+
+.reader-content {
+  font-size: calc(13px * var(--zoom-factor, 1));
+}
+
+.json-tree {
+  font-size: calc(12.5px * var(--zoom-factor, 1));
+}
+
+.json-summary {
+  font-size: calc(11.5px * var(--zoom-factor, 1));
+}
+
+.media-sheet-table {
+  font-size: calc(12px * var(--zoom-factor, 1));
+}
+
+.media-doc-paper {
+  font-size: calc(14px * var(--zoom-factor, 1));
+}
+
+.media-doc-paper pre.doc-legacy-text {
+  font-size: calc(13px * var(--zoom-factor, 1));
+}
+
+.zoom-control-widget {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-elevated, var(--bg-surface));
+}
+
+.zoom-control-widget.hidden {
+  display: none;
+}
+
+.zoom-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 7px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.zoom-btn:hover:not(:disabled) {
+  background: var(--bg-hover, rgba(255, 255, 255, 0.08));
+  color: var(--fg);
+}
+
+.zoom-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.zoom-value-btn {
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  color: var(--fg);
+  font-weight: 500;
+}
