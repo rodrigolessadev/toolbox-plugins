@@ -299,6 +299,24 @@ class SeniorApiClientApi(BasePluginApi):
         info = domain.extract_endpoint_rules(self.openapi_spec, path, method)
         return {"success": True, "has_schema": info["has_schema"], "rules": info["rules"]}
 
+    # ─────────────────────── Catálogo dev.senior.com.br (#406) ───────────────────────
+
+    def fetch_senior_products(self) -> Dict[str, Any]:
+        return domain.fetch_senior_products()
+
+    def fetch_senior_categories(self, product_id: str) -> Dict[str, Any]:
+        return domain.fetch_senior_categories(product_id)
+
+    def fetch_senior_category_spec(self, product_id: str, category_id: str) -> Dict[str, Any]:
+        res = domain.fetch_senior_category_spec(product_id, category_id)
+        if not res.get("success"):
+            return res
+        spec = res.get("spec")
+        if isinstance(spec, dict):
+            self.openapi_spec = spec
+            self.openapi_source = str(res.get("source") or "")
+        return {k: v for k, v in res.items() if k != "spec"}
+
     def generate_example_payload(self, path: str, method: str) -> Dict[str, Any]:
         if not self.openapi_spec:
             return {"success": False, "error": "Importe um contrato OpenAPI/Swagger primeiro."}

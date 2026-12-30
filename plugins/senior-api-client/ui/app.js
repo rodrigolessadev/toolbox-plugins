@@ -12,10 +12,80 @@
   let lastErrorItems = [];
   let loadedEndpoints = [];
   let loadedSecuritySchemes = [];
+  let lastAuthTab = 'manual';
+  let activeAuthTenant = '';
   let authPollTimer = null;
   let toastTimer = null;
 
   const $ = (id) => document.getElementById(id);
+
+  async function withButtonLoading(btn, loadingLabel, asyncFn) {
+    if (!btn) return asyncFn();
+    const prevText = btn.textContent;
+    const prevDisabled = btn.disabled;
+    btn.disabled = true;
+    btn.textContent = loadingLabel;
+    try {
+      return await asyncFn();
+    } finally {
+      btn.textContent = prevText;
+      btn.disabled = prevDisabled;
+    }
+  }
+
+  function selectAuthTab(mode) {
+    const target = mode || 'manual';
+    lastAuthTab = target;
+    document.querySelectorAll('[data-auth-mode]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-auth-mode') === target);
+    });
+    document.querySelectorAll('.auth-pane').forEach((p) => {
+      p.classList.toggle('active', p.id === `auth-pane-${target}`);
+    });
+  }
+
+  function syncAuthLoginModeFields() {
+    const isBridge = $('auth-login-mode').value === 'bridge';
+    const hostWrap = $('auth-host-wrap');
+    const tenantWrap = $('auth-tenant-wrap');
+    const hostInput = $('auth-host');
+    const tenantInput = $('auth-tenant');
+    if (hostWrap) hostWrap.classList.toggle('hidden', !isBridge);
+    if (tenantWrap) tenantWrap.classList.toggle('hidden', !isBridge);
+    if (hostInput) hostInput.disabled = !isBridge;
+    if (tenantInput) tenantInput.disabled = !isBridge;
+  }
+
+  function setCatalogStatus(msg) {
+    const el = $('senior-catalog-status');
+    if (!el) return;
+    const text = String(msg || '').trim();
+    el.textContent = text;
+    el.classList.toggle('hidden', !text);
+  }
+
+  function parseSeniorBridgeUrl(rawUrl) {
+    const s = String(rawUrl || '').trim();
+    const m = s.match(/^(https?:\/\/[^/]+)?\/t\/([^/]+)\/bridge\/1\.0\/rest\/([^/]+)\/([^/]+)\/(queries|actions|entities)\/([^/?#]+)/i);
+    if (!m) return null;
+    return {
+      host: m[1] ? m[1].replace(/^https?:\/\//i, '') : 'platform.senior.com.br',
+      tenant: decodeURIComponent(m[2]),
+      domain: m[3],
+      service: m[4],
+      kind: m[5].toLowerCase(),
+      primitive: m[6],
+    };
+  }
+
+  function applyTenantPlaceholder(rawUrl) {
+    const url = String(rawUrl || '');
+    const activeTenant = ($('sx-tenant').value || '').trim() || activeAuthTenant;
+    if (!activeTenant) return url;
+    return url
+      .replace(/\/t\/senior\.com\.br\//gi, `/t/${activeTenant}/`)
+      .replace(/\/t\/\{tenant\}\//gi, `/t/${activeTenant}/`);
+  }
 
   function api() {
     return window.pywebview && window.pywebview.api ? window.pywebview.api : null;
@@ -399,12 +469,28 @@
 
       row.addEventListener('click', async () => {
         $('method-select').value = ep.method;
-        if (ep.full_url && ep.full_url.startsWith('http')) {
-          $('preset-select').value = ep.full_url.includes('jobconvo.com') ? 'jobconvo' : 'custom';
-          $('url-input').value = ep.full_url;
+        const rawTarget = (ep.full_url && ep.full_url.startsWith('http')) ? ep.full_url : (ep.path || '');
+        const resolvedUrl = applyTenantPlaceholder(rawTarget);
+        const bridgeParts = parseSeniorBridgeUrl(resolvedUrl);
+
+        if (bridgeParts) {
+          $('preset-select').value = 'senior-x';
+          $('sx-host').value = bridgeParts.host;
+          if (!/^(?:senior\.com\.br|\{tenant\})$/i.test(bridgeParts.tenant)) {
+            $('sx-tenant').value = bridgeParts.tenant;
+          }
+          $('sx-domain').value = bridgeParts.domain;
+          $('sx-service').value = bridgeParts.service;
+          $('sx-kind').value = bridgeParts.kind;
+          $('sx-primitive').value = bridgeParts.primitive;
+          $('url-input').value = resolvedUrl;
+          updatePresetVisibility();
+        } else if (resolvedUrl.startsWith('http')) {
+          $('preset-select').value = resolvedUrl.includes('jobconvo.com') ? 'jobconvo' : 'custom';
+          $('url-input').value = resolvedUrl;
           updatePresetVisibility();
         } else {
-          $('url-input').value = ep.path || '';
+          $('url-input').value = resolvedUrl;
         }
         $('openapi-endpoint-select').value = `${ep.method}::${ep.path}`;
         await loadRulesForSelectedEndpoint();
@@ -484,6 +570,7 @@
     const bridge = api();
     if (!bridge) return;
     const st = await bridge.auth_get_status();
+    activeAuthTenant = (st && st.tenant) ? String(st.tenant).trim() : '';
     const chip = $('btn-auth-status');
     const label = $('auth-label');
     const refreshBtn = $('btn-auth-refresh');
@@ -704,7 +791,7 @@
       const bridge = api();
       const url = $('openapi-url-input').value.trim();
       if (!bridge || !url) return;
-      const res = await bridge.import_openapi_url(url);
+      const res = await withButtonLoading($('btn-openapi-url'), 'Carregando...', () => bridge.import_openapi_url(url));
       if (res && res.success) {
         populateEndpoints(res.endpoints || [], res.security_schemes || []);
         showToast(`Contrato carregado: ${res.title}`);
@@ -718,12 +805,103 @@
       activateTabGroup('req-tab', 'rules', 'req-tab-');
       const bridge = api();
       if (!bridge) return;
-      const res = await bridge.import_openapi_url(jobconvoSwaggerUrl);
+      const res = await withButtonLoading($('btn-load-jobconvo-swagger'), 'Carregando...', () => bridge.import_openapi_url(jobconvoSwaggerUrl));
       if (res && res.success) {
         populateEndpoints(res.endpoints || [], res.security_schemes || []);
         showToast('Swagger JobConvo carregado.');
       } else {
         showToast((res && res.error) || 'Falha ao carregar Swagger JobConvo.');
+      }
+    });
+
+    /* Catálogo em cascata dev.senior.com.br (#406) */
+    $('btn-load-senior-catalog').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge || typeof bridge.fetch_senior_products !== 'function') return;
+      setCatalogStatus('Carregando produtos de dev.senior.com.br...');
+      const res = await withButtonLoading($('btn-load-senior-catalog'), 'Carregando...', () => bridge.fetch_senior_products());
+      const prodSel = $('senior-product-select');
+      const catSel = $('senior-category-select');
+      catSel.textContent = '';
+      const catEmpty = document.createElement('option');
+      catEmpty.value = '';
+      catEmpty.textContent = 'Categoria...';
+      catSel.appendChild(catEmpty);
+      catSel.disabled = true;
+
+      if (!res || !res.success) {
+        prodSel.disabled = true;
+        setCatalogStatus((res && res.error) || 'Falha ao carregar catálogo Senior.');
+        return;
+      }
+
+      prodSel.textContent = '';
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = `Selecione o produto (${res.products.length})...`;
+      prodSel.appendChild(emptyOpt);
+      res.products.forEach((p) => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.label || p.id;
+        prodSel.appendChild(opt);
+      });
+      prodSel.disabled = false;
+      setCatalogStatus(`${res.products.length} produto(s) disponível(is)${res.cached ? ' (cache)' : ''}.`);
+    });
+
+    $('senior-product-select').addEventListener('change', async () => {
+      const bridge = api();
+      const prodId = $('senior-product-select').value;
+      const catSel = $('senior-category-select');
+      catSel.textContent = '';
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = 'Categoria...';
+      catSel.appendChild(emptyOpt);
+      catSel.disabled = true;
+      if (!bridge || !prodId) return;
+
+      $('senior-product-select').disabled = true;
+      setCatalogStatus(`Carregando categorias de '${prodId}'...`);
+      try {
+        const res = await bridge.fetch_senior_categories(prodId);
+        if (!res || !res.success) {
+          setCatalogStatus((res && res.error) || 'Nenhuma categoria encontrada.');
+          return;
+        }
+        emptyOpt.textContent = `Selecione a categoria (${res.categories.length})...`;
+        res.categories.forEach((c) => {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = c.label || c.id;
+          catSel.appendChild(opt);
+        });
+        catSel.disabled = false;
+        setCatalogStatus(`${res.categories.length} categoria(s) em '${prodId}'${res.cached ? ' (cache)' : ''}.`);
+      } finally {
+        $('senior-product-select').disabled = false;
+      }
+    });
+
+    $('senior-category-select').addEventListener('change', async () => {
+      const bridge = api();
+      const prodId = $('senior-product-select').value;
+      const catId = $('senior-category-select').value;
+      if (!bridge || !prodId || !catId) return;
+
+      $('senior-category-select').disabled = true;
+      setCatalogStatus(`Baixando spec OpenAPI de ${prodId}/${catId}...`);
+      try {
+        const res = await bridge.fetch_senior_category_spec(prodId, catId);
+        if (!res || !res.success) {
+          setCatalogStatus((res && res.error) || 'Spec não encontrado para esta categoria.');
+          return;
+        }
+        populateEndpoints(res.endpoints || [], res.security_schemes || []);
+        setCatalogStatus(`${res.title}: ${(res.endpoints || []).length} endpoint(s)${res.cached ? ' (cache)' : ''}.`);
+      } finally {
+        $('senior-category-select').disabled = false;
       }
     });
 
@@ -751,32 +929,44 @@
     });
 
     /* Auth Modal */
+    $('auth-login-mode').addEventListener('change', syncAuthLoginModeFields);
+    syncAuthLoginModeFields();
+
     $('btn-auth-status').addEventListener('click', () => {
       $('auth-host').value = $('sx-host').value.trim() || 'platform.senior.com.br';
       $('auth-tenant').value = $('sx-tenant').value.trim();
       $('auth-feedback').classList.add('hidden');
+      const preset = $('preset-select').value;
+      if (preset === 'senior-x') {
+        selectAuthTab('login');
+      } else if (preset === 'jobconvo') {
+        selectAuthTab('basic');
+      } else {
+        selectAuthTab(lastAuthTab || 'manual');
+      }
+      syncAuthLoginModeFields();
       $('auth-modal').classList.remove('hidden');
     });
     $('btn-close-auth').addEventListener('click', () => $('auth-modal').classList.add('hidden'));
 
     document.querySelectorAll('[data-auth-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const mode = btn.getAttribute('data-auth-mode');
-        document.querySelectorAll('[data-auth-mode]').forEach((b) => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('.auth-pane').forEach((p) => p.classList.toggle('active', p.id === `auth-pane-${mode}`));
+        selectAuthTab(btn.getAttribute('data-auth-mode'));
       });
     });
 
     $('btn-auth-login').addEventListener('click', async () => {
       const bridge = api();
       if (!bridge) return;
-      const res = await bridge.auth_login({
-        login_mode: $('auth-login-mode').value,
-        host: $('auth-host').value.trim(),
-        tenant: $('auth-tenant').value.trim(),
-        username: $('auth-username').value.trim(),
-        password: $('auth-password').value,
-      });
+      const res = await withButtonLoading($('btn-auth-login'), 'Autenticando...', () =>
+        bridge.auth_login({
+          login_mode: $('auth-login-mode').value,
+          host: $('auth-host').value.trim(),
+          tenant: $('auth-tenant').value.trim(),
+          username: $('auth-username').value.trim(),
+          password: $('auth-password').value,
+        })
+      );
       $('auth-password').value = '';
       if (res && res.success) {
         showAuthFeedback('Autenticado com sucesso (sessão apenas em memória).', true);
@@ -789,7 +979,7 @@
     $('btn-auth-refresh').addEventListener('click', async () => {
       const bridge = api();
       if (!bridge) return;
-      const res = await bridge.auth_refresh();
+      const res = await withButtonLoading($('btn-auth-refresh'), 'Renovando...', () => bridge.auth_refresh());
       if (res && res.success) {
         showAuthFeedback('Token renovado com sucesso.', true);
         await refreshAuthStatus();
@@ -852,7 +1042,9 @@
       const url = $('auth-post-url').value.trim();
       const body = $('auth-post-body').value;
       $('auth-post-body').value = '';
-      const res = await bridge.auth_login_token_endpoint({ url, body });
+      const res = await withButtonLoading($('btn-auth-post-login'), 'Autenticando...', () =>
+        bridge.auth_login_token_endpoint({ url, body })
+      );
       if (res && res.success) {
         showAuthFeedback('Login POST concluído (token mantido apenas em memória).', true);
         await refreshAuthStatus();

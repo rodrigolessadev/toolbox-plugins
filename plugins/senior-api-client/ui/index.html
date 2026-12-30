@@ -193,6 +193,16 @@
             </div>
 
             <div class="pane-content" id="req-tab-endpoints">
+              <div class="senior-catalog-bar">
+                <button id="btn-load-senior-catalog" class="btn btn-tonal btn-sm" type="button">Carregar catálogo Senior</button>
+                <select id="senior-product-select" aria-label="Produto Senior X" disabled>
+                  <option value="">Produto...</option>
+                </select>
+                <select id="senior-category-select" aria-label="Categoria Senior X" disabled>
+                  <option value="">Categoria...</option>
+                </select>
+              </div>
+              <div id="senior-catalog-status" class="muted small hidden"></div>
               <div class="endpoints-toolbar">
                 <input id="endpoints-filter-input" type="text" placeholder="Filtrar por path, resumo ou tag..." />
                 <select id="endpoints-method-filter" aria-label="Filtrar por método HTTP">
@@ -291,8 +301,8 @@
       <div class="auth-tabs">
         <button class="auth-tab active" data-auth-mode="login" type="button">Login Senior X</button>
         <button class="auth-tab" data-auth-mode="manual" type="button">Bearer / API Key</button>
-        <button class="auth-tab" data-auth-mode="basic" type="button">Basic Auth</button>
-        <button class="auth-tab" data-auth-mode="post-login" type="button">Login POST</button>
+        <button class="auth-tab" data-auth-mode="basic" type="button">JobConvo</button>
+        <button class="auth-tab" data-auth-mode="post-login" type="button">Login POST JobConvo</button>
       </div>
 
       <div id="auth-pane-login" class="auth-pane active">
@@ -300,17 +310,17 @@
           <label>
             <span>Modo</span>
             <select id="auth-login-mode">
+              <option value="direct" selected>Direto (api.senior.com.br)</option>
               <option value="bridge">Bridge (/t/{tenant}/bridge/.../login)</option>
-              <option value="direct">Direto (api.senior.com.br)</option>
             </select>
           </label>
-          <label>
+          <label id="auth-host-wrap" class="hidden">
             <span>Host</span>
-            <input id="auth-host" type="text" value="platform.senior.com.br" />
+            <input id="auth-host" type="text" value="platform.senior.com.br" disabled />
           </label>
-          <label>
+          <label id="auth-tenant-wrap" class="hidden">
             <span>Tenant</span>
-            <input id="auth-tenant" type="text" placeholder="minhaempresa" />
+            <input id="auth-tenant" type="text" placeholder="minhaempresa" disabled />
           </label>
           <label>
             <span>Usuário</span>
@@ -364,7 +374,7 @@
           </label>
         </div>
         <div class="modal-actions">
-          <button id="btn-auth-set-basic" class="btn btn-primary" type="button">Aplicar Basic Auth</button>
+          <button id="btn-auth-set-basic" class="btn btn-primary" type="button">Aplicar Auth JobConvo</button>
           <button id="btn-auth-logout-basic" class="btn btn-outlined" type="button">Limpar sessão</button>
         </div>
       </div>
