@@ -87,7 +87,7 @@
       "command": "markdown-viewer",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/markdown-viewer-1.21.2/markdown-viewer.zip",
-      "sha256": "3008874b879187955ad28103dfa7188cb482868730a79b22ae4f3b3fe60f161e",
+      "sha256": "12e22b38f3dbe9f01a295f0a7a473cf942b6a5d2aa6a2f7ce551e80107e659e5",
       "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
       "updated_at": "2026-12-30"
