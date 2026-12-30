@@ -14,6 +14,7 @@ jobs:
     outputs:
       plugin_id: ${{ steps.parse.outputs.plugin_id }}
       plugin_version: ${{ steps.parse.outputs.plugin_version }}
+      zip_sha256: ${{ steps.integrity.outputs.zip_sha256 }}
     permissions:
       contents: write
     steps:
@@ -194,6 +195,7 @@ jobs:
           PY
 
       - name: Generate SHA256SUMS.txt and SBOM
+        id: integrity
         shell: bash
         env:
           PLUGIN_ID: ${{ steps.parse.outputs.plugin_id }}
@@ -205,6 +207,19 @@ jobs:
             --zip "dist/${PLUGIN_ID}.zip" \
             --out-dir dist \
             --summary-file "$GITHUB_STEP_SUMMARY"
+          python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from update_catalog_sha256 import read_sha256_from_sums_file
+
+          plugin_id = os.environ["PLUGIN_ID"]
+          sha = read_sha256_from_sums_file(Path("dist/SHA256SUMS.txt"), f"{plugin_id}.zip")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write(f"zip_sha256={sha}\n")
+          print(f"Exportado zip_sha256={sha}")
+          PY
 
       - name: Upload zip, SHA256SUMS.txt and SBOM as Release assets
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
@@ -335,3 +350,66 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TOOLBOX_DOCS_SYNC_TOKEN: ${{ secrets.TOOLBOX_DOCS_SYNC_TOKEN }}
         run: python scripts/notify_docs_sync.py
+
+  # Atualiza automaticamente o campo "sha256" em catalog.json na branch main
+  # apenas se entry["version"] coincidir com a versão da tag publicada.
+  update-catalog-sha256:
+    name: Update catalog.json sha256
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: catalog-sha256-sync
+      cancel-in-progress: false
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ".python-version"
+
+      - name: Update sha256 in catalog.json
+        id: update
+        env:
+          PLUGIN_ID: ${{ needs.build.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+          ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+        run: |
+          python scripts/update_catalog_sha256.py \
+            --catalog catalog.json \
+            --plugin-id "$PLUGIN_ID" \
+            --version "$PLUGIN_VERSION" \
+            --sha256 "$ZIP_SHA256" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Commit and push updated catalog.json
+        if: steps.update.outputs.updated == 'true'
+        env:
+          PLUGIN_ID: ${{ needs.build.outputs.plugin_id }}
+          PLUGIN_VERSION: ${{ needs.build.outputs.plugin_version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add catalog.json
+          if git diff --cached --quiet; then
+            echo "Nenhuma alteração pendente em catalog.json."
+            exit 0
+          fi
+          git commit -m "chore(catalog): atualizar sha256 de ${PLUGIN_ID} v${PLUGIN_VERSION} [skip ci]"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "catalog.json atualizado com sucesso na branch main."
+              exit 0
+            fi
+            echo "Conflito no push (tentativa ${attempt}/3); executando pull --rebase..."
+            git pull --rebase origin main
+          done
+          echo "ERRO: falha ao enviar atualização de catalog.json após 3 tentativas." >&2
+          exit 1

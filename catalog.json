@@ -39,7 +39,7 @@
       "icon": "scan-search",
       "command": "stract-json",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/stract-json-2.4.0/stract-json.zip",
-      "sha256": "f9d82fec73e6a40cbd864c57800f8b3c310b8ee7f5eeb39d831546dd9a6e3fc9",
+      "sha256": "0ffaaaee83b5a7c7f75a4b7beda4ff493ebe122323f4c93c905ccdf80abf21c7",
       "min_toolbox_version": "1.37.0",
       "updated_at": "2026-12-30",
       "theme_version": "material-3"
@@ -186,7 +186,7 @@
       "command": "office-viewer",
       "entry": "main.py",
       "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/office-viewer-1.1.0/office-viewer.zip",
-      "sha256": "3fa65a9e696adb8718bf7dfe519de82fbd506594a113e4d2865bea8cd4993338",
+      "sha256": "e0a7ec963c2f5cd5170728572bd17f568337bbcf6e782a613e13261c069046b2",
       "min_toolbox_version": "1.37.0",
       "theme_version": "material-3",
       "updated_at": "2026-12-30"

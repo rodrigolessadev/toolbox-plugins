@@ -542,3 +542,87 @@ def test_validate_catalog_require_sha256_rejects_missing_or_empty(tmp_path: Path
 
     errors = validate_catalog_mod.validate_catalog(cat_path, tmp_path / "plugins", require_sha256=True)
     assert any("sha256" in err and "obrigatório" in err for err in errors)
+
+
+# ─────────────────────── Issue #391: Auto-update sha256 em catalog.json ───────────────────────
+
+def test_update_catalog_sha256_lifecycle_and_guards(tmp_path: Path):
+    update_mod = _load_script("update_catalog_sha256")
+
+    cat_path = tmp_path / "catalog.json"
+    initial = {
+        "version": "1.3.0",
+        "plugins": [
+            {
+                "id": "markdown-viewer",
+                "name": "Visualizador de Markdown",
+                "version": "1.19.0",
+                "sha256": "a" * 64,
+                "tags": ["markdown"],
+            },
+            {
+                "id": "office-viewer",
+                "name": "Visualizador de Documentos",
+                "version": "1.1.0",
+                "sha256": "b" * 64,
+            },
+        ],
+    }
+    cat_path.write_text(json.dumps(initial, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # 1. Atualização válida quando id e version coincidem
+    new_sha = "0123456789abcdef" * 4
+    res = update_mod.update_catalog_sha256(cat_path, "markdown-viewer", "1.19.0", new_sha)
+    assert res["updated"] is True
+    assert res["reason"] == "updated"
+    loaded = json.loads(cat_path.read_text(encoding="utf-8"))
+    assert loaded["plugins"][0]["sha256"] == new_sha
+    assert loaded["plugins"][0]["tags"] == ["markdown"]  # preserva demais chaves
+    assert loaded["plugins"][1]["sha256"] == "b" * 64  # não toca outro plugin
+
+    # 2. Idempotência: mesmo hash não altera nem marca updated
+    res_same = update_mod.update_catalog_sha256(cat_path, "markdown-viewer", "1.19.0", new_sha)
+    assert res_same["updated"] is False
+    assert res_same["reason"] == "unchanged"
+
+    # 3. Guarda de versão: release antiga não sobrescreve versão mais nova
+    res_mismatch = update_mod.update_catalog_sha256(cat_path, "markdown-viewer", "1.18.1", "c" * 64)
+    assert res_mismatch["updated"] is False
+    assert res_mismatch["reason"] == "version_mismatch"
+    assert json.loads(cat_path.read_text(encoding="utf-8"))["plugins"][0]["sha256"] == new_sha
+
+    # 4. Plugin ausente não quebra
+    res_missing = update_mod.update_catalog_sha256(cat_path, "novo-plugin", "1.0.0", "d" * 64)
+    assert res_missing["updated"] is False
+    assert res_missing["reason"] == "plugin_not_found"
+
+    # 5. Rejeita SHA-256 inválido
+    for bad in ("A" * 64, "1234", "z" * 64, ""):
+        with pytest.raises(ValueError):
+            update_mod.update_catalog_sha256(cat_path, "markdown-viewer", "1.19.0", bad)
+
+    # 6. Leitura de SHA256SUMS.txt
+    sums_path = tmp_path / "SHA256SUMS.txt"
+    sums_path.write_text(f"{new_sha}  markdown-viewer.zip\n", encoding="utf-8")
+    assert update_mod.read_sha256_from_sums_file(sums_path, "markdown-viewer.zip") == new_sha
+
+
+def test_release_workflow_updates_catalog_sha256_safely():
+    import re
+
+    rel_text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "zip_sha256: ${{ steps.integrity.outputs.zip_sha256 }}" in rel_text
+    assert "update-catalog-sha256:" in rel_text
+    assert "group: catalog-sha256-sync" in rel_text
+    assert "cancel-in-progress: false" in rel_text
+    assert "ref: main" in rel_text
+    assert "permissions:\n      contents: write" in rel_text
+    assert "python scripts/update_catalog_sha256.py" in rel_text
+    assert "[skip ci]" in rel_text
+    assert "git pull --rebase origin main" in rel_text
+
+    uses_re = re.compile(r"uses:\s*([^\s#]+)")
+    refs = uses_re.findall(rel_text)
+    assert len(refs) == 10
+    for ref in refs:
+        assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"Action não pinada por SHA em release.yml: {ref}"
