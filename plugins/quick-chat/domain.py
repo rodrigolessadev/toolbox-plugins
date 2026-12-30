@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import random
 import re
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ _DATE_RANGE_RE = re.compile(
     r"^\s*(\d{2}/\d{2}/\d{4})\s*(?:-|at[eé])\s*(\d{2}/\d{2}/\d{4})\s*$",
     re.IGNORECASE,
 )
-_PREFIX_RE = re.compile(r"^\s*(MA|MI|PRI)\s*>\s*(.*)$", re.IGNORECASE | re.DOTALL)
+_PREFIX_RE = re.compile(r"^\s*(MA|MI|PRI|AS|AD)\s*>\s*(.*)$", re.IGNORECASE | re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -237,6 +238,53 @@ def _handle_prefix_command(
     }
 
 
+def format_quoted_list(raw_text: str, quote_style: Literal["single", "double"]) -> Tuple[str, int]:
+    """Formata itens (um por linha) com aspas simples (SQL) ou duplas (JSON), separados por vírgula."""
+    items = [line.strip() for line in re.split(r"\r\n|\r|\n", str(raw_text or "")) if line.strip()]
+    if not items:
+        return "", 0
+    if quote_style == "single":
+        quoted = [f"'{item.replace(chr(39), chr(39) * 2)}'" for item in items]
+    else:
+        quoted = [json.dumps(item, ensure_ascii=False) for item in items]
+    return ",\n".join(quoted), len(items)
+
+
+def _handle_quote_list(
+    raw_input: str,
+    command_id: str,
+    title: str,
+    expected_prefix: str,
+    quote_style: Literal["single", "double"],
+) -> Dict[str, Any]:
+    match = _PREFIX_RE.match(raw_input or "")
+    content = match.group(2) if match else ""
+    formatted, count = format_quoted_list(content, quote_style)
+    if count == 0:
+        return {
+            "success": False,
+            "command_id": command_id,
+            "title": title,
+            "error": (
+                f"Informe ao menos um item após o prefixo (um por linha). "
+                f"Ex.:\n{expected_prefix}\nitem1\nitem2"
+            ),
+        }
+    opposite_style: Literal["single", "double"] = "double" if quote_style == "single" else "single"
+    opposite_label = "Copiar aspas duplas" if opposite_style == "double" else "Copiar aspas simples"
+    opposite_value, _ = format_quoted_list(content, opposite_style)
+    return {
+        "success": True,
+        "command_id": command_id,
+        "title": title,
+        "result": formatted,
+        "copy_value": formatted,
+        "secondary_copy_label": opposite_label,
+        "secondary_copy_value": opposite_value,
+        "note": f"{_plural(count, 'item formatado', 'itens formatados')}.",
+    }
+
+
 def _match_prefix(raw_input: str, prefix: str) -> bool:
     match = _PREFIX_RE.match(raw_input or "")
     return bool(match and match.group(1).upper() == prefix.upper())
@@ -297,6 +345,26 @@ COMMANDS: List[CommandSpec] = [
         matcher=lambda s: _match_prefix(s, "PRI"),
         handler=lambda s: _handle_prefix_command(s, "title_pt", "Primeira Letra (PT-BR)", "PRI >", transform_title_pt),
     ),
+    CommandSpec(
+        id="quote_single",
+        label="Aspas Simples (SQL)",
+        category="Formatação",
+        description="Formata uma lista (um item por linha) com 'aspas simples' e vírgula.",
+        action_type="prefill",
+        template="AS > ",
+        matcher=lambda s: _match_prefix(s, "AS"),
+        handler=lambda s: _handle_quote_list(s, "quote_single", "Lista com Aspas Simples (SQL)", "AS >", "single"),
+    ),
+    CommandSpec(
+        id="quote_double",
+        label="Aspas Duplas (JSON)",
+        category="Formatação",
+        description='Formata uma lista (um item por linha) com "aspas duplas" e vírgula.',
+        action_type="prefill",
+        template="AD > ",
+        matcher=lambda s: _match_prefix(s, "AD"),
+        handler=lambda s: _handle_quote_list(s, "quote_double", "Lista com Aspas Duplas (JSON)", "AD >", "double"),
+    ),
 ]
 
 
@@ -323,7 +391,7 @@ def execute_command(raw_input: str) -> Dict[str, Any]:
             "success": False,
             "command_id": "empty",
             "title": "Entrada vazia",
-            "error": "Digite um comando (ex.: CPF, 01/01/2024 - 15/06/2026, MA > texto, MI > texto ou PRI > texto).",
+            "error": "Digite um comando (ex.: CPF, 01/01/2024 - 15/06/2026, MA > texto, MI > texto, PRI > texto, AS > lista ou AD > lista).",
         }
 
     for spec in COMMANDS:
@@ -345,6 +413,6 @@ def execute_command(raw_input: str) -> Dict[str, Any]:
         "title": "Comando não reconhecido",
         "error": (
             "Não reconheci este comando. Exemplos válidos: "
-            "CPF | 01/01/2024 - 15/06/2026 | MA > texto | MI > texto | PRI > joão da silva"
+            "CPF | 01/01/2024 - 15/06/2026 | MA > texto | MI > texto | PRI > joão da silva | AS > lista | AD > lista"
         ),
     }

@@ -161,3 +161,67 @@ def test_taskbar_icon_asset_and_main_delegates_to_web_utils() -> None:
     main_src = (PLUGIN_DIR / "main.py").read_text(encoding="utf-8")
     assert "SetCurrentProcessExplicitAppUserModelID" not in main_src
     assert "set_window_taskbar_icon" not in main_src
+
+
+# ---------------------------------------------------------------------------
+# Formatação de listas: AS > (SQL) e AD > (JSON) (#419)
+# ---------------------------------------------------------------------------
+
+def test_issue_419_quoted_lists_sql_and_json() -> None:
+    """Valida AS > (aspas simples SQL) e AD > (aspas duplas JSON), escapes e composer multilinha."""
+    sample = (
+        "AS >\n"
+        "5DA5B41BECDB4D6F965134E82118996B\n"
+        "  14729B02D06C45288A614E8FC37F7AA1  \n"
+        "\n"
+        "BDC102E51E78404DA5A2CC19F9D2D80F\n"
+        "4E1215C0785F4FB19F3E3D37772371E0\n"
+    )
+    res_sql = qc_domain.execute_command(sample)
+    assert res_sql["success"] is True
+    assert res_sql["command_id"] == "quote_single"
+    assert res_sql["result"] == (
+        "'5DA5B41BECDB4D6F965134E82118996B',\n"
+        "'14729B02D06C45288A614E8FC37F7AA1',\n"
+        "'BDC102E51E78404DA5A2CC19F9D2D80F',\n"
+        "'4E1215C0785F4FB19F3E3D37772371E0'"
+    )
+    assert res_sql["secondary_copy_label"] == "Copiar aspas duplas"
+    assert res_sql["secondary_copy_value"] == (
+        '"5DA5B41BECDB4D6F965134E82118996B",\n'
+        '"14729B02D06C45288A614E8FC37F7AA1",\n'
+        '"BDC102E51E78404DA5A2CC19F9D2D80F",\n'
+        '"4E1215C0785F4FB19F3E3D37772371E0"'
+    )
+    assert "4 itens formatados" in res_sql["note"]
+
+    # Item único sem vírgula no final e texto imediatamente após '>'
+    res_one = qc_domain.execute_command("ad > apenas_um")
+    assert res_one["success"] is True
+    assert res_one["command_id"] == "quote_double"
+    assert res_one["result"] == '"apenas_um"'
+    assert res_one["secondary_copy_value"] == "'apenas_um'"
+    assert "1 item formatado" in res_one["note"]
+
+    # Escape SQL (' -> '') e JSON (" e \)
+    res_esc_sql = qc_domain.execute_command("AS > O'Brien\nD'Angelo")
+    assert res_esc_sql["result"] == "'O''Brien',\n'D''Angelo'"
+    res_esc_json = qc_domain.execute_command('AD > a"b\nc\\d')
+    assert res_esc_json["result"] == '"a\\"b",\n"c\\\\d"'
+
+    # Entrada vazia após prefixo -> erro amigável
+    res_empty_as = qc_domain.execute_command("AS >   \n  \n")
+    assert res_empty_as["success"] is False
+    assert "AS >" in res_empty_as["error"]
+
+    # Catálogo expõe os novos comandos
+    by_id = {c["id"]: c for c in qc_domain.get_command_catalog()}
+    assert by_id["quote_single"]["action_type"] == "prefill"
+    assert by_id["quote_double"]["action_type"] == "prefill"
+
+    # UI: <textarea id="chatInput"> e suporte Shift+Enter
+    index_html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    app_js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "<textarea" in index_html and 'id="chatInput"' in index_html
+    assert "!e.shiftKey" in app_js
+    assert "autoResizeChatInput" in app_js
