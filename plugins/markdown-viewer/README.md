@@ -44,7 +44,11 @@ O **Visualizador de Markdown** é um visualizador e editor completo com **CodeMi
 - `Ctrl + O`: Abrir Arquivo
 - `Ctrl + S`: Salvar
 - `Ctrl + B` / `Ctrl + I`: Negrito / Itálico
+- `Ctrl + K` (ou `Ctrl + Click` no botão **Inserir Link**): Abrir modal **Inserir Link**
 - `Ctrl + F`: Buscar / Substituir (pt-BR)
+- `Ctrl + Shift + Z` / `Ctrl + Y`: Refazer (*redo*)
+- `Alt + Arrastar`: Seleção em blocos (retangular/colunar) no CodeMirror 6
+- `Ctrl + /` ou `F1`: Abrir lista completa de atalhos de teclado
 
 ---
 

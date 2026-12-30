@@ -2371,6 +2371,11 @@ function setupEventListeners() {
     if (e.key === 'Escape') {
       dismissAllContextMenus();
       hideReaderSelectionToolbar();
+      closeInsertLinkModal();
+      closeShortcutsModal();
+    } else if (e.key === 'F1') {
+      e.preventDefault();
+      openShortcutsModal();
     }
   });
 
@@ -2436,6 +2441,12 @@ function setupEventListeners() {
         } else {
           handleSaveFile();
         }
+      } else if (key === 'k' && !e.shiftKey) {
+        e.preventDefault();
+        openInsertLinkModal();
+      } else if (e.key === '/' && !e.shiftKey) {
+        e.preventDefault();
+        openShortcutsModal();
       } else if (/^[1-9]$/.test(e.key)) {
         e.preventDefault();
         const tabIdx = parseInt(e.key, 10) - 1;
@@ -4767,8 +4778,9 @@ const EDITOR_INSERT_SPECS = {
   task: {
     before: '',
     after: '',
-    placeholder: '- [ ] Item pendente\n- [x] Item concluído',
+    placeholder: '- [ ] ',
     block: true,
+    cursorAtEnd: true,
     transformSelection: (sel) => sel.split(/\r?\n/).map((l) => (l.trim() ? `- [ ] ${l}` : l)).join('\n'),
   },
   quote: {
@@ -4897,7 +4909,8 @@ function applyEditorInsert(spec) {
     cmEditor.replaceSelection(insertion);
     const contentStart = start + prefix.length;
     const contentEnd = contentStart + body.length;
-    cmEditor.setSelection(selected ? contentEnd : contentStart, contentEnd);
+    const placeAtEnd = Boolean(selected || spec.cursorAtEnd);
+    cmEditor.setSelection(placeAtEnd ? contentEnd : contentStart, contentEnd);
     syncEditorStateAfterChange();
     return;
   }
@@ -4937,7 +4950,8 @@ function applyEditorInsert(spec) {
 
   const contentStart = start + prefix.length;
   const contentEnd = contentStart + body.length;
-  textarea.setSelectionRange(selected ? contentEnd : contentStart, contentEnd);
+  const placeAtEnd = Boolean(selected || spec.cursorAtEnd);
+  textarea.setSelectionRange(placeAtEnd ? contentEnd : contentStart, contentEnd);
 
   syncEditorStateAfterChange();
 }
@@ -5113,7 +5127,12 @@ function setupEditorToolbar() {
       const action = insertBtn.getAttribute('data-insert-action');
       closeAllEditorDropdowns();
       if (action === 'link') {
-        insertLinkAction();
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          openInsertLinkModal();
+        } else {
+          insertLinkAction();
+        }
       } else if (EDITOR_INSERT_SPECS[action]) {
         applyEditorInsert(EDITOR_INSERT_SPECS[action]);
       }
@@ -6355,3 +6374,140 @@ window.handleOpenPreviewExternal = handleOpenPreviewExternal;
 window.handleMediaCsvEncodingChange = handleMediaCsvEncodingChange;
 window.handleMediaSheetSearch = handleMediaSheetSearch;
 window.stepMediaSheetPage = stepMediaSheetPage;
+
+// ─────────────────── Modal Inserir Link & Modal Atalhos (#393) ───────────────────
+
+function validateSafeLinkUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  if (!url) {
+    return { valid: false, url: '', error: 'Informe uma URL ou caminho de destino.' };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(url)) {
+    return { valid: false, url: '', error: 'URL contém caracteres de controle inválidos.' };
+  }
+  const lower = url.replace(/\s+/g, '').toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('data:') || lower.startsWith('vbscript:')) {
+    return { valid: false, url: '', error: 'Esquema de URL inseguro bloqueado. Use https://, http://, mailto:, âncora (#) ou caminho relativo.' };
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+    if (!/^(https?:|mailto:)/i.test(url)) {
+      return { valid: false, url: '', error: 'Esquema de URL não permitido. Use https://, http:// ou mailto:.' };
+    }
+  }
+  return { valid: true, url, error: '' };
+}
+
+function getEditorSelectionText() {
+  if (cmEditor) {
+    const sel = cmEditor.getSelection();
+    return cmEditor.getValue().substring(sel.start, sel.end);
+  }
+  const textarea = document.getElementById('editorTextarea');
+  if (textarea) {
+    return textarea.value.substring(textarea.selectionStart, textarea.selectionEnd);
+  }
+  return '';
+}
+
+function openInsertLinkModal() {
+  const modal = document.getElementById('modalInsertLink');
+  const textInput = document.getElementById('inputLinkText');
+  const urlInput = document.getElementById('inputLinkUrl');
+  const errEl = document.getElementById('insertLinkError');
+  if (!modal || !textInput || !urlInput) return;
+
+  const selected = getEditorSelectionText().trim();
+  if (/^https?:\/\/\S+$/i.test(selected)) {
+    textInput.value = '';
+    urlInput.value = selected;
+  } else {
+    textInput.value = selected;
+    urlInput.value = '';
+  }
+
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+
+  const onKey = (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      confirmInsertLink();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeInsertLinkModal();
+    }
+  };
+  textInput.onkeydown = onKey;
+  urlInput.onkeydown = onKey;
+
+  modal.style.display = 'flex';
+  if (window.renderIcons) window.renderIcons(modal);
+  setTimeout(() => {
+    if (textInput.value && !urlInput.value) {
+      urlInput.focus();
+    } else {
+      textInput.focus();
+    }
+  }, 20);
+}
+
+function closeInsertLinkModal() {
+  const modal = document.getElementById('modalInsertLink');
+  if (modal) modal.style.display = 'none';
+}
+
+function confirmInsertLink() {
+  const textInput = document.getElementById('inputLinkText');
+  const urlInput = document.getElementById('inputLinkUrl');
+  const errEl = document.getElementById('insertLinkError');
+  if (!textInput || !urlInput) return;
+
+  const check = validateSafeLinkUrl(urlInput.value);
+  if (!check.valid) {
+    if (errEl) {
+      errEl.textContent = check.error;
+      errEl.classList.remove('hidden');
+    }
+    urlInput.focus();
+    return;
+  }
+
+  const label = textInput.value.trim() || check.url;
+  const markdown = `[${label}](${check.url})`;
+  closeInsertLinkModal();
+
+  if (cmEditor) {
+    cmEditor.focus();
+    cmEditor.replaceSelection(markdown);
+    syncEditorStateAfterChange();
+    return;
+  }
+
+  const textarea = document.getElementById('editorTextarea');
+  if (textarea) {
+    textarea.focus();
+    insertTextPreservingUndo(textarea, markdown);
+    syncEditorStateAfterChange();
+  }
+}
+
+function openShortcutsModal() {
+  const modal = document.getElementById('modalShortcuts');
+  if (!modal) return;
+  modal.style.display = 'flex';
+  if (window.renderIcons) window.renderIcons(modal);
+}
+
+function closeShortcutsModal() {
+  const modal = document.getElementById('modalShortcuts');
+  if (modal) modal.style.display = 'none';
+}
+
+window.validateSafeLinkUrl = validateSafeLinkUrl;
+window.openInsertLinkModal = openInsertLinkModal;
+window.closeInsertLinkModal = closeInsertLinkModal;
+window.confirmInsertLink = confirmInsertLink;
+window.openShortcutsModal = openShortcutsModal;
+window.closeShortcutsModal = closeShortcutsModal;
