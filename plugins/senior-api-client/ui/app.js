@@ -18,6 +18,8 @@
   let loadedSecuritySchemes = [];
   let allFavorites = [];
   let allHistory = [];
+  let allEnvironments = [];
+  let editingEnvId = null;
   let editingFavoriteId = null;
 
   let lastAuthTab = 'manual';
@@ -529,8 +531,16 @@
     try {
       const payload = currentPayload();
       payload.request_id = rid;
+      payload.auto_refresh_401 = Boolean($('auth-auto-refresh-401')?.checked);
       const res = await bridge.send_request(payload);
       if (activeRequestId !== rid) return;
+      if (res && res.auto_refreshed) {
+        showToast('Token renovado automaticamente após 401.');
+        await refreshAuthStatus();
+      }
+      if (res && Array.isArray(res.unresolved_variables) && res.unresolved_variables.length > 0) {
+        showToast(`Variável(is) não resolvida(s): ${res.unresolved_variables.join(', ')}`);
+      }
       if (!res || !res.success) {
         setResBody((res && res.error) || 'Falha na requisição.');
         $('resp-status').textContent = res && res.cancelled ? 'CANCELADA' : 'ERRO';
@@ -817,12 +827,57 @@
     updatePresetVisibility();
   }
 
+  function createFavoriteCard(fav) {
+    const card = document.createElement('div');
+    card.className = 'sidebar-item';
+    const top = document.createElement('div');
+    top.className = 'sidebar-item-top';
+    const badge = document.createElement('span');
+    badge.className = `method-badge ${fav.method}`;
+    badge.textContent = fav.method;
+    const title = document.createElement('span');
+    title.className = 'sidebar-item-title';
+    title.textContent = fav.name;
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn-link';
+    editBtn.textContent = '✎';
+    editBtn.title = 'Editar/renomear favorito';
+    editBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openFavoriteModal(fav);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-link danger';
+    delBtn.textContent = '✕';
+    delBtn.title = 'Remover favorito';
+    delBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const bridge = api();
+      if (!bridge) return;
+      await bridge.delete_favorite(fav.id);
+      await loadFavorites();
+    });
+
+    top.append(badge, title, editBtn, delBtn);
+    const urlEl = document.createElement('div');
+    urlEl.className = 'sidebar-item-url';
+    urlEl.textContent = fav.url || '';
+    card.append(top, urlEl);
+    card.addEventListener('click', () => applySavedItem(fav));
+    return card;
+  }
+
   function renderFavoritesList() {
     const list = $('favorites-list');
     const q = ($('favorites-search')?.value || '').trim().toLowerCase();
     const filtered = allFavorites.filter((f) => (
       !q
       || String(f.name || '').toLowerCase().includes(q)
+      || String(f.folder || '').toLowerCase().includes(q)
       || String(f.url || '').toLowerCase().includes(q)
       || String(f.method || '').toLowerCase().includes(q)
     ));
@@ -834,48 +889,28 @@
       list.appendChild(empty);
       return;
     }
-    filtered.forEach((fav) => {
-      const card = document.createElement('div');
-      card.className = 'sidebar-item';
-      const top = document.createElement('div');
-      top.className = 'sidebar-item-top';
-      const badge = document.createElement('span');
-      badge.className = `method-badge ${fav.method}`;
-      badge.textContent = fav.method;
-      const title = document.createElement('span');
-      title.className = 'sidebar-item-title';
-      title.textContent = fav.name;
 
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'btn-link';
-      editBtn.textContent = '✎';
-      editBtn.title = 'Editar/renomear favorito';
-      editBtn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        openFavoriteModal(fav);
-      });
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'btn-link danger';
-      delBtn.textContent = '✕';
-      delBtn.title = 'Remover favorito';
-      delBtn.addEventListener('click', async (ev) => {
-        ev.stopPropagation();
-        const bridge = api();
-        if (!bridge) return;
-        await bridge.delete_favorite(fav.id);
-        await loadFavorites();
-      });
-
-      top.append(badge, title, editBtn, delBtn);
-      const urlEl = document.createElement('div');
-      urlEl.className = 'sidebar-item-url';
-      urlEl.textContent = fav.url || '';
-      card.append(top, urlEl);
-      card.addEventListener('click', () => applySavedItem(fav));
-      list.appendChild(card);
+    const groups = new Map();
+    filtered.forEach((f) => {
+      const folder = String(f.folder || '').trim() || 'Geral';
+      if (!groups.has(folder)) groups.set(folder, []);
+      groups.get(folder).push(f);
+    });
+    if (groups.size === 1 && groups.has('Geral')) {
+      filtered.forEach((fav) => list.appendChild(createFavoriteCard(fav)));
+      return;
+    }
+    Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0])).forEach(([folder, items]) => {
+      const details = document.createElement('details');
+      details.className = 'endpoint-tag-group';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.textContent = `${folder} (${items.length})`;
+      const wrap = document.createElement('div');
+      wrap.className = 'endpoint-tag-items';
+      items.forEach((fav) => wrap.appendChild(createFavoriteCard(fav)));
+      details.append(summary, wrap);
+      list.appendChild(details);
     });
   }
 
@@ -938,16 +973,87 @@
     editingFavoriteId = existingFav ? existingFav.id : null;
     $('fav-modal-title').textContent = existingFav ? 'Editar favorito' : 'Salvar favorito';
     $('fav-name-input').value = existingFav ? (existingFav.name || '') : '';
+    if ($('fav-folder-input')) $('fav-folder-input').value = existingFav ? (existingFav.folder || '') : '';
     $('fav-modal-error').classList.add('hidden');
     $('modal-favorite').classList.remove('hidden');
     setTimeout(() => $('fav-name-input').focus(), 20);
   }
 
   function closeAllModals() {
-    ['auth-modal', 'modal-favorite', 'modal-confirm-clear'].forEach((id) => {
+    ['auth-modal', 'modal-favorite', 'modal-confirm-clear', 'modal-environments'].forEach((id) => {
       const el = $(id);
       if (el) el.classList.add('hidden');
     });
+  }
+
+  /* ───── Ambientes & Variáveis de Sessão (#409) ───── */
+  function renderEnvSelector() {
+    const sel = $('env-select');
+    if (!sel) return;
+    sel.textContent = '';
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '';
+    noneOpt.textContent = 'Sem ambiente';
+    sel.appendChild(noneOpt);
+    let activeVal = '';
+    allEnvironments.forEach((env) => {
+      const opt = document.createElement('option');
+      opt.value = String(env.id);
+      opt.textContent = env.name;
+      if (env.is_active) activeVal = String(env.id);
+      sel.appendChild(opt);
+    });
+    sel.value = activeVal;
+  }
+
+  function renderEnvListModal() {
+    const list = $('env-list');
+    if (!list) return;
+    list.textContent = '';
+    if (!allEnvironments.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted small';
+      empty.textContent = 'Nenhum ambiente criado.';
+      list.appendChild(empty);
+      return;
+    }
+    allEnvironments.forEach((env) => {
+      const item = document.createElement('div');
+      item.className = 'sidebar-item';
+      const title = document.createElement('div');
+      title.className = 'sidebar-item-title';
+      title.textContent = env.is_active ? `● ${env.name}` : env.name;
+      item.appendChild(title);
+      item.addEventListener('click', () => {
+        editingEnvId = env.id;
+        $('env-name-input').value = env.name || '';
+        $('env-vars-input').value = JSON.stringify(env.variables || {}, null, 2);
+        $('btn-delete-env').disabled = false;
+        $('env-modal-error').classList.add('hidden');
+      });
+      list.appendChild(item);
+    });
+  }
+
+  async function loadEnvironments() {
+    const bridge = api();
+    if (!bridge || typeof bridge.list_environments !== 'function') return;
+    const res = await bridge.list_environments();
+    allEnvironments = (res && res.environments) || [];
+    renderEnvSelector();
+    renderEnvListModal();
+  }
+
+  async function renderSessionVars() {
+    const el = $('session-vars-list');
+    const bridge = api();
+    if (!el || !bridge || typeof bridge.list_session_vars !== 'function') return;
+    const res = await bridge.list_session_vars();
+    const vars = (res && res.session_vars) || {};
+    const entries = Object.entries(vars);
+    el.textContent = entries.length
+      ? entries.map(([k, v]) => `{{${k}}} = ${v}`).join(' • ')
+      : 'Nenhuma variável de sessão.';
   }
 
   /* ───── Bindings ───── */
@@ -1028,12 +1134,13 @@
         return;
       }
       if (!bridge) return;
+      const folder = $('fav-folder-input') ? $('fav-folder-input').value.trim() : '';
       let payload;
       if (editingFavoriteId) {
         const prev = allFavorites.find((f) => f.id === editingFavoriteId) || currentPayload();
-        payload = { ...prev, id: editingFavoriteId, name };
+        payload = { ...prev, id: editingFavoriteId, name, folder };
       } else {
-        payload = { ...currentPayload(), name };
+        payload = { ...currentPayload(), name, folder };
       }
       const res = await bridge.save_favorite(payload);
       if (res && res.success) {
@@ -1068,13 +1175,138 @@
     });
 
     // Fechar modais ao clicar no backdrop
-    ['auth-modal', 'modal-favorite', 'modal-confirm-clear'].forEach((id) => {
+    ['auth-modal', 'modal-favorite', 'modal-confirm-clear', 'modal-environments'].forEach((id) => {
       const el = $(id);
       if (el) {
         el.addEventListener('click', (ev) => {
           if (ev.target === el) el.classList.add('hidden');
         });
       }
+    });
+
+    // Ambientes, Coleções & Extração (#409)
+    $('env-select').addEventListener('change', async () => {
+      const bridge = api();
+      if (!bridge || typeof bridge.set_active_environment !== 'function') return;
+      const val = $('env-select').value;
+      await bridge.set_active_environment(val ? Number(val) : null);
+      await loadEnvironments();
+    });
+    $('btn-manage-envs').addEventListener('click', async () => {
+      editingEnvId = null;
+      $('env-name-input').value = '';
+      $('env-vars-input').value = '{}';
+      $('btn-delete-env').disabled = true;
+      $('env-modal-error').classList.add('hidden');
+      await loadEnvironments();
+      await renderSessionVars();
+      $('modal-environments').classList.remove('hidden');
+    });
+    $('btn-close-env-modal').addEventListener('click', () => $('modal-environments').classList.add('hidden'));
+    $('btn-new-env').addEventListener('click', () => {
+      editingEnvId = null;
+      $('env-name-input').value = '';
+      $('env-vars-input').value = '{\n  "host": "platform.senior.com.br",\n  "tenant": ""\n}';
+      $('btn-delete-env').disabled = true;
+      $('env-modal-error').classList.add('hidden');
+    });
+    $('btn-save-env').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge) return;
+      const name = $('env-name-input').value.trim();
+      let vars;
+      try {
+        vars = JSON.parse($('env-vars-input').value || '{}');
+      } catch (err) {
+        $('env-modal-error').textContent = `JSON inválido: ${err.message}`;
+        $('env-modal-error').classList.remove('hidden');
+        return;
+      }
+      const prevEnv = allEnvironments.find((e) => e.id === editingEnvId);
+      const res = await bridge.save_environment({
+        id: editingEnvId || undefined,
+        name,
+        variables: vars,
+        is_active: prevEnv ? prevEnv.is_active : (allEnvironments.length === 0),
+      });
+      if (res && res.success) {
+        editingEnvId = res.id;
+        $('env-modal-error').classList.add('hidden');
+        showToast('Ambiente salvo.');
+        await loadEnvironments();
+      } else {
+        $('env-modal-error').textContent = (res && res.error) || 'Erro ao salvar ambiente.';
+        $('env-modal-error').classList.remove('hidden');
+      }
+    });
+    $('btn-delete-env').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge || !editingEnvId) return;
+      await bridge.delete_environment(editingEnvId);
+      editingEnvId = null;
+      $('env-name-input').value = '';
+      $('env-vars-input').value = '{}';
+      $('btn-delete-env').disabled = true;
+      showToast('Ambiente removido.');
+      await loadEnvironments();
+    });
+    $('btn-clear-session-vars').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge) return;
+      await bridge.clear_session_vars();
+      await renderSessionVars();
+      showToast('Variáveis de sessão limpas.');
+    });
+
+    $('btn-export-collection').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge || typeof bridge.export_collection_dialog !== 'function') return;
+      const res = await bridge.export_collection_dialog('');
+      if (res && res.cancelled) return;
+      showToast(res && res.success ? `Coleção exportada (${res.count} favoritos sanitizados).` : ((res && res.error) || 'Erro ao exportar coleção.'));
+    });
+    $('btn-import-collection').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge || typeof bridge.import_collection_dialog !== 'function') return;
+      const res = await bridge.import_collection_dialog();
+      if (res && res.cancelled) return;
+      if (res && res.success) {
+        showToast(`${res.imported} favorito(s) importado(s) com segurança.`);
+        await loadFavorites();
+      } else {
+        showToast((res && res.error) || 'Erro ao importar coleção.');
+      }
+    });
+
+    $('btn-extract-copy').addEventListener('click', async () => {
+      const bridge = api();
+      const expr = $('extract-path-input').value.trim();
+      if (!bridge || !lastResponseBody || !expr) return;
+      const res = await bridge.extract_response_value(lastResponseBody, expr);
+      if (!res || !res.success) {
+        showToast((res && res.error) || 'Campo não encontrado.');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(res.value);
+        showToast(`Copiado: ${res.value.slice(0, 60)}`);
+      } catch (_) {
+        showToast(`Valor: ${res.value.slice(0, 80)}`);
+      }
+    });
+    $('btn-extract-save-var').addEventListener('click', async () => {
+      const bridge = api();
+      const expr = $('extract-path-input').value.trim();
+      if (!bridge || !lastResponseBody || !expr) return;
+      const res = await bridge.extract_response_value(lastResponseBody, expr);
+      if (!res || !res.success) {
+        showToast((res && res.error) || 'Campo não encontrado.');
+        return;
+      }
+      const varName = expr.split('.').pop().replace(/\[\d+\]/g, '') || 'extracted';
+      await bridge.set_session_var(varName, res.value);
+      await renderSessionVars();
+      showToast(`Variável de sessão salva: {{${varName}}}`);
     });
 
     // Ações da resposta
@@ -1424,6 +1656,7 @@
       }
     }
     await refreshAuthStatus();
+    await loadEnvironments();
     await loadFavorites();
     await loadHistory();
   }

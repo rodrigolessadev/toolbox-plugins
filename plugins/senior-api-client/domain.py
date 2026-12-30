@@ -1335,8 +1335,26 @@ def init_db(db_path: Optional[Path] = None) -> Path:
                 value TEXT NOT NULL,
                 updated_at TEXT DEFAULT (datetime('now'))
             );
+
+            CREATE TABLE IF NOT EXISTS plugin_senior_api_client_environments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                variables_json TEXT NOT NULL DEFAULT '{}',
+                is_active INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT DEFAULT (datetime('now')),
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
             """
         )
+        # Migração idempotente: adiciona coluna `folder` em plugin_senior_api_client_favorites (#409)
+        cols = {
+            str(r["name"])
+            for r in conn.execute("PRAGMA table_info(plugin_senior_api_client_favorites)").fetchall()
+        }
+        if "folder" not in cols:
+            conn.execute(
+                "ALTER TABLE plugin_senior_api_client_favorites ADD COLUMN folder TEXT DEFAULT ''"
+            )
         conn.commit()
     return target
 
@@ -1438,18 +1456,19 @@ def save_favorite(fav: dict[str, Any], db_path: Optional[Path] = None) -> dict[s
     headers_json = json.dumps(safe_headers, ensure_ascii=False)
 
     fav_id = fav.get("id")
+    folder = str(fav.get("folder") or "").strip()
     with _connect(db_path) as conn:
         if fav_id:
             conn.execute(
                 """
                 UPDATE plugin_senior_api_client_favorites
-                   SET name=?, preset=?, method=?, host=?, tenant=?, domain=?, service=?,
+                   SET name=?, folder=?, preset=?, method=?, host=?, tenant=?, domain=?, service=?,
                        kind=?, primitive=?, url=?, headers_json=?, query_params_json=?,
                        body_text=?, updated_at=datetime('now')
                  WHERE id=?
                 """,
                 (
-                    name, preset, method, fav.get("host", ""), fav.get("tenant", ""),
+                    name, folder, preset, method, fav.get("host", ""), fav.get("tenant", ""),
                     fav.get("domain", ""), fav.get("service", ""), fav.get("kind", "queries"),
                     fav.get("primitive", ""), str(fav.get("url") or ""),
                     headers_json, qparams_json, safe_body, int(fav_id),
@@ -1460,12 +1479,12 @@ def save_favorite(fav: dict[str, Any], db_path: Optional[Path] = None) -> dict[s
             cur = conn.execute(
                 """
                 INSERT INTO plugin_senior_api_client_favorites
-                    (name, preset, method, host, tenant, domain, service, kind, primitive, url,
+                    (name, folder, preset, method, host, tenant, domain, service, kind, primitive, url,
                      headers_json, query_params_json, body_text)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    name, preset, method, fav.get("host", ""), fav.get("tenant", ""),
+                    name, folder, preset, method, fav.get("host", ""), fav.get("tenant", ""),
                     fav.get("domain", ""), fav.get("service", ""), fav.get("kind", "queries"),
                     fav.get("primitive", ""), str(fav.get("url") or ""),
                     headers_json, qparams_json, safe_body,
@@ -1503,6 +1522,240 @@ def delete_favorite(fav_id: int, db_path: Optional[Path] = None) -> bool:
         cur = conn.execute("DELETE FROM plugin_senior_api_client_favorites WHERE id = ?", (int(fav_id),))
         conn.commit()
         return cur.rowcount > 0
+
+
+# ─────────────────────── Ambientes, Variáveis & Coleções (#409) ───────────────────────
+
+FORBIDDEN_ENV_VAR_NAMES = {
+    "password",
+    "passwd",
+    "senha",
+    "token",
+    "secret",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "client_secret",
+    "access_token",
+    "refresh_token",
+}
+_TEMPLATE_VAR_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}")
+_PATH_TOKEN_RE = re.compile(r"([^[.\]]+)|\[(\d+)\]")
+
+
+def validate_environment_variables(variables: Optional[dict[str, Any]]) -> dict[str, str]:
+    """Valida e bloqueia gravação de chaves sensíveis em ambientes persistidos no SQLite."""
+    if not isinstance(variables, dict):
+        return {}
+    clean: dict[str, str] = {}
+    for raw_k, raw_v in variables.items():
+        key = str(raw_k or "").strip()
+        if not key:
+            continue
+        low = key.lower()
+        if low in FORBIDDEN_ENV_VAR_NAMES or any(
+            tok in low for tok in ("password", "senha", "secret", "api_key", "apikey", "token")
+        ):
+            raise ValueError(
+                f"Chave sensível bloqueada ('{key}'): não armazene senhas, tokens ou chaves de API "
+                "em ambientes persistidos. Use a sessão de autenticação em memória."
+            )
+        clean[key] = str(raw_v if raw_v is not None else "")
+    return clean
+
+
+def list_environments(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM plugin_senior_api_client_environments ORDER BY is_active DESC, name COLLATE NOCASE ASC"
+        ).fetchall()
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["is_active"] = bool(item.get("is_active"))
+        try:
+            item["variables"] = json.loads(item.get("variables_json") or "{}")
+        except Exception:
+            item["variables"] = {}
+        result.append(item)
+    return result
+
+
+def get_active_environment(db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
+    for env in list_environments(db_path):
+        if env.get("is_active"):
+            return env
+    return None
+
+
+def save_environment(env: dict[str, Any], db_path: Optional[Path] = None) -> dict[str, Any]:
+    init_db(db_path)
+    name = str(env.get("name") or "").strip()
+    if not name:
+        raise ValueError("Informe um nome para o ambiente.")
+    clean_vars = validate_environment_variables(env.get("variables") or {})
+    vars_json = json.dumps(clean_vars, ensure_ascii=False)
+    is_active = 1 if env.get("is_active") else 0
+    env_id = env.get("id")
+    with _connect(db_path) as conn:
+        if is_active:
+            conn.execute("UPDATE plugin_senior_api_client_environments SET is_active = 0")
+        if env_id:
+            conn.execute(
+                """
+                UPDATE plugin_senior_api_client_environments
+                   SET name=?, variables_json=?, is_active=?, updated_at=datetime('now')
+                 WHERE id=?
+                """,
+                (name, vars_json, is_active, int(env_id)),
+            )
+            saved_id = int(env_id)
+        else:
+            cur = conn.execute(
+                """
+                INSERT INTO plugin_senior_api_client_environments (name, variables_json, is_active)
+                VALUES (?, ?, ?)
+                """,
+                (name, vars_json, is_active),
+            )
+            saved_id = int(cur.lastrowid)
+        conn.commit()
+    return {"success": True, "id": saved_id}
+
+
+def set_active_environment(env_id: Optional[int], db_path: Optional[Path] = None) -> bool:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        conn.execute("UPDATE plugin_senior_api_client_environments SET is_active = 0")
+        if env_id is not None:
+            cur = conn.execute(
+                "UPDATE plugin_senior_api_client_environments SET is_active = 1, updated_at=datetime('now') WHERE id = ?",
+                (int(env_id),),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        conn.commit()
+        return True
+
+
+def delete_environment(env_id: int, db_path: Optional[Path] = None) -> bool:
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        cur = conn.execute("DELETE FROM plugin_senior_api_client_environments WHERE id = ?", (int(env_id),))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def interpolate_variables(text: str, variables: Optional[dict[str, Any]]) -> tuple[str, list[str]]:
+    """Substitui placeholders `{{variavel}}` e retorna `(texto_interpolado, variaveis_nao_resolvidas)`."""
+    raw = str(text or "")
+    if "{{" not in raw:
+        return raw, []
+    env = variables or {}
+    unresolved: list[str] = []
+
+    def _repl(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key in env and env[key] is not None:
+            return str(env[key])
+        if key not in unresolved:
+            unresolved.append(key)
+        return match.group(0)
+
+    return _TEMPLATE_VAR_RE.sub(_repl, raw), unresolved
+
+
+def export_favorites_collection(folder: Optional[str] = None, db_path: Optional[Path] = None) -> dict[str, Any]:
+    """Exporta favoritos sanitizados (headers e body) com metadados de schema."""
+    favs = list_favorites(db_path)
+    clean_folder = str(folder or "").strip()
+    if clean_folder:
+        favs = [f for f in favs if str(f.get("folder") or "").strip() == clean_folder]
+    exported: list[dict[str, Any]] = []
+    for f in favs:
+        exported.append({
+            "name": str(f.get("name") or ""),
+            "folder": str(f.get("folder") or ""),
+            "preset": str(f.get("preset") or "custom"),
+            "method": str(f.get("method") or "GET"),
+            "host": str(f.get("host") or ""),
+            "tenant": str(f.get("tenant") or ""),
+            "domain": str(f.get("domain") or ""),
+            "service": str(f.get("service") or ""),
+            "kind": str(f.get("kind") or "queries"),
+            "primitive": str(f.get("primitive") or ""),
+            "url": str(f.get("url") or ""),
+            "headers": sanitize_headers(f.get("headers") or {}),
+            "query_params": f.get("query_params") or {},
+            "body_text": sanitize_body_text(f.get("body_text") or ""),
+        })
+    return {
+        "schema_version": 1,
+        "plugin": PLUGIN_ID,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "favorites": exported,
+    }
+
+
+def import_favorites_collection(raw_json: str, db_path: Optional[Path] = None) -> dict[str, Any]:
+    """Importa coleção JSON sanitizada validando tamanho máximo (10 MB) e estrutura."""
+    raw = str(raw_json or "")
+    if len(raw.encode("utf-8")) > MAX_RESPONSE_BYTES:
+        return {"success": False, "error": "Arquivo de coleção excede o limite de 10 MB."}
+    try:
+        data = json.loads(raw)
+    except Exception as exc:
+        return {"success": False, "error": f"JSON inválido: {exc}"}
+    if not isinstance(data, dict) or not isinstance(data.get("favorites"), list):
+        return {"success": False, "error": "Formato de coleção inválido (esperado objeto com lista 'favorites')."}
+    imported = 0
+    for item in data["favorites"]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        safe_item = dict(item)
+        safe_item.pop("id", None)
+        safe_item["headers"] = sanitize_headers(item.get("headers") or {})
+        safe_item["body_text"] = sanitize_body_text(item.get("body_text") or "")
+        save_favorite(safe_item, db_path=db_path)
+        imported += 1
+    return {"success": True, "imported": imported}
+
+
+def extract_json_path(body_text: str, path_expr: str) -> dict[str, Any]:
+    """Extrai valor de resposta JSON percorrendo apenas dict/list (sem eval)."""
+    expr = str(path_expr or "").strip()
+    if not expr:
+        return {"success": False, "error": "Informe o caminho do campo (ex.: data.items[0].employeeId)."}
+    try:
+        cur: Any = json.loads(body_text or "")
+    except Exception as exc:
+        return {"success": False, "error": f"Resposta não é JSON válido: {exc}"}
+
+    for match in _PATH_TOKEN_RE.finditer(expr):
+        key, idx_str = match.group(1), match.group(2)
+        if key is not None:
+            if isinstance(cur, dict) and key in cur:
+                cur = cur[key]
+            else:
+                return {"success": False, "error": f"Campo '{key}' não encontrado em '{expr}'."}
+        else:
+            idx = int(idx_str)
+            if isinstance(cur, list) and 0 <= idx < len(cur):
+                cur = cur[idx]
+            else:
+                return {"success": False, "error": f"Índice [{idx}] fora do intervalo em '{expr}'."}
+
+    value_str = (
+        json.dumps(cur, ensure_ascii=False)
+        if isinstance(cur, (dict, list))
+        else ("" if cur is None else str(cur))
+    )
+    return {"success": True, "value": value_str, "raw_type": type(cur).__name__}
 
 
 def record_history(entry: dict[str, Any], db_path: Optional[Path] = None) -> int:

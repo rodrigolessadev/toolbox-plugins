@@ -35,6 +35,7 @@ class SeniorApiClientApi(BasePluginApi):
     def __init__(self) -> None:
         super().__init__()
         self.auth = domain.AuthSessionStore()
+        self.session_vars: Dict[str, str] = {}
         self.openapi_spec: Optional[dict[str, Any]] = None
         self.openapi_source: str = ""
         domain.init_db()
@@ -73,22 +74,50 @@ class SeniorApiClientApi(BasePluginApi):
     # ─────────────────────── Execução HTTP ───────────────────────
 
     def send_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        data = payload or {}
+        data = dict(payload or {})
         preset = str(data.get("preset") or "custom").strip().lower()
         method = str(data.get("method") or "GET").strip().upper()
-        body_text = str(data.get("body_text") or "")
         timeout_sec = int(data.get("timeout_sec") or domain.DEFAULT_TIMEOUT_SEC)
+        auto_refresh_401 = bool(data.get("auto_refresh_401"))
+
+        # Mescla variáveis do ambiente ativo + variáveis de sessão em memória (sessão sobrescreve ambiente)
+        active_env = domain.get_active_environment()
+        merged_vars: Dict[str, str] = {}
+        if active_env and isinstance(active_env.get("variables"), dict):
+            merged_vars.update({str(k): str(v) for k, v in active_env["variables"].items()})
+        merged_vars.update(self.session_vars)
+
+        unresolved_all: List[str] = []
+
+        def _interp(val: Any) -> str:
+            res_txt, miss = domain.interpolate_variables(str(val or ""), merged_vars)
+            for m in miss:
+                if m not in unresolved_all:
+                    unresolved_all.append(m)
+            return res_txt
+
+        for field_key in ("host", "tenant", "domain", "service", "primitive", "url"):
+            if field_key in data and data[field_key] is not None:
+                data[field_key] = _interp(data[field_key])
+
+        body_text = _interp(data.get("body_text") or "")
         raw_headers = data.get("headers") if isinstance(data.get("headers"), dict) else {}
         headers: Dict[str, str] = {
-            str(k).strip(): str(v)
+            str(k).strip(): _interp(v)
             for k, v in raw_headers.items()
+            if str(k).strip()
+        }
+        raw_qparams = data.get("query_params") if isinstance(data.get("query_params"), dict) else {}
+        data["query_params"] = {
+            str(k).strip(): _interp(v)
+            for k, v in raw_qparams.items()
             if str(k).strip()
         }
 
         try:
             url = domain.build_request_url(data)
         except Exception as exc:
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": str(exc), "unresolved_variables": unresolved_all}
 
         # Injeta header(s) de autenticação da sessão em memória se não sobrescritos manualmente
         auth_headers = self.auth.get_auth_headers()
@@ -108,6 +137,34 @@ class SeniorApiClientApi(BasePluginApi):
             request_id=request_id,
         )
 
+        # Auto-refresh opcional em 401 (no máximo 1 retry)
+        auto_refreshed = False
+        if (
+            auto_refresh_401
+            and resp.get("success")
+            and int(resp.get("status_code") or 0) == 401
+            and self.auth.get_status().get("has_refresh_token")
+        ):
+            refresh_res = self.auth.refresh_senior_x_token()
+            if refresh_res.get("success"):
+                auto_refreshed = True
+                new_auth = self.auth.get_auth_header()
+                if new_auth:
+                    # Atualiza Authorization mantendo case-insensitive
+                    for existing_k in list(headers.keys()):
+                        if existing_k.lower() == "authorization":
+                            del headers[existing_k]
+                    headers["Authorization"] = new_auth
+                    extra_sensitive.add("authorization")
+                resp = domain.execute_http_request(
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    body_text=body_text,
+                    timeout_sec=timeout_sec,
+                    request_id=request_id,
+                )
+
         # Persiste histórico sanitizado no SQLite Central (Abordagem B)
         try:
             domain.record_history(
@@ -124,6 +181,8 @@ class SeniorApiClientApi(BasePluginApi):
         except Exception:
             pass
 
+        resp["auto_refreshed"] = auto_refreshed
+        resp["unresolved_variables"] = unresolved_all
         if not resp.get("success"):
             return resp
 
@@ -418,6 +477,89 @@ class SeniorApiClientApi(BasePluginApi):
         except Exception as exc:
             return {"success": False, "error": f"Erro ao salvar arquivo: {exc}"}
 
+    # ─────────────────────── Ambientes, Coleções & Extração (#409) ───────────────────────
+
+    def list_environments(self) -> Dict[str, Any]:
+        try:
+            return {"success": True, "environments": domain.list_environments()}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def save_environment(self, env: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return domain.save_environment(env or {})
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def delete_environment(self, env_id: int) -> Dict[str, Any]:
+        try:
+            return {"success": domain.delete_environment(int(env_id))}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def set_active_environment(self, env_id: Optional[int] = None) -> Dict[str, Any]:
+        try:
+            ok = domain.set_active_environment(int(env_id) if env_id is not None else None)
+            return {"success": ok}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def export_collection_dialog(self, folder: str = "") -> Dict[str, Any]:
+        try:
+            if not webview or not webview.windows:
+                return {"success": False, "error": "Janela principal não encontrada."}
+            win = webview.windows[0]
+            default_name = f"colecao-{folder}.json" if folder else "colecao-senior-api-client.json"
+            result = win.create_file_dialog(
+                webview.SAVE_DIALOG,
+                save_filename=default_name,
+                file_types=("JSON (*.json)", "Todos os arquivos (*.*)"),
+            )
+            if not result:
+                return {"success": False, "cancelled": True}
+            save_path = Path(result[0] if isinstance(result, (list, tuple)) else result)
+            payload = domain.export_favorites_collection(folder=folder or None)
+            save_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            return {"success": True, "path": str(save_path), "count": len(payload["favorites"])}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def import_collection_dialog(self) -> Dict[str, Any]:
+        try:
+            if not webview or not webview.windows:
+                return {"success": False, "error": "Janela principal não encontrada."}
+            win = webview.windows[0]
+            result = win.create_file_dialog(
+                webview.OPEN_DIALOG,
+                allow_multiple=False,
+                file_types=("JSON (*.json)", "Todos os arquivos (*.*)"),
+            )
+            if not result:
+                return {"success": False, "cancelled": True}
+            fp = Path(result[0] if isinstance(result, (list, tuple)) else result)
+            if fp.stat().st_size > domain.MAX_RESPONSE_BYTES:
+                return {"success": False, "error": "Arquivo excede o limite de 10 MB."}
+            return domain.import_favorites_collection(fp.read_text(encoding="utf-8", errors="replace"))
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
+    def extract_response_value(self, body_text: str, path_expr: str) -> Dict[str, Any]:
+        return domain.extract_json_path(body_text, path_expr)
+
+    def set_session_var(self, name: str, value: str) -> Dict[str, Any]:
+        clean = str(name or "").strip()
+        if not clean:
+            return {"success": False, "error": "Informe o nome da variável."}
+        self.session_vars[clean] = str(value or "")
+        return {"success": True, "session_vars": dict(self.session_vars)}
+
+    def list_session_vars(self) -> Dict[str, Any]:
+        return {"success": True, "session_vars": dict(self.session_vars)}
+
+    def clear_session_vars(self) -> Dict[str, Any]:
+        self.session_vars.clear()
+        return {"success": True, "session_vars": {}}
+
     # ─────────────────────── Integração Stract JSON ───────────────────────
 
     def open_in_stract_json(self, response_text: str) -> Dict[str, Any]:
@@ -440,6 +582,7 @@ def main() -> None:
     if window is not None and hasattr(window, "events"):
         def _on_closing() -> None:
             api.auth.clear()
+            api.session_vars.clear()
 
         window.events.closing += _on_closing
 

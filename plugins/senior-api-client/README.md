@@ -49,7 +49,11 @@ O **Senior X API Client** é um cliente HTTP offline-first especializado nos flu
 - Botão **Abrir no Stract JSON** (quando o plugin `stract-json` estiver instalado), **Copiar resposta**, **Salvar `.json`** (diálogo nativo) e **Cancelar** requisição em andamento.
 - **Layout & Produtividade:** tema claro/escuro (`data-theme`), sidebar recolhível com busca em **Favoritos** e **Histórico**, modais M3 (criar/editar favorito e confirmação para limpar histórico), splitter arrastável, toggle Lado a lado/Empilhado e barra de status com **Zoom `− | 100% | +`** + **`Ctrl + Scroll`** (`60%–200%`).
 - **Atalhos:** `Ctrl + Enter` (enviar), `Ctrl + S` (salvar favorito), `Ctrl + Shift + F` (buscar endpoints), `Esc` (fechar modais).
-- **Favoritos, Histórico e Preferências de UI** persistidos exclusivamente no **SQLite Central do Toolbox (`toolbox.db`, Abordagem B)**, com botão **Limpar histórico**.
+- **Favoritos, Histórico, Ambientes e Preferências de UI** persistidos exclusivamente no **SQLite Central do Toolbox (`toolbox.db`, Abordagem B)**, com botão **Limpar histórico**.
+- **Ambientes & Variáveis (`{{host}}`, `{{tenant}}`, `{{base_url}}`):** interpolação automática no envio com trava anti-segredo bloqueando chaves sensíveis (`password`, `token`, `secret`, `api_key`, etc.) em disco.
+- **Pastas & Coleções:** favoritos agrupados por pasta com **Exportar/Importar JSON sanitizado** (`<= 10 MB`).
+- **Auto-refresh em `401` (opcional):** checkbox no modal **Autenticar** (desativado por padrão; executa renovação e **no máximo 1 retry**).
+- **Extração de variáveis da resposta:** percorre caminhos JSON (ex.: `data.items[0].employeeId`, sem `eval`) para copiar ou salvar como variável de sessão em memória (descartada ao fechar).
 
 ---
 
