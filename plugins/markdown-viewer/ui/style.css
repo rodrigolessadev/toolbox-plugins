@@ -2580,3 +2580,24 @@ p code, li code {
   }
 }
 
+/* ─────────────────────── Imagens no Preview (#402) ─────────────────────── */
+#previewContent img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: inline-block;
+  margin: 6px 0;
+}
+
+#previewContent img.md-img-missing {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 6px 10px;
+  border-style: dashed;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+

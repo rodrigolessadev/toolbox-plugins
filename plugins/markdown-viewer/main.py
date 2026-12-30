@@ -295,6 +295,37 @@ class MarkdownViewerApi(BasePluginApi):
             return {"success": False, "error": str(exc)}
         return {"success": True}
 
+    def select_and_prepare_image(self, md_path: str = "") -> Dict[str, Any]:
+        """Abre seletor nativo de imagem e prepara caminho relativo (ou copia para ./assets/)."""
+        if not str(md_path or "").strip():
+            return {
+                "success": False,
+                "requires_save": True,
+                "error": "Salve o arquivo Markdown antes de inserir uma imagem local com caminho relativo.",
+            }
+        if not webview or not webview.windows:
+            return {"success": False, "error": "Janela principal não encontrada."}
+        try:
+            win = webview.windows[0]
+            result = win.create_file_dialog(
+                webview.OPEN_DIALOG,
+                allow_multiple=False,
+                file_types=(
+                    "Imagens (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.ico;*.svg)",
+                    "Todos os arquivos (*.*)",
+                ),
+            )
+            if not result:
+                return {"success": False, "cancelled": True}
+            img_path = result[0] if isinstance(result, (list, tuple)) else result
+            return domain.prepare_image_for_markdown(str(img_path), str(md_path))
+        except Exception as exc:
+            return {"success": False, "error": f"Erro ao selecionar imagem: {exc}"}
+
+    def resolve_preview_image(self, md_path: str, src: str) -> Dict[str, Any]:
+        """Resolve imagem relativa/local no preview Markdown para data: URI segura."""
+        return domain.resolve_preview_image(str(md_path or ""), str(src or ""))
+
 
 
 
