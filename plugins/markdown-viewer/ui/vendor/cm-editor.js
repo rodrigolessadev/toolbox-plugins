@@ -10,12 +10,14 @@ import {
   Decoration,
   EditorView,
   ViewPlugin,
+  crosshairCursor,
   drawSelection,
   highlightActiveLine,
   keymap,
   lineNumbers,
+  rectangularSelection,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, redo } from '@codemirror/commands';
 import {
   highlightSelectionMatches,
   search,
@@ -437,6 +439,8 @@ function createEditor(container, options = {}) {
       foldService.of(bracketSectionFoldService),
       history(),
       drawSelection(),
+      rectangularSelection(),
+      crosshairCursor(),
       highlightActiveLine(),
       highlightSelectionMatches(),
       bracketMatching(),
@@ -465,6 +469,8 @@ function createEditor(container, options = {}) {
       ),
       keymap.of([
         { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
+        { key: 'Ctrl-Shift-z', run: redo, preventDefault: true },
+        { key: 'Ctrl-Shift-Z', run: redo, preventDefault: true },
         ...closeBracketsKeymap,
         ...foldKeymap,
         ...searchKeymap,

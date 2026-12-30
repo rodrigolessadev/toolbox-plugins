@@ -364,7 +364,7 @@
           </div>
           <span class="editor-toolbar-sep" aria-hidden="true"></span>
           <div class="editor-toolbar-group" role="group" aria-label="Elementos e Estrutura">
-            <button type="button" class="editor-toolbar-btn" data-insert-action="link" title="Inserir Link">
+            <button type="button" class="editor-toolbar-btn" data-insert-action="link" title="Inserir Link (Ctrl+Click ou Ctrl+K para modal)">
               <span data-icon="link"></span>
             </button>
             <button type="button" class="editor-toolbar-btn" data-insert-action="image" title="Inserir Imagem">
@@ -428,6 +428,9 @@
             </select>
             <button type="button" class="editor-toolbar-btn" id="btnCustomizeEditorTheme" onclick="openEditorThemeModal()" title="Personalizar Tema do Editor (Dracula)">
               Cores
+            </button>
+            <button type="button" class="editor-toolbar-btn" id="btnOpenShortcuts" onclick="openShortcutsModal()" title="Atalhos de teclado (Ctrl+/ ou F1)" aria-label="Atalhos de teclado">
+              <span data-icon="help-circle"></span>
             </button>
           </div>
         </div>
@@ -700,6 +703,73 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary btn-sm" onclick="closeExplorerCreateModal()">Cancelar</button>
           <button type="button" class="btn btn-primary btn-sm" id="btnExplorerCreateConfirm" onclick="confirmExplorerCreate()">Criar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Inserir Link (#393) -->
+    <div id="modalInsertLink" class="modal-overlay" style="display: none;">
+      <div class="modal-content modal-sm">
+        <div class="modal-header">
+          <div class="modal-title"><span data-icon="link"></span> Inserir Link</div>
+          <button type="button" class="btn-icon" onclick="closeInsertLinkModal()" title="Fechar"><span data-icon="x"></span></button>
+        </div>
+        <div class="modal-body">
+          <label class="modal-field-label" for="inputLinkText">Texto do link</label>
+          <input type="text" id="inputLinkText" class="explorer-modal-field" placeholder="Ex.: Documentação" autocomplete="off">
+          <label class="modal-field-label" for="inputLinkUrl" style="margin-top: 10px;">URL / Link</label>
+          <input type="text" id="inputLinkUrl" class="explorer-modal-field" placeholder="https://..." autocomplete="off">
+          <p id="insertLinkError" class="modal-field-error hidden" role="alert"></p>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="closeInsertLinkModal()">Cancelar</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnInsertLinkConfirm" onclick="confirmInsertLink()">Inserir</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Atalhos de Teclado (#393) -->
+    <div id="modalShortcuts" class="modal-overlay" style="display: none;">
+      <div class="modal-content shortcuts-modal-content">
+        <div class="modal-header">
+          <div class="modal-title"><span data-icon="help-circle"></span> Atalhos de Teclado</div>
+          <button type="button" class="btn-icon" onclick="closeShortcutsModal()" title="Fechar"><span data-icon="x"></span></button>
+        </div>
+        <div class="modal-body shortcuts-modal-body">
+          <div class="shortcuts-group">
+            <h4>Edição &amp; Seleção</h4>
+            <div class="shortcut-row"><span>Desfazer</span><kbd>Ctrl + Z</kbd></div>
+            <div class="shortcut-row"><span>Refazer</span><span><kbd>Ctrl + Y</kbd> / <kbd>Ctrl + Shift + Z</kbd></span></div>
+            <div class="shortcut-row"><span>Selecionar próxima ocorrência (multi-cursor)</span><kbd>Ctrl + D</kbd></div>
+            <div class="shortcut-row"><span>Seleção em blocos (retangular)</span><kbd>Alt + Arrastar</kbd></div>
+            <div class="shortcut-row"><span>Buscar / Substituir (pt-BR)</span><kbd>Ctrl + F</kbd></div>
+            <div class="shortcut-row"><span>Colar</span><kbd>Ctrl + V</kbd></div>
+          </div>
+          <div class="shortcuts-group">
+            <h4>Formatação</h4>
+            <div class="shortcut-row"><span>Negrito</span><kbd>Ctrl + B</kbd></div>
+            <div class="shortcut-row"><span>Itálico</span><kbd>Ctrl + I</kbd></div>
+            <div class="shortcut-row"><span>Modal Inserir Link</span><span><kbd>Ctrl + K</kbd> / <kbd>Ctrl + Click</kbd></span></div>
+            <div class="shortcut-row"><span>Menu Bloco de Código</span><kbd>Ctrl + Shift + K</kbd></div>
+          </div>
+          <div class="shortcuts-group">
+            <h4>Abas &amp; Arquivos</h4>
+            <div class="shortcut-row"><span>Nova aba</span><span><kbd>Ctrl + N</kbd> / <kbd>Ctrl + T</kbd></span></div>
+            <div class="shortcut-row"><span>Fechar aba</span><kbd>Ctrl + W</kbd></div>
+            <div class="shortcut-row"><span>Alternar aba</span><span><kbd>Ctrl + Tab</kbd> / <kbd>Ctrl + Shift + Tab</kbd></span></div>
+            <div class="shortcut-row"><span>Ir para aba 1–9</span><kbd>Ctrl + 1..9</kbd></div>
+            <div class="shortcut-row"><span>Abrir arquivo</span><kbd>Ctrl + O</kbd></div>
+            <div class="shortcut-row"><span>Salvar / Salvar todas</span><span><kbd>Ctrl + S</kbd> / <kbd>Ctrl + Shift + S</kbd></span></div>
+          </div>
+          <div class="shortcuts-group">
+            <h4>Navegação &amp; Zoom</h4>
+            <div class="shortcut-row"><span>Zoom (Editor / Preview / Imagem)</span><kbd>Ctrl + Scroll</kbd></div>
+            <div class="shortcut-row"><span>Lista de atalhos</span><span><kbd>Ctrl + /</kbd> / <kbd>F1</kbd></span></div>
+            <div class="shortcut-row"><span>Fechar modais e menus</span><kbd>Esc</kbd></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary btn-sm" onclick="closeShortcutsModal()">Fechar</button>
         </div>
       </div>
     </div>

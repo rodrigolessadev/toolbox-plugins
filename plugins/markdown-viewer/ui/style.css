@@ -2510,3 +2510,73 @@ p code, li code {
   font-weight: 500;
 }
 
+/* ─────────────────────── Modais Link & Atalhos (#393) ─────────────────────── */
+.modal-field-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  margin-bottom: 4px;
+}
+
+.modal-field-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #f87171;
+}
+
+.modal-field-error.hidden {
+  display: none;
+}
+
+.shortcuts-modal-content {
+  width: min(680px, 94vw);
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcuts-modal-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 20px;
+  overflow-y: auto;
+}
+
+.shortcuts-group h4 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 4px;
+}
+
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.shortcut-row kbd {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .shortcuts-modal-body {
+    grid-template-columns: 1fr;
+  }
+}
+

@@ -3176,4 +3176,69 @@ console.log('ISSUE_385_OK');
     assert "ISSUE_385_OK" in proc.stdout
 
 
+def test_issue_393_task_link_modal_cm6_redo_block_and_shortcuts():
+    """Valida as 5 melhorias da issue #393 no markdown-viewer."""
+    import subprocess
+
+    mv_dir = Path(__file__).resolve().parent.parent / "plugins" / "markdown-viewer"
+    app_js = (mv_dir / "ui" / "app.js").read_text(encoding="utf-8")
+    index_html = (mv_dir / "ui" / "index.html").read_text(encoding="utf-8")
+    cm_editor = (mv_dir / "ui" / "vendor" / "cm-editor.js").read_text(encoding="utf-8")
+    readme = (mv_dir / "README.md").read_text(encoding="utf-8")
+
+    # 1. Lista de tarefas simplificada sem exemplos + cursorAtEnd
+    assert "placeholder: '- [ ] '" in app_js
+    assert "Item pendente" not in app_js
+    assert "cursorAtEnd: true" in app_js
+
+    # 2. Modal Inserir Link (Ctrl+Click / Ctrl+K) + validação de esquema
+    assert 'id="modalInsertLink"' in index_html
+    assert "e.ctrlKey || e.metaKey" in app_js
+    assert "key === 'k' && !e.shiftKey" in app_js
+    assert "openInsertLinkModal();" in app_js
+
+    # Testa validateSafeLinkUrl via Node
+    start = app_js.index("function validateSafeLinkUrl(")
+    end = app_js.index("function getEditorSelectionText(")
+    fn_code = app_js[start:end]
+    node_code = f"""
+const assert = require('assert');
+{fn_code}
+assert.strictEqual(validateSafeLinkUrl('https://example.com').valid, true);
+assert.strictEqual(validateSafeLinkUrl('http://localhost:8080/a').valid, true);
+assert.strictEqual(validateSafeLinkUrl('mailto:a@b.com').valid, true);
+assert.strictEqual(validateSafeLinkUrl('#secao').valid, true);
+assert.strictEqual(validateSafeLinkUrl('./docs/guia.md').valid, true);
+assert.strictEqual(validateSafeLinkUrl('').valid, false);
+assert.strictEqual(validateSafeLinkUrl('javascript:alert(1)').valid, false);
+assert.strictEqual(validateSafeLinkUrl('DATA:text/html,<script>').valid, false);
+assert.strictEqual(validateSafeLinkUrl('vbscript:msgbox(1)').valid, false);
+assert.strictEqual(validateSafeLinkUrl('ftp://host/file').valid, false);
+console.log('LINK_VAL_OK');
+"""
+    proc = subprocess.run(["node", "-e", node_code], capture_output=True, text=True, timeout=10)
+    assert proc.returncode == 0, f"Erro Node validateSafeLinkUrl: {proc.stderr}"
+    assert "LINK_VAL_OK" in proc.stdout
+
+    # 3. Ctrl+Shift+Z (redo) no CodeMirror 6
+    assert "Ctrl-Shift-z" in cm_editor
+    assert "Ctrl-Shift-Z" in cm_editor
+    assert "redo" in cm_editor
+
+    # 4. Seleção em blocos (rectangularSelection + crosshairCursor)
+    assert "rectangularSelection()" in cm_editor
+    assert "crosshairCursor()" in cm_editor
+
+    # 5. Modal de Atalhos (botão + Ctrl+/ + F1) e README
+    assert 'id="modalShortcuts"' in index_html
+    assert 'id="btnOpenShortcuts"' in index_html
+    assert "e.key === '/' && !e.shiftKey" in app_js
+    assert "e.key === 'F1'" in app_js
+    assert "Ctrl + K" in readme
+    assert "Ctrl + Shift + Z" in readme
+    assert "Alt + Arrastar" in readme
+    assert "Ctrl + /" in readme
+
+
+
 
