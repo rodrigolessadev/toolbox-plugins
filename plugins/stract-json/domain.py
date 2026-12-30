@@ -68,6 +68,7 @@ _OFFICE_DOMAIN_CACHE: dict[str, Any] = {"key": None, "module": None}
 
 TEXT_EXTENSIONS = JSON_EXTENSIONS | {
     ".log", ".txt", ".yaml", ".yml", ".xml", ".md", ".csv", ".ini", ".cfg", ".toml",
+    ".sql", ".py", ".js", ".ts", ".java", ".css", ".html", ".sh", ".ps1",
 }
 _INVALID_WINDOWS_NAME_RE = re.compile(r'[<>:"|?*\x00-\x1f]')
 

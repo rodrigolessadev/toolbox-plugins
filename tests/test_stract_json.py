@@ -968,3 +968,100 @@ console.log('ISSUE_377_OK');
     assert proc.returncode == 0, f"Node #377 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     assert "ISSUE_377_OK" in proc.stdout
 
+
+def test_issue_382_legacy_jsononly_migration_and_text_extensions(tmp_path: Path):
+    """Issue #382: migra jsonOnly legado para Tudo, preserva escolha explícita e amplia TEXT_EXTENSIONS."""
+    import json
+    import shutil
+    import subprocess
+
+    ui_dir = ROOT / "plugins" / "stract-json" / "ui"
+    html = (ui_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+
+    # 1. Estado, persistência e tooltip
+    assert "jsonOnlyUserSet: false," in app_js
+    assert "jsonOnlyUserSet: state.jsonOnlyUserSet," in app_js
+    assert "state.jsonOnlyUserSet = true;" in app_js
+    assert "Exibindo todos os arquivos suportados" in html
+    assert "Exibindo todos os arquivos suportados" in app_js
+
+    # 2. TEXT_EXTENSIONS ampliado (mantendo .env e executáveis fora por segurança)
+    for name in (
+        "a.json", "b.log", "c.txt", "d.sql", "e.py", "f.js", "g.ts",
+        "h.java", "i.css", "j.html", "k.sh", "l.ps1", "m.png", "n.pdf", "o.xlsx",
+    ):
+        (tmp_path / name).write_bytes(b"ok")
+    (tmp_path / ".env").write_text("SECRET=1", encoding="utf-8")
+    (tmp_path / "run.exe").write_bytes(b"MZ")
+
+    tree = stract_domain.list_directory_tree(str(tmp_path))
+    assert tree["success"] is True
+    assert tree["json_only"] is False
+    names = {n["name"] for n in tree["tree"]}
+    for expected in (
+        "a.json", "b.log", "c.txt", "d.sql", "e.py", "f.js", "g.ts",
+        "h.java", "i.css", "j.html", "k.sh", "l.ps1", "m.png", "n.pdf", "o.xlsx",
+    ):
+        assert expected in names, f"Extensão esperada ausente no modo Tudo: {expected}"
+    assert ".env" not in names
+    assert "run.exe" not in names
+
+    # 3. Migração de sessão legada vs escolha explícita via Node.js
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("Node.js não disponível")
+
+    app_js_path = (ui_dir / "app.js").resolve()
+    script = f"""
+const assert = require('assert');
+const fs = require('fs');
+const src = fs.readFileSync({json.dumps(str(app_js_path))}, 'utf8');
+const s = src.indexOf('function syncJsonOnlyButtonUi()');
+const e = src.indexOf('async function restoreSessionAndInitialFile()');
+if (s < 0 || e < 0) throw new Error('Bloco jsonOnly migration nao encontrado');
+
+const state = {{ jsonOnly: true, jsonOnlyUserSet: true }};
+const classes = new Set();
+const els = {{
+  btnToggleJsonOnly: {{
+    textContent: '',
+    title: '',
+    classList: {{
+      toggle(cls, force) {{ if (force) classes.add(cls); else classes.delete(cls); }},
+    }},
+  }},
+}};
+
+eval(src.slice(s, e));
+
+// Sessão legada (sem jsonOnlyUserSet) deve abrir em modo Tudo
+applyRestoredJsonOnlyPref({{ jsonOnly: true }});
+assert.strictEqual(state.jsonOnly, false);
+assert.strictEqual(state.jsonOnlyUserSet, false);
+assert.strictEqual(els.btnToggleJsonOnly.textContent, 'Tudo');
+assert.strictEqual(classes.has('active'), false);
+assert.ok(els.btnToggleJsonOnly.title.includes('Exibindo todos os arquivos suportados'));
+
+// Sessão com escolha explícita jsonOnly: true deve preservar .json
+applyRestoredJsonOnlyPref({{ jsonOnly: true, jsonOnlyUserSet: true }});
+assert.strictEqual(state.jsonOnly, true);
+assert.strictEqual(state.jsonOnlyUserSet, true);
+assert.strictEqual(els.btnToggleJsonOnly.textContent, '.json');
+assert.strictEqual(classes.has('active'), true);
+assert.ok(els.btnToggleJsonOnly.title.includes('Filtrando apenas .json/.ndjson/.jsonl'));
+
+// Sessão com escolha explícita jsonOnly: false deve preservar Tudo
+applyRestoredJsonOnlyPref({{ jsonOnly: false, jsonOnlyUserSet: true }});
+assert.strictEqual(state.jsonOnly, false);
+assert.strictEqual(state.jsonOnlyUserSet, true);
+assert.strictEqual(els.btnToggleJsonOnly.textContent, 'Tudo');
+assert.strictEqual(classes.has('active'), false);
+
+console.log('ISSUE_382_OK');
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node #382 tests falharam:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "ISSUE_382_OK" in proc.stdout
+
+
