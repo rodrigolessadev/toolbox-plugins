@@ -1450,3 +1450,265 @@ def open_response_in_stract_json(response_text: str) -> dict[str, Any]:
         return {"success": True, "path": str(tmp_file)}
     except Exception as exc:
         return {"success": False, "error": str(exc)}
+
+
+# ─────────────────────── Catálogo dev.senior.com.br (#406) ───────────────────────
+
+DEV_SENIOR_HOST = "dev.senior.com.br"
+DEV_SENIOR_ORIGIN = f"https://{DEV_SENIOR_HOST}"
+DEV_SENIOR_PRODUCTS_URL = f"{DEV_SENIOR_ORIGIN}/apis_privadas/"
+DEV_SENIOR_CACHE_TTL_SEC = 15 * 60  # 15 min (somente em memória)
+
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+_DEV_SENIOR_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+def clear_dev_senior_cache() -> None:
+    _DEV_SENIOR_CACHE.clear()
+
+
+def _cache_get(key: str) -> Any:
+    entry = _DEV_SENIOR_CACHE.get(key)
+    if not entry:
+        return None
+    expires_at, value = entry
+    if time.monotonic() >= expires_at:
+        _DEV_SENIOR_CACHE.pop(key, None)
+        return None
+    return value
+
+
+def _cache_set(key: str, value: Any, ttl_sec: int = DEV_SENIOR_CACHE_TTL_SEC) -> None:
+    _DEV_SENIOR_CACHE[key] = (time.monotonic() + ttl_sec, value)
+
+
+def _validate_dev_senior_url(url: str) -> str:
+    clean = validate_http_url(url)
+    parsed = urllib.parse.urlparse(clean)
+    if parsed.scheme.lower() != "https" or parsed.netloc.lower() != DEV_SENIOR_HOST:
+        raise ValueError(f"URL fora da allowlist permitida ({DEV_SENIOR_ORIGIN}): {clean}")
+    return clean
+
+
+class _AllowlistRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Bloqueia qualquer redirecionamento para fora de https://dev.senior.com.br."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        abs_url = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_dev_senior_url(abs_url)
+        return super().redirect_request(req, fp, code, msg, headers, abs_url)
+
+
+def _fetch_dev_senior_text(url: str, timeout_sec: int = DEFAULT_TIMEOUT_SEC) -> str:
+    safe_url = _validate_dev_senior_url(url)
+    req = urllib.request.Request(
+        safe_url,
+        headers={"User-Agent": "Toolbox-SeniorApiClient/1.2.0"},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(_AllowlistRedirectHandler())
+    with opener.open(req, timeout=max(1, min(60, int(timeout_sec or DEFAULT_TIMEOUT_SEC)))) as resp:
+        final_url = resp.geturl()
+        _validate_dev_senior_url(final_url)
+        raw_bytes, truncated = _read_bounded(resp, MAX_RESPONSE_BYTES)
+        if truncated:
+            raise ValueError("Resposta de dev.senior.com.br excede o limite de 10 MB.")
+        return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _parse_catalog_links(html_text: str, base_url: str, path_prefix: str) -> list[dict[str, str]]:
+    from html.parser import HTMLParser
+
+    class _LinkParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._cur_href: Optional[str] = None
+            self._cur_text: list[str] = []
+            self.items: list[tuple[str, str]] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+            if tag.lower() == "a":
+                attr_map = {k.lower(): (v or "") for k, v in attrs}
+                self._cur_href = attr_map.get("href", "").strip()
+                self._cur_text = []
+
+        def handle_data(self, data: str) -> None:
+            if self._cur_href is not None:
+                self._cur_text.append(data)
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag.lower() == "a" and self._cur_href is not None:
+                label = " ".join("".join(self._cur_text).split()).strip()
+                self.items.append((self._cur_href, label))
+                self._cur_href = None
+                self._cur_text = []
+
+    parser = _LinkParser()
+    parser.feed(html_text or "")
+
+    seen: set[str] = set()
+    results: list[dict[str, str]] = []
+    prefix = path_prefix.rstrip("/") + "/"
+    for href, label in parser.items:
+        abs_url = urllib.parse.urljoin(base_url, href)
+        parsed = urllib.parse.urlparse(abs_url)
+        if parsed.scheme.lower() != "https" or parsed.netloc.lower() != DEV_SENIOR_HOST:
+            continue
+        if not parsed.path.startswith(prefix):
+            continue
+        rest = parsed.path[len(prefix):].strip("/")
+        if not rest or "/" in rest:
+            continue
+        slug = rest
+        if not _SLUG_RE.match(slug) or slug in seen:
+            continue
+        seen.add(slug)
+        clean_url = f"{DEV_SENIOR_ORIGIN}{prefix}{slug}/"
+        results.append({
+            "id": slug,
+            "label": label or slug,
+            "url": clean_url,
+        })
+    return sorted(results, key=lambda item: item["label"].lower())
+
+
+def _extract_spec_urls_from_html(html_text: str, page_url: str) -> list[str]:
+    candidates: list[str] = []
+    # Busca URLs ou referências relativas para .yaml / .yml / .json
+    for match in re.finditer(
+        r"""(?:href|src|url)\s*[:=]\s*["']?([^"'\s>)]+\.(?:ya?ml|json))(?:\?[^"'\s>)]*)?""",
+        html_text or "",
+        flags=re.IGNORECASE,
+    ):
+        raw = match.group(1).strip()
+        abs_url = urllib.parse.urljoin(page_url, raw)
+        try:
+            safe = _validate_dev_senior_url(abs_url)
+            if safe not in candidates:
+                candidates.append(safe)
+        except ValueError:
+            continue
+    return candidates
+
+
+def fetch_senior_products(fetch_fn=_fetch_dev_senior_text) -> dict[str, Any]:
+    """Lista produtos públicos de https://dev.senior.com.br/apis_privadas/ (com cache em memória 15 min)."""
+    cache_key = "products"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return {"success": True, "products": cached, "cached": True}
+    try:
+        html_text = fetch_fn(DEV_SENIOR_PRODUCTS_URL)
+        products = _parse_catalog_links(html_text, DEV_SENIOR_PRODUCTS_URL, "/apis_privadas/")
+        if not products:
+            return {
+                "success": False,
+                "error": "Nenhum produto encontrado em dev.senior.com.br/apis_privadas/. Use a importação local (.json/.yaml).",
+            }
+        _cache_set(cache_key, products)
+        return {"success": True, "products": products, "cached": False}
+    except Exception as exc:
+        write_log("WARN", "catalog", f"Falha ao consultar produtos Senior: {exc}")
+        return {
+            "success": False,
+            "error": f"Não foi possível consultar dev.senior.com.br ({redact_inline_secrets(str(exc))}). Use a importação local (.json/.yaml).",
+        }
+
+
+def fetch_senior_categories(product_id: str, fetch_fn=_fetch_dev_senior_text) -> dict[str, Any]:
+    """Lista categorias do produto em https://dev.senior.com.br/apis_privadas/{produto}/."""
+    prod = str(product_id or "").strip()
+    if not _SLUG_RE.match(prod):
+        return {"success": False, "error": "Identificador de produto inválido."}
+    cache_key = f"categories:{prod}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return {"success": True, "categories": cached, "cached": True}
+    url = f"{DEV_SENIOR_ORIGIN}/apis_privadas/{prod}/"
+    try:
+        html_text = fetch_fn(url)
+        categories = _parse_catalog_links(html_text, url, f"/apis_privadas/{prod}/")
+        if not categories:
+            # Tenta também links /api_privada/{produto}_{categoria}/
+            categories = _parse_catalog_links(html_text, url, "/api_privada/")
+        if not categories:
+            return {
+                "success": False,
+                "error": f"Nenhuma categoria encontrada para '{prod}'. Use a importação local (.json/.yaml).",
+            }
+        _cache_set(cache_key, categories)
+        return {"success": True, "categories": categories, "cached": False}
+    except Exception as exc:
+        write_log("WARN", "catalog", f"Falha ao consultar categorias Senior ({prod}): {exc}")
+        return {
+            "success": False,
+            "error": f"Não foi possível consultar categorias de '{prod}' ({redact_inline_secrets(str(exc))}).",
+        }
+
+
+def fetch_senior_category_spec(
+    product_id: str,
+    category_id: str,
+    fetch_fn=_fetch_dev_senior_text,
+) -> dict[str, Any]:
+    """Baixa e interpreta o spec OpenAPI/Swagger (.yaml/.json) de /api_privada/{produto}_{categoria}/."""
+    prod = str(product_id or "").strip()
+    cat = str(category_id or "").strip()
+    if not _SLUG_RE.match(prod) or not _SLUG_RE.match(cat):
+        return {"success": False, "error": "Produto ou categoria inválido."}
+    cache_key = f"spec:{prod}:{cat}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return {**cached, "cached": True}
+
+    page_slug = cat if cat.startswith(f"{prod}_") else f"{prod}_{cat}"
+    page_url = f"{DEV_SENIOR_ORIGIN}/api_privada/{page_slug}/"
+    try:
+        html_text = fetch_fn(page_url)
+        spec_urls = _extract_spec_urls_from_html(html_text, page_url)
+        if not spec_urls:
+            # Fallback para convenções comuns de Swagger/OpenAPI na pasta
+            spec_urls = [
+                f"{page_url}swagger.yaml",
+                f"{page_url}openapi.yaml",
+                f"{page_url}swagger.json",
+                f"{page_url}openapi.json",
+            ]
+        last_err = ""
+        for spec_url in spec_urls:
+            try:
+                raw_spec = fetch_fn(spec_url)
+                spec = load_openapi_from_text(raw_spec)
+                base_url = extract_openapi_base_url(spec, fallback_url="https://platform.senior.com.br")
+                endpoints = list_openapi_endpoints(spec, base_url=base_url)
+                security_schemes = extract_security_schemes(spec)
+                title = str((spec.get("info") or {}).get("title") or f"{prod} / {cat}")
+                result = {
+                    "success": True,
+                    "source": spec_url,
+                    "title": title,
+                    "base_url": base_url,
+                    "security_schemes": security_schemes,
+                    "endpoints": endpoints,
+                    "spec": spec,
+                }
+                _cache_set(cache_key, result)
+                return {**result, "cached": False}
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+        return {
+            "success": False,
+            "error": (
+                f"Não foi possível localizar spec OpenAPI/Swagger válido para {prod}/{cat}"
+                f"{f' ({redact_inline_secrets(last_err)})' if last_err else ''}. "
+                "Use a importação local (.json/.yaml)."
+            ),
+        }
+    except Exception as exc:
+        write_log("WARN", "catalog", f"Falha ao consultar spec Senior ({prod}/{cat}): {exc}")
+        return {
+            "success": False,
+            "error": f"Falha ao consultar {page_url} ({redact_inline_secrets(str(exc))}). Use a importação local (.json/.yaml).",
+        }
+

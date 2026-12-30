@@ -728,3 +728,21 @@ input:focus, select:focus, textarea:focus {
   color: var(--fg, #e6e8ef);
   font-size: 12px;
 }
+
+.senior-catalog-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  flex-shrink: 0;
+}
+
+.senior-catalog-bar select {
+  flex: 1 1 130px;
+  min-width: 120px;
+}
+
+#senior-catalog-status {
+  margin-bottom: 6px;
+  flex-shrink: 0;
+}

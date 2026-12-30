@@ -429,3 +429,91 @@ def test_openapi_base_url_security_schemes_and_full_url():
         spec_no_server, fallback_url="https://app.jobconvo.com/pt-br/api/v2/"
     ) == "https://app.jobconvo.com/pt-br/api/v2"
 
+
+# ─────────────────────── Issue #406: Catálogo dev.senior.com.br & Auth UX ───────────────────────
+
+def test_dev_senior_catalog_allowlist_html_parse_cache_and_fallback():
+    domain.clear_dev_senior_cache()
+
+    # 1. Allowlist bloqueia domínios externos e HTTP
+    for bad in ("http://dev.senior.com.br/apis_privadas/", "https://evil.example/apis_privadas/", "file:///etc/passwd"):
+        with pytest.raises(ValueError):
+            domain._validate_dev_senior_url(bad)
+
+    calls = []
+
+    def fake_fetch(url: str) -> str:
+        calls.append(url)
+        if url == "https://dev.senior.com.br/apis_privadas/":
+            return (
+                '<a href="/apis_privadas/hcm/">Gestão de Pessoas (HCM)</a>'
+                '<a href="/apis_privadas/agro/">Agro</a>'
+                '<a href="https://evil.example/apis_privadas/hack/">Evil</a>'
+            )
+        if url == "https://dev.senior.com.br/apis_privadas/hcm/":
+            return (
+                '<a href="/apis_privadas/hcm/analytics/">Analytics</a>'
+                '<a href="/apis_privadas/hcm/recruitment/">Recrutamento</a>'
+            )
+        if url == "https://dev.senior.com.br/api_privada/hcm_analytics/":
+            return '<a href="/api_privada/hcm_analytics/swagger.yaml">Baixar YAML</a>'
+        if url == "https://dev.senior.com.br/api_privada/hcm_analytics/swagger.yaml":
+            return json.dumps({
+                "openapi": "3.0.0",
+                "info": {"title": "HCM Analytics"},
+                "servers": [{"url": "https://platform.senior.com.br"}],
+                "paths": {
+                    "/t/senior.com.br/bridge/1.0/rest/hcm/analytics/queries/listMetrics": {
+                        "post": {"summary": "Lista métricas", "tags": ["analytics"]}
+                    }
+                },
+            })
+        raise RuntimeError(f"404 {url}")
+
+    # Produtos + cache
+    r1 = domain.fetch_senior_products(fetch_fn=fake_fetch)
+    assert r1["success"] is True and r1["cached"] is False
+    assert [p["id"] for p in r1["products"]] == ["agro", "hcm"]  # evil filtrado
+    r1_cached = domain.fetch_senior_products(fetch_fn=fake_fetch)
+    assert r1_cached["cached"] is True
+
+    # Categorias + cache
+    c1 = domain.fetch_senior_categories("hcm", fetch_fn=fake_fetch)
+    assert c1["success"] is True and c1["cached"] is False
+    assert {c["id"] for c in c1["categories"]} == {"analytics", "recruitment"}
+
+    # Spec + endpoints
+    s1 = domain.fetch_senior_category_spec("hcm", "analytics", fetch_fn=fake_fetch)
+    assert s1["success"] is True and s1["title"] == "HCM Analytics"
+    assert len(s1["endpoints"]) == 1
+    assert "listMetrics" in s1["endpoints"][0]["full_url"]
+
+    # Fallback em erro de rede
+    domain.clear_dev_senior_cache()
+    err = domain.fetch_senior_products(fetch_fn=lambda _u: (_ for _ in ()).throw(RuntimeError("rede bloqueada")))
+    assert err["success"] is False
+    assert "local" in err["error"].lower()
+
+
+def test_issue_406_auth_labels_direct_default_and_bridge_sync():
+    html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    readme = (PLUGIN_DIR / "README.md").read_text(encoding="utf-8")
+
+    # Rótulos e padrão Direto
+    assert ">JobConvo</button>" in html
+    assert ">Login POST JobConvo</button>" in html
+    assert ">Aplicar Auth JobConvo</button>" in html
+    assert '<option value="direct" selected>' in html
+    assert 'id="auth-host-wrap" class="hidden"' in html
+    assert 'id="auth-tenant-wrap" class="hidden"' in html
+    assert 'id="btn-load-senior-catalog"' in html
+
+    # Helpers JS
+    assert "function withButtonLoading(" in js
+    assert "function syncAuthLoginModeFields(" in js
+    assert "function parseSeniorBridgeUrl(" in js
+    assert "function applyTenantPlaceholder(" in js
+    assert "dev.senior.com.br" in readme
+
+
