@@ -27,7 +27,7 @@
       "id": "stract-json",
       "name": "Stract JSON",
       "description": "Editor e visualizador de JSON & Logs Kibana com CodeMirror 6, tema Dracula, extração de campos, Sumário e preview somente leitura.",
-      "version": "2.3.2",
+      "version": "2.4.0",
       "author": "Rodrigo Lessa",
       "language": "python",
       "tags": [
@@ -38,7 +38,7 @@
       ],
       "icon": "scan-search",
       "command": "stract-json",
-      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/stract-json-2.3.2/stract-json.zip",
+      "download_url": "https://github.com/rodrigolessadev/toolbox-plugins/releases/download/stract-json-2.4.0/stract-json.zip",
       "sha256": "f9d82fec73e6a40cbd864c57800f8b3c310b8ee7f5eeb39d831546dd9a6e3fc9",
       "min_toolbox_version": "1.37.0",
       "updated_at": "2026-12-30",
