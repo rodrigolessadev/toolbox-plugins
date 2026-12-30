@@ -1723,6 +1723,31 @@ p code, li code {
   font-weight: 500;
 }
 
+.file-tree-row.is-selected {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.file-tree-row.is-dragging {
+  opacity: 0.45;
+}
+
+.file-tree-row.is-drop-target {
+  background: rgba(59, 130, 246, 0.22);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+  color: var(--fg);
+}
+
+#fileTreeList.is-root-drop-target {
+  outline: 1px dashed var(--accent);
+  outline-offset: -2px;
+  background: rgba(59, 130, 246, 0.06);
+  border-radius: var(--radius-sm);
+}
+
 .file-tree-label {
   overflow: hidden;
   text-overflow: ellipsis;
