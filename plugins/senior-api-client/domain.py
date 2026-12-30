@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -145,6 +146,10 @@ def sanitize_body_text(body_text: str) -> str:
 
 # ─────────────────────── Logger Diário (Retenção 7 dias) ───────────────────────
 
+_LAST_LOG_CLEANUP_DATE: dict[str, date] = {}
+_LOG_CLEANUP_LOCK = threading.Lock()
+
+
 def cleanup_old_logs(logs_dir: Optional[Path] = None, retention_days: int = LOG_RETENTION_DAYS, today: Optional[date] = None) -> int:
     target_dir = logs_dir or get_logs_dir()
     if not target_dir.is_dir():
@@ -174,7 +179,12 @@ def write_log(level: str, event: str, message: str, logs_dir: Optional[Path] = N
     try:
         target_dir = logs_dir or get_logs_dir()
         target_dir.mkdir(parents=True, exist_ok=True)
-        cleanup_old_logs(target_dir)
+        today = date.today()
+        dir_key = str(target_dir.resolve())
+        with _LOG_CLEANUP_LOCK:
+            if _LAST_LOG_CLEANUP_DATE.get(dir_key) != today:
+                cleanup_old_logs(target_dir, today=today)
+                _LAST_LOG_CLEANUP_DATE[dir_key] = today
         now = datetime.now()
         log_file = target_dir / f"senior-api-client-{now.strftime('%d-%m-%Y')}.log"
         safe_msg = redact_inline_secrets(str(message)).replace("\r", " ").replace("\n", " ")
@@ -275,13 +285,31 @@ def build_request_url(payload: dict[str, Any]) -> str:
     return append_query_params(validate_http_url(payload.get("url", "")), query_params)
 
 
-# ─────────────────────── Cliente HTTP ───────────────────────
+# ─────────────────────── Cliente HTTP & Cancelamento ───────────────────────
 
-def _read_bounded(resp: Any, max_bytes: int) -> tuple[bytes, bool]:
+_ACTIVE_REQUESTS_LOCK = threading.Lock()
+_ACTIVE_REQUESTS: dict[str, threading.Event] = {}
+
+
+def cancel_http_request(request_id: str) -> bool:
+    rid = str(request_id or "").strip()
+    if not rid:
+        return False
+    with _ACTIVE_REQUESTS_LOCK:
+        ev = _ACTIVE_REQUESTS.get(rid)
+        if ev is not None:
+            ev.set()
+            return True
+    return False
+
+
+def _read_bounded(resp: Any, max_bytes: int, cancel_event: Optional[threading.Event] = None) -> tuple[bytes, bool]:
     chunks: list[bytes] = []
     total = 0
     truncated = False
     while True:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Requisição cancelada pelo usuário.")
         chunk = resp.read(65536)
         if not chunk:
             break
@@ -303,6 +331,7 @@ def execute_http_request(
     body_text: str = "",
     timeout_sec: int = DEFAULT_TIMEOUT_SEC,
     max_bytes: int = MAX_RESPONSE_BYTES,
+    request_id: str = "",
 ) -> dict[str, Any]:
     clean_method = str(method or "GET").strip().upper()
     if clean_method not in VALID_METHODS:
@@ -313,7 +342,7 @@ def execute_http_request(
         return {"success": False, "error": str(exc)}
 
     timeout = max(1, min(120, int(timeout_sec or DEFAULT_TIMEOUT_SEC)))
-    req_headers: dict[str, str] = {"User-Agent": "Toolbox-SeniorApiClient/1.0.0"}
+    req_headers: dict[str, str] = {"User-Agent": "Toolbox-SeniorApiClient/1.3.0"}
     if isinstance(headers, dict):
         for k, v in headers.items():
             key = str(k or "").strip()
@@ -326,12 +355,21 @@ def execute_http_request(
         if not any(k.lower() == "content-type" for k in req_headers):
             req_headers["Content-Type"] = "application/json; charset=utf-8"
 
+    rid = str(request_id or "").strip()
+    cancel_event: Optional[threading.Event] = None
+    if rid:
+        cancel_event = threading.Event()
+        with _ACTIVE_REQUESTS_LOCK:
+            _ACTIVE_REQUESTS[rid] = cancel_event
+
     req = urllib.request.Request(safe_url, data=data_bytes, headers=req_headers, method=clean_method)
     started = time.monotonic()
 
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw_bytes, truncated = _read_bounded(resp, max_bytes)
+            if cancel_event is not None and cancel_event.is_set():
+                return {"success": False, "cancelled": True, "error": "Requisição cancelada pelo usuário."}
+            raw_bytes, truncated = _read_bounded(resp, max_bytes, cancel_event=cancel_event)
             duration_ms = int((time.monotonic() - started) * 1000)
             resp_headers = {k: v for k, v in resp.headers.items()}
             text = raw_bytes.decode("utf-8", errors="replace")
@@ -350,7 +388,7 @@ def execute_http_request(
             }
     except urllib.error.HTTPError as exc:
         duration_ms = int((time.monotonic() - started) * 1000)
-        raw_bytes, truncated = _read_bounded(exc, max_bytes)
+        raw_bytes, truncated = _read_bounded(exc, max_bytes, cancel_event=cancel_event)
         resp_headers = {k: v for k, v in (exc.headers.items() if exc.headers else [])}
         text = raw_bytes.decode("utf-8", errors="replace")
         write_log("WARN", "http", f"{clean_method} {safe_url} -> {exc.code} ({duration_ms}ms)")
@@ -368,12 +406,18 @@ def execute_http_request(
         }
     except Exception as exc:
         duration_ms = int((time.monotonic() - started) * 1000)
-        write_log("ERROR", "http", f"{clean_method} {safe_url} falhou: {exc}")
+        is_cancelled = cancel_event is not None and cancel_event.is_set()
+        write_log("INFO" if is_cancelled else "ERROR", "http", f"{clean_method} {safe_url} {'cancelada' if is_cancelled else f'falhou: {exc}'}")
         return {
             "success": False,
+            "cancelled": is_cancelled,
             "duration_ms": duration_ms,
-            "error": redact_inline_secrets(str(exc)),
+            "error": "Requisição cancelada pelo usuário." if is_cancelled else redact_inline_secrets(str(exc)),
         }
+    finally:
+        if rid:
+            with _ACTIVE_REQUESTS_LOCK:
+                _ACTIVE_REQUESTS.pop(rid, None)
 
 
 # ─────────────────────── Autenticação Senior X (SOMENTE EM MEMÓRIA) ───────────────────────
@@ -508,6 +552,7 @@ class AuthSessionStore:
             "authenticated": has_auth,
             "auth_header_name": self._header_name if has_auth else "",
             "has_refresh_token": bool(self._refresh_token),
+            "expires_at": self._expires_at,
             "expires_in_remaining": remaining,
             "expired": bool(has_auth and self._expires_at and remaining <= 0),
             "source": self._source,
@@ -1284,10 +1329,95 @@ def init_db(db_path: Optional[Path] = None) -> Path:
 
             CREATE INDEX IF NOT EXISTS idx_senior_api_history_created
                 ON plugin_senior_api_client_history(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS plugin_senior_api_client_prefs (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT DEFAULT (datetime('now'))
+            );
             """
         )
         conn.commit()
     return target
+
+
+# ─────────────────────── Preferências de UI (SQLite Central) ───────────────────────
+
+DEFAULT_UI_PREFS: dict[str, Any] = {
+    "theme": "dark",
+    "zoom_percent": 100,
+    "sidebar_collapsed": False,
+    "split_layout": "side",
+}
+ALLOWED_UI_PREF_KEYS = set(DEFAULT_UI_PREFS.keys())
+
+
+def get_ui_prefs(db_path: Optional[Path] = None) -> dict[str, Any]:
+    init_db(db_path)
+    prefs = dict(DEFAULT_UI_PREFS)
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT key, value FROM plugin_senior_api_client_prefs").fetchall()
+    for row in rows:
+        key = str(row["key"])
+        if key not in ALLOWED_UI_PREF_KEYS:
+            continue
+        raw = row["value"]
+        try:
+            val = json.loads(raw)
+        except Exception:
+            val = raw
+        if key == "theme" and val in ("dark", "light"):
+            prefs[key] = val
+        elif key == "zoom_percent":
+            try:
+                z = int(val)
+                prefs[key] = max(60, min(200, z))
+            except (TypeError, ValueError):
+                pass
+        elif key == "sidebar_collapsed":
+            prefs[key] = bool(val)
+        elif key == "split_layout" and val in ("side", "stacked"):
+            prefs[key] = val
+    return prefs
+
+
+def set_ui_prefs(prefs: dict[str, Any], db_path: Optional[Path] = None) -> dict[str, Any]:
+    if not isinstance(prefs, dict):
+        return get_ui_prefs(db_path)
+    init_db(db_path)
+    updates: list[tuple[str, str]] = []
+    for key, val in prefs.items():
+        if key not in ALLOWED_UI_PREF_KEYS:
+            continue
+        if key == "theme":
+            if val not in ("dark", "light"):
+                continue
+            updates.append((key, json.dumps(val)))
+        elif key == "zoom_percent":
+            try:
+                z = max(60, min(200, int(val)))
+            except (TypeError, ValueError):
+                continue
+            updates.append((key, json.dumps(z)))
+        elif key == "sidebar_collapsed":
+            updates.append((key, json.dumps(bool(val))))
+        elif key == "split_layout":
+            if val not in ("side", "stacked"):
+                continue
+            updates.append((key, json.dumps(val)))
+    if updates:
+        with _connect(db_path) as conn:
+            for key, json_val in updates:
+                conn.execute(
+                    """
+                    INSERT INTO plugin_senior_api_client_prefs (key, value, updated_at)
+                    VALUES (?, ?, datetime('now'))
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')
+                    """,
+                    (key, json_val),
+                )
+            conn.commit()
+    return get_ui_prefs(db_path)
 
 
 def save_favorite(fav: dict[str, Any], db_path: Optional[Path] = None) -> dict[str, Any]:

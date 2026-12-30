@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -12,40 +12,52 @@
     <!-- Top Header -->
     <header class="topbar">
       <div class="topbar-brand">
-        <span class="brand-icon" id="brand-icon"></span>
+        <button id="btn-toggle-sidebar" class="btn btn-icon" type="button" title="Recolher/expandir painel lateral" aria-label="Alternar painel lateral">
+          <span data-icon="panel-left-close"></span>
+        </button>
+        <span class="brand-icon" id="brand-icon"><span data-icon="send"></span></span>
         <div class="brand-text">
           <h1>Senior X API Client</h1>
-          <span class="brand-sub" id="plugin-version">v1.2.0</span>
+          <span class="brand-sub" id="plugin-version">v1.3.0</span>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <button id="btn-auth-status" class="btn btn-tonal auth-chip" type="button" title="Autenticação Bearer em memória">
+        <button id="btn-auth-status" class="btn btn-tonal auth-chip" type="button" title="Autenticação em memória">
           <span class="status-dot" id="auth-dot"></span>
           <span id="auth-label">Não autenticado</span>
         </button>
-        <button id="btn-save-fav" class="btn btn-outlined" type="button" title="Salvar requisição nos favoritos">
+        <button id="btn-layout-toggle" class="btn btn-icon" type="button" title="Alternar layout lado a lado / empilhado" aria-label="Alternar layout">
+          <span data-icon="columns"></span>
+        </button>
+        <button id="btn-save-fav" class="btn btn-outlined" type="button" title="Salvar requisição nos favoritos (Ctrl+S)">
           Salvar favorito
         </button>
         <button id="btn-theme-toggle" class="btn btn-icon" type="button" title="Alternar tema claro/escuro" aria-label="Alternar tema">
-          ◐
+          <span data-icon="sun"></span>
         </button>
       </div>
     </header>
 
     <div class="workspace">
       <!-- Sidebar: Favoritos & Histórico -->
-      <aside class="sidebar">
+      <aside class="sidebar" id="sidebar">
         <div class="sidebar-tabs" role="tablist">
           <button class="sidebar-tab active" data-sidebar="favorites" type="button">Favoritos</button>
           <button class="sidebar-tab" data-sidebar="history" type="button">Histórico</button>
         </div>
 
         <div class="sidebar-panel active" id="panel-favorites">
+          <div class="sidebar-search">
+            <input id="favorites-search" type="text" placeholder="Filtrar favoritos..." aria-label="Filtrar favoritos" />
+          </div>
           <div class="sidebar-list" id="favorites-list"></div>
         </div>
 
         <div class="sidebar-panel" id="panel-history">
+          <div class="sidebar-search">
+            <input id="history-search" type="text" placeholder="Filtrar histórico..." aria-label="Filtrar histórico" />
+          </div>
           <div class="sidebar-toolbar">
             <span class="muted small">Sanitizado (sem tokens)</span>
             <button id="btn-clear-history" class="btn-link danger" type="button">Limpar histórico</button>
@@ -84,8 +96,11 @@
             <button id="btn-validate" class="btn btn-outlined" type="button" title="Validar body contra contrato OpenAPI carregado">
               Validar
             </button>
-            <button id="btn-send" class="btn btn-primary" type="button">
+            <button id="btn-send" class="btn btn-primary" type="button" title="Enviar requisição (Ctrl+Enter)">
               Enviar
+            </button>
+            <button id="btn-cancel-request" class="btn btn-outlined danger hidden" type="button" title="Cancelar requisição em andamento">
+              Cancelar
             </button>
           </div>
 
@@ -131,9 +146,9 @@
         </section>
 
         <!-- Split Pane: Request / Response -->
-        <div class="split-panes">
+        <div class="split-panes" id="split-panes">
           <!-- Request Panel -->
-          <section class="card pane">
+          <section class="card pane" id="pane-request">
             <div class="pane-tabs">
               <button class="pane-tab active" data-req-tab="body" type="button">Body (JSON)</button>
               <button class="pane-tab" data-req-tab="params" type="button">Params</button>
@@ -220,8 +235,10 @@
             </div>
           </section>
 
+          <div id="pane-splitter" class="pane-splitter" role="separator" aria-label="Redimensionar painéis"></div>
+
           <!-- Response Panel -->
-          <section class="card pane">
+          <section class="card pane" id="pane-response">
             <div class="pane-tabs">
               <button class="pane-tab active" data-res-tab="body" type="button">Resposta</button>
               <button class="pane-tab" data-res-tab="headers" type="button">Headers</button>
@@ -232,6 +249,12 @@
                 <span id="resp-status" class="status-pill hidden"></span>
                 <span id="resp-time" class="meta-pill hidden"></span>
                 <span id="resp-size" class="meta-pill hidden"></span>
+                <button id="btn-copy-response" class="btn btn-outlined btn-sm hidden" type="button" title="Copiar resposta">
+                  <span data-icon="copy"></span> Copiar
+                </button>
+                <button id="btn-save-response" class="btn btn-outlined btn-sm hidden" type="button" title="Salvar resposta em arquivo .json">
+                  <span data-icon="save"></span> Salvar .json
+                </button>
                 <button id="btn-open-stract" class="btn btn-outlined btn-sm hidden" type="button" title="Abrir resposta no Stract JSON">
                   Abrir no Stract JSON
                 </button>
@@ -282,6 +305,56 @@
           </section>
         </div>
       </main>
+    </div>
+
+    <!-- Status Bar com Controle de Zoom -->
+    <footer class="status-bar">
+      <div class="status-left">
+        <span class="muted small">Atalhos: Ctrl+Enter enviar • Ctrl+S favorito • Ctrl+Shift+F endpoints • Ctrl+Scroll zoom</span>
+      </div>
+      <div class="status-right">
+        <div id="zoomControlWidget" class="zoom-control-widget" role="group" aria-label="Controle de zoom">
+          <button type="button" id="btnZoomOut" class="zoom-btn" title="Reduzir zoom (Ctrl+Scroll)" aria-label="Reduzir zoom">−</button>
+          <button type="button" id="btnZoomReset" class="zoom-btn zoom-value-btn" title="Clique para resetar o zoom para 100%" aria-label="Resetar zoom para 100%">100%</button>
+          <button type="button" id="btnZoomIn" class="zoom-btn" title="Aumentar zoom (Ctrl+Scroll)" aria-label="Aumentar zoom">+</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Modal M3: Criar / Editar Favorito (#407) -->
+  <div id="modal-favorite" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="fav-modal-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2 id="fav-modal-title">Salvar favorito</h2>
+        <button id="btn-close-fav-modal" class="btn btn-icon" type="button" aria-label="Fechar">✕</button>
+      </div>
+      <label class="full-width">
+        <span>Nome do favorito</span>
+        <input id="fav-name-input" type="text" placeholder="Ex.: Listar Vagas HCM" autocomplete="off" />
+      </label>
+      <div id="fav-modal-error" class="auth-feedback err hidden"></div>
+      <div class="modal-actions">
+        <button id="btn-confirm-fav-modal" class="btn btn-primary" type="button">Salvar</button>
+        <button id="btn-cancel-fav-modal" class="btn btn-outlined" type="button">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal M3: Confirmação Limpar Histórico (#407) -->
+  <div id="modal-confirm-clear" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="clear-modal-title">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h2 id="clear-modal-title">Limpar histórico</h2>
+        <button id="btn-close-clear-modal" class="btn btn-icon" type="button" aria-label="Fechar">✕</button>
+      </div>
+      <p class="modal-note">
+        Tem certeza que deseja remover todas as entradas do histórico local no banco central? Esta ação não pode ser desfeita.
+      </p>
+      <div class="modal-actions">
+        <button id="btn-confirm-clear-history" class="btn btn-primary" type="button">Limpar tudo</button>
+        <button id="btn-cancel-clear-history" class="btn btn-outlined" type="button">Cancelar</button>
+      </div>
     </div>
   </div>
 
