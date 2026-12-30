@@ -685,5 +685,61 @@ def test_extract_json_path_and_401_single_retry():
     assert "checked" not in html.split('id="auth-auto-refresh-401"')[1].split(">")[0]
 
 
+# ─────────────────────── Issue #408: Abas, Path Params, cURL & Timeout ───────────────────────
+
+def test_extract_and_apply_path_params_preserve_env_vars():
+    url = "https://{{host}}/t/{{tenant}}/employees/{employeeId}/contracts/{contractId}/copy/{employeeId}"
+    assert domain.extract_path_params(url) == ["employeeId", "contractId"]
+
+    resolved = domain.apply_path_params(url, {"employeeId": "123 456", "contractId": "a/b"})
+    assert "{{host}}" in resolved and "{{tenant}}" in resolved
+    assert "123%20456" in resolved
+    assert "a%2Fb" in resolved
+
+    with pytest.raises(ValueError):
+        domain.apply_path_params(url, {"employeeId": "123"})
+
+
+def test_parse_and_build_curl_command_safe_and_sanitized():
+    curl = """curl -X POST \\\n  'https://api.exemplo.com/v1/items' \\\n  -H 'Authorization: Bearer segredo-123' \\\n  -H 'Content-Type: application/json' \\\n  -d '{"name":"Ana","password":"123"}'"""
+    parsed = domain.parse_curl_command(curl)
+    assert parsed["success"] is True
+    assert parsed["method"] == "POST"
+    assert parsed["url"] == "https://api.exemplo.com/v1/items"
+    assert "Authorization" not in parsed["headers"]
+    assert parsed["detected_auth"] == {"type": "bearer", "token": "segredo-123"}
+
+    # Detecção de -u user:pass
+    parsed_u = domain.parse_curl_command("curl -u alice:s3cr3t https://app.jobconvo.com/pt-br/api/v2/vagas/")
+    assert parsed_u["detected_auth"] == {"type": "basic", "username": "alice", "password": "s3cr3t"}
+
+    # Entrada inválida nunca executa comandos
+    assert domain.parse_curl_command("curl 'unterminated")["success"] is False
+
+    # build_curl_command sanitiza segredos por padrão
+    out = domain.build_curl_command(
+        "POST",
+        "https://api.exemplo.com/v1/login",
+        {"Authorization": "Bearer super-secret", "X-API-Key": "k-99", "Accept": "application/json"},
+        json.dumps({"username": "alice", "password": "pwd"}),
+    )
+    assert "super-secret" not in out
+    assert "k-99" not in out
+    assert "Authorization: Bearer [REDACTED]" in out
+    assert "[REDACTED]" in out
+
+
+def test_issue_408_ui_contracts():
+    html = (PLUGIN_DIR / "ui" / "index.html").read_text(encoding="utf-8")
+    js = (PLUGIN_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+    assert 'id="request-tabs-bar"' in html
+    assert 'id="path-params-bar"' in html
+    assert 'id="modal-import-curl"' in html
+    assert 'id="timeout-select"' in html
+    assert "function extractPathParamsLocal(" in js
+    assert "function addRequestTab(" in js
+
+
+
 
 

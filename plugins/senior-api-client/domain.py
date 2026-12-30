@@ -16,6 +16,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -1756,6 +1757,152 @@ def extract_json_path(body_text: str, path_expr: str) -> dict[str, Any]:
         else ("" if cur is None else str(cur))
     )
     return {"success": True, "value": value_str, "raw_type": type(cur).__name__}
+
+
+# ─────────────────────── Path Params & cURL Seguro (#408) ───────────────────────
+
+_SINGLE_BRACE_PARAM_RE = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_.-]*)\}(?!\})")
+
+
+def extract_path_params(url: str) -> list[str]:
+    """Extrai nomes únicos de placeholders `{param}` ignorando `{{variavel}}`."""
+    raw = str(url or "")
+    seen: set[str] = set()
+    params: list[str] = []
+    for match in _SINGLE_BRACE_PARAM_RE.finditer(raw):
+        name = match.group(1)
+        if name not in seen:
+            seen.add(name)
+            params.append(name)
+    return params
+
+
+def apply_path_params(url: str, path_params: Optional[dict[str, Any]]) -> str:
+    """Valida e aplica URL-encoding aos `{param}` sem alterar `{{variavel}}`."""
+    raw = str(url or "")
+    required = extract_path_params(raw)
+    if not required:
+        return raw
+    values = path_params if isinstance(path_params, dict) else {}
+    missing = [name for name in required if not str(values.get(name) if values.get(name) is not None else "").strip()]
+    if missing:
+        raise ValueError(f"Preencha o(s) Path Param(s) obrigatório(s): {', '.join(missing)}.")
+
+    def _repl(match: re.Match[str]) -> str:
+        name = match.group(1)
+        return urllib.parse.quote(str(values[name]).strip(), safe="")
+
+    return _SINGLE_BRACE_PARAM_RE.sub(_repl, raw)
+
+
+def parse_curl_command(curl_text: str) -> dict[str, Any]:
+    """Parser seguro de comandos cURL usando exclusivamente `shlex.split` (zero shell/subprocess)."""
+    raw = str(curl_text or "").strip()
+    if not raw:
+        return {"success": False, "error": "Cole um comando cURL válido."}
+
+    # Normaliza continuações de linha `\` + quebra de linha
+    normalized = re.sub(r"\\\r?\n\s*", " ", raw).strip()
+    try:
+        tokens = shlex.split(normalized)
+    except ValueError as exc:
+        return {"success": False, "error": f"Erro ao interpretar aspas do cURL: {exc}"}
+
+    if not tokens:
+        return {"success": False, "error": "Comando cURL vazio."}
+    if tokens[0].lower() in ("curl", "curl.exe"):
+        tokens = tokens[1:]
+
+    method = ""
+    url = ""
+    headers: dict[str, str] = {}
+    body_parts: list[str] = []
+    detected_auth: Optional[dict[str, str]] = None
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-X", "--request") and i + 1 < len(tokens):
+            method = tokens[i + 1].strip().upper()
+            i += 2
+        elif tok in ("-H", "--header") and i + 1 < len(tokens):
+            hdr = tokens[i + 1]
+            if ":" in hdr:
+                k, v = hdr.split(":", 1)
+                key = k.strip()
+                val = v.strip()
+                if key.lower() == "authorization" and val.lower().startswith("bearer "):
+                    detected_auth = {"type": "bearer", "token": val[7:].strip()}
+                else:
+                    headers[key] = val
+            i += 2
+        elif tok in ("-d", "--data", "--data-raw", "--data-binary", "--data-ascii") and i + 1 < len(tokens):
+            body_parts.append(tokens[i + 1])
+            i += 2
+        elif tok in ("-u", "--user") and i + 1 < len(tokens):
+            creds = tokens[i + 1]
+            if ":" in creds:
+                user, pwd = creds.split(":", 1)
+            else:
+                user, pwd = creds, ""
+            detected_auth = {"type": "basic", "username": user, "password": pwd}
+            i += 2
+        elif tok in ("--url",) and i + 1 < len(tokens):
+            url = tokens[i + 1].strip()
+            i += 2
+        elif not tok.startswith("-") and not url and tok.startswith(("http://", "https://")):
+            url = tok.strip()
+            i += 1
+        elif tok in ("-L", "--location", "-s", "--silent", "-i", "--include", "-k", "--insecure", "-v", "--verbose", "--compressed"):
+            i += 1
+        else:
+            i += 1
+
+    if not url:
+        return {"success": False, "error": "Nenhuma URL http:// ou https:// encontrada no comando cURL."}
+
+    body_text = "\n".join(body_parts)
+    if not method:
+        method = "POST" if body_text else "GET"
+    if method not in VALID_METHODS:
+        method = "GET"
+
+    return {
+        "success": True,
+        "method": method,
+        "url": url,
+        "headers": headers,
+        "body_text": body_text,
+        "detected_auth": detected_auth,
+    }
+
+
+def build_curl_command(
+    method: str,
+    url: str,
+    headers: Optional[dict[str, Any]] = None,
+    body_text: str = "",
+    include_auth_placeholder: bool = True,
+) -> str:
+    """Gera comando cURL escapado com `shlex.quote` e sanitização obrigatória por padrão."""
+    clean_method = str(method or "GET").strip().upper()
+    if clean_method not in VALID_METHODS:
+        clean_method = "GET"
+    clean_url = str(url or "").strip()
+
+    parts = ["curl", "-X", clean_method, shlex.quote(clean_url)]
+    raw_headers = headers if isinstance(headers, dict) else {}
+    safe_headers = sanitize_headers(raw_headers)
+    has_auth = any(k.lower() == "authorization" for k in raw_headers)
+    if has_auth and include_auth_placeholder:
+        parts.extend(["-H", shlex.quote("Authorization: Bearer [REDACTED]")])
+    for k, v in safe_headers.items():
+        parts.extend(["-H", shlex.quote(f"{k}: {v}")])
+
+    safe_body = sanitize_body_text(body_text or "")
+    if clean_method in ("POST", "PUT", "PATCH", "DELETE") and safe_body.strip():
+        parts.extend(["-d", shlex.quote(safe_body)])
+    return " ".join(parts)
 
 
 def record_history(entry: dict[str, Any], db_path: Optional[Path] = None) -> int:

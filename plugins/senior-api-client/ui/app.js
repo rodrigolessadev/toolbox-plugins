@@ -21,6 +21,9 @@
   let allEnvironments = [];
   let editingEnvId = null;
   let editingFavoriteId = null;
+  let requestTabs = [];
+  let activeTabId = null;
+  let tabSeq = 1;
 
   let lastAuthTab = 'manual';
   let activeAuthStatus = { authenticated: false, expires_at: 0, source: '', login_mode: '', auth_header_name: '', tenant: '', has_refresh_token: false };
@@ -265,6 +268,245 @@
     return url;
   }
 
+  function extractPathParamsLocal(url) {
+    const raw = String(url || '');
+    const seen = new Set();
+    const out = [];
+    const re = /(?<!\{)\{([A-Za-z_][A-Za-z0-9_.-]*)\}(?!\})/g;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (!seen.has(m[1])) {
+        seen.add(m[1]);
+        out.push(m[1]);
+      }
+    }
+    return out;
+  }
+
+  function collectPathParams() {
+    const out = {};
+    const wrap = $('path-params-rows');
+    if (!wrap) return out;
+    wrap.querySelectorAll('input[data-path-param]').forEach((inp) => {
+      out[inp.getAttribute('data-path-param')] = inp.value;
+    });
+    return out;
+  }
+
+  function syncPathParamsBar(existingValues = null) {
+    const bar = $('path-params-bar');
+    const rows = $('path-params-rows');
+    if (!bar || !rows) return;
+    const prev = existingValues || collectPathParams();
+    const names = extractPathParamsLocal($('url-input').value);
+    if (!names.length) {
+      rows.textContent = '';
+      bar.classList.add('hidden');
+      return;
+    }
+    rows.textContent = '';
+    names.forEach((name) => {
+      const lbl = document.createElement('label');
+      lbl.className = 'path-param-field';
+      const code = document.createElement('code');
+      code.textContent = `{${name}}`;
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.setAttribute('data-path-param', name);
+      inp.placeholder = name;
+      inp.value = prev[name] || '';
+      lbl.append(code, inp);
+      rows.appendChild(lbl);
+    });
+    bar.classList.remove('hidden');
+  }
+
+  function createEmptyTab(overrides = {}) {
+    const id = `tab-${tabSeq++}`;
+    return {
+      id,
+      preset: 'senior-x',
+      method: 'POST',
+      host: 'platform.senior.com.br',
+      tenant: '',
+      domain: '',
+      service: '',
+      kind: 'queries',
+      primitive: '',
+      url: '',
+      headers: {},
+      query_params: {},
+      path_params: {},
+      body_text: '{\n  \n}',
+      timeout_sec: 30,
+      response: null,
+      ...overrides,
+    };
+  }
+
+  function snapshotActiveTab() {
+    const tab = requestTabs.find((t) => t.id === activeTabId);
+    if (!tab) return;
+    const p = currentPayload();
+    tab.preset = p.preset;
+    tab.method = p.method;
+    tab.host = p.host;
+    tab.tenant = p.tenant;
+    tab.domain = p.domain;
+    tab.service = p.service;
+    tab.kind = p.kind;
+    tab.primitive = p.primitive;
+    tab.url = p.url;
+    tab.headers = p.headers;
+    tab.query_params = p.query_params;
+    tab.path_params = p.path_params;
+    tab.body_text = p.body_text;
+    tab.timeout_sec = p.timeout_sec;
+  }
+
+  function applyTabToUi(tab) {
+    if (!tab) return;
+    $('preset-select').value = tab.preset || 'custom';
+    $('method-select').value = tab.method || 'GET';
+    $('sx-host').value = tab.host || 'platform.senior.com.br';
+    $('sx-tenant').value = tab.tenant || '';
+    $('sx-domain').value = tab.domain || '';
+    $('sx-service').value = tab.service || '';
+    $('sx-kind').value = tab.kind || 'queries';
+    $('sx-primitive').value = tab.primitive || '';
+    $('url-input').value = tab.url || '';
+    if ($('timeout-select')) $('timeout-select').value = String(tab.timeout_sec || 30);
+    setKvRows('headers-rows', tab.headers || {});
+    setKvRows('params-rows', tab.query_params || {});
+    setReqBody(tab.body_text || '');
+    updatePresetVisibility();
+    syncPathParamsBar(tab.path_params || {});
+
+    if (tab.response && tab.response.success) {
+      const r = tab.response;
+      const code = Number(r.status_code) || 0;
+      const statusEl = $('resp-status');
+      statusEl.textContent = `${code} ${r.reason || ''}`.trim();
+      statusEl.className = 'status-pill ' + (code < 300 ? 'ok' : code < 400 ? 'warn' : 'err');
+      statusEl.classList.remove('hidden');
+      $('resp-time').textContent = `${r.duration_ms ?? 0} ms`;
+      $('resp-time').classList.remove('hidden');
+      $('resp-size').textContent = formatBytes(r.size_bytes);
+      $('resp-size').classList.remove('hidden');
+      setResBody(r.body || '', Boolean(r.isJson));
+      renderHeadersTable(r.headers || {});
+      updateResponseActionButtons(Boolean(r.body));
+      renderErrorDiagnostics(r.parsed_error?.summary || '', r.parsed_error?.items || []);
+    } else if (tab.response && !tab.response.success) {
+      setResBody(tab.response.error || '');
+      $('resp-status').textContent = tab.response.cancelled ? 'CANCELADA' : 'ERRO';
+      $('resp-status').className = 'status-pill ' + (tab.response.cancelled ? 'warn' : 'err');
+      $('resp-status').classList.remove('hidden');
+      $('resp-time').classList.add('hidden');
+      $('resp-size').classList.add('hidden');
+      updateResponseActionButtons(false);
+      renderErrorDiagnostics(tab.response.error || '', []);
+    } else {
+      setResBody('');
+      $('resp-status').classList.add('hidden');
+      $('resp-time').classList.add('hidden');
+      $('resp-size').classList.add('hidden');
+      updateResponseActionButtons(false);
+      renderHeadersTable({});
+      renderErrorDiagnostics('', []);
+    }
+  }
+
+  function tabLabel(tab) {
+    if (tab.primitive) return `${tab.method} ${tab.primitive}`;
+    if (tab.url) {
+      const clean = String(tab.url).replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
+      return `${tab.method} ${clean || tab.url}`;
+    }
+    return `${tab.method} Nova aba`;
+  }
+
+  function renderTabsBar() {
+    const list = $('request-tabs-list');
+    if (!list) return;
+    list.textContent = '';
+    requestTabs.forEach((tab) => {
+      const chip = document.createElement('div');
+      chip.className = 'req-tab-chip' + (tab.id === activeTabId ? ' active' : '');
+      chip.setAttribute('role', 'tab');
+
+      const badge = document.createElement('span');
+      badge.className = `method-badge ${tab.method}`;
+      badge.textContent = tab.method;
+
+      const label = document.createElement('span');
+      label.className = 'req-tab-label';
+      label.textContent = tabLabel(tab).replace(/^[A-Z]+\s+/, '');
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'req-tab-close';
+      closeBtn.textContent = '✕';
+      closeBtn.title = 'Fechar aba';
+      closeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeRequestTab(tab.id);
+      });
+
+      chip.append(badge, label, closeBtn);
+      chip.addEventListener('click', () => switchRequestTab(tab.id));
+      list.appendChild(chip);
+    });
+  }
+
+  function switchRequestTab(tabId) {
+    if (tabId === activeTabId) return;
+    snapshotActiveTab();
+    activeTabId = tabId;
+    const next = requestTabs.find((t) => t.id === tabId);
+    applyTabToUi(next);
+    renderTabsBar();
+  }
+
+  function addRequestTab(overrides = {}) {
+    snapshotActiveTab();
+    const tab = createEmptyTab(overrides);
+    requestTabs.push(tab);
+    activeTabId = tab.id;
+    applyTabToUi(tab);
+    renderTabsBar();
+  }
+
+  function duplicateActiveTab() {
+    snapshotActiveTab();
+    const cur = requestTabs.find((t) => t.id === activeTabId);
+    if (!cur) return;
+    addRequestTab({
+      ...cur,
+      headers: { ...(cur.headers || {}) },
+      query_params: { ...(cur.query_params || {}) },
+      path_params: { ...(cur.path_params || {}) },
+      response: null,
+    });
+  }
+
+  function closeRequestTab(tabId) {
+    const idx = requestTabs.findIndex((t) => t.id === tabId);
+    if (idx === -1) return;
+    requestTabs.splice(idx, 1);
+    if (!requestTabs.length) {
+      const fresh = createEmptyTab();
+      requestTabs.push(fresh);
+      activeTabId = fresh.id;
+      applyTabToUi(fresh);
+    } else if (activeTabId === tabId) {
+      const next = requestTabs[Math.max(0, idx - 1)];
+      activeTabId = next.id;
+      applyTabToUi(next);
+    }
+    renderTabsBar();
+  }
+
   function currentPayload() {
     return {
       preset: $('preset-select').value,
@@ -278,6 +520,8 @@
       url: $('url-input').value.trim(),
       headers: collectKvRows('headers-rows'),
       query_params: collectKvRows('params-rows'),
+      path_params: collectPathParams(),
+      timeout_sec: Number($('timeout-select')?.value || 30),
       body_text: getReqBody(),
       openapi_path: $('openapi-endpoint-select').value || $('url-input').value.trim(),
     };
@@ -542,6 +786,8 @@
         showToast(`Variável(is) não resolvida(s): ${res.unresolved_variables.join(', ')}`);
       }
       if (!res || !res.success) {
+        const curTab = requestTabs.find((t) => t.id === activeTabId);
+        if (curTab) curTab.response = res || { success: false, error: 'Falha na requisição.' };
         setResBody((res && res.error) || 'Falha na requisição.');
         $('resp-status').textContent = res && res.cancelled ? 'CANCELADA' : 'ERRO';
         $('resp-status').className = 'status-pill ' + (res && res.cancelled ? 'warn' : 'err');
@@ -567,6 +813,8 @@
       const isJson = String((res.headers && (res.headers['Content-Type'] || res.headers['content-type'])) || '').toLowerCase().includes('json')
         || String(res.body || '').trim().startsWith('{')
         || String(res.body || '').trim().startsWith('[');
+      const curTabOk = requestTabs.find((t) => t.id === activeTabId);
+      if (curTabOk) curTabOk.response = { ...res, isJson };
       setResBody(res.body || '', isJson);
       renderHeadersTable(res.headers || {});
       updateResponseActionButtons(Boolean(res.body));
@@ -980,7 +1228,7 @@
   }
 
   function closeAllModals() {
-    ['auth-modal', 'modal-favorite', 'modal-confirm-clear', 'modal-environments'].forEach((id) => {
+    ['auth-modal', 'modal-favorite', 'modal-confirm-clear', 'modal-environments', 'modal-import-curl'].forEach((id) => {
       const el = $(id);
       if (el) el.classList.add('hidden');
     });
@@ -1174,8 +1422,77 @@
       }
     });
 
+    // Múltiplas abas, Path Params, cURL & Timeout (#408)
+    $('btn-new-tab').addEventListener('click', () => addRequestTab());
+    $('btn-duplicate-tab').addEventListener('click', duplicateActiveTab);
+    $('url-input').addEventListener('input', () => {
+      syncPathParamsBar();
+      snapshotActiveTab();
+      renderTabsBar();
+    });
+    $('method-select').addEventListener('change', () => {
+      snapshotActiveTab();
+      renderTabsBar();
+    });
+    $('btn-copy-curl').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge || typeof bridge.build_curl !== 'function') return;
+      const res = await bridge.build_curl(currentPayload());
+      if (res && res.success && res.curl) {
+        try {
+          await navigator.clipboard.writeText(res.curl);
+          showToast('Comando cURL sanitizado copiado!');
+        } catch (_) {
+          showToast('Não foi possível copiar o cURL.');
+        }
+      }
+    });
+    $('btn-import-curl').addEventListener('click', () => {
+      $('curl-input').value = '';
+      $('curl-modal-error').classList.add('hidden');
+      $('modal-import-curl').classList.remove('hidden');
+      setTimeout(() => $('curl-input').focus(), 20);
+    });
+    $('btn-close-curl-modal').addEventListener('click', () => $('modal-import-curl').classList.add('hidden'));
+    $('btn-cancel-import-curl').addEventListener('click', () => $('modal-import-curl').classList.add('hidden'));
+    $('btn-confirm-import-curl').addEventListener('click', async () => {
+      const bridge = api();
+      if (!bridge || typeof bridge.parse_curl !== 'function') return;
+      const res = await bridge.parse_curl($('curl-input').value);
+      if (!res || !res.success) {
+        $('curl-modal-error').textContent = (res && res.error) || 'Comando cURL inválido.';
+        $('curl-modal-error').classList.remove('hidden');
+        return;
+      }
+      $('preset-select').value = res.url.includes('jobconvo.com') ? 'jobconvo' : 'custom';
+      $('method-select').value = res.method || 'GET';
+      $('url-input').value = res.url || '';
+      setKvRows('headers-rows', res.headers || {});
+      if (res.body_text) setReqBody(res.body_text);
+      updatePresetVisibility();
+      syncPathParamsBar();
+
+      const moveAuth = Boolean($('curl-move-auth-memory')?.checked);
+      if (res.detected_auth && moveAuth) {
+        if (res.detected_auth.type === 'bearer') {
+          await bridge.auth_set_manual_token(res.detected_auth.token, 0);
+          await refreshAuthStatus();
+          showToast('cURL importado! Bearer token movido para sessão em memória.');
+        } else if (res.detected_auth.type === 'basic') {
+          await bridge.auth_set_basic(res.detected_auth.username, res.detected_auth.password);
+          await refreshAuthStatus();
+          showToast('cURL importado! Credenciais Basic movidas para sessão em memória.');
+        }
+      } else {
+        showToast('cURL importado para a aba atual.');
+      }
+      snapshotActiveTab();
+      renderTabsBar();
+      $('modal-import-curl').classList.add('hidden');
+    });
+
     // Fechar modais ao clicar no backdrop
-    ['auth-modal', 'modal-favorite', 'modal-confirm-clear', 'modal-environments'].forEach((id) => {
+    ['auth-modal', 'modal-favorite', 'modal-confirm-clear', 'modal-environments', 'modal-import-curl'].forEach((id) => {
       const el = $(id);
       if (el) {
         el.addEventListener('click', (ev) => {
@@ -1631,6 +1948,10 @@
     applyZoom(uiPrefs.zoom_percent, false);
     initEditors();
     initSplitter();
+    const initialTab = createEmptyTab();
+    requestTabs = [initialTab];
+    activeTabId = initialTab.id;
+    renderTabsBar();
     bindEvents();
     updatePresetVisibility();
 

@@ -78,6 +78,15 @@
 
       <!-- Main Area -->
       <main class="main-area">
+        <!-- Barra de Múltiplas Abas (somente em memória — #408) -->
+        <div id="request-tabs-bar" class="request-tabs-bar">
+          <div id="request-tabs-list" class="request-tabs-list" role="tablist"></div>
+          <div class="request-tabs-actions">
+            <button id="btn-duplicate-tab" class="btn btn-outlined btn-sm" type="button" title="Duplicar aba atual">Duplicar</button>
+            <button id="btn-new-tab" class="btn btn-tonal btn-sm" type="button" title="Nova aba de requisição">+</button>
+          </div>
+        </div>
+
         <!-- Preset + Method + URL Bar -->
         <section class="card request-builder">
           <div class="preset-row">
@@ -103,6 +112,18 @@
 
             <input id="url-input" class="url-input" type="text" placeholder="URL completa ou preview da rota Senior X..." />
 
+            <select id="timeout-select" class="timeout-select" aria-label="Timeout da requisição" title="Tempo limite da requisição HTTP">
+              <option value="10">10s</option>
+              <option value="30" selected>30s</option>
+              <option value="60">60s</option>
+              <option value="120">120s</option>
+            </select>
+            <button id="btn-import-curl" class="btn btn-outlined btn-sm" type="button" title="Importar comando cURL">
+              Importar cURL
+            </button>
+            <button id="btn-copy-curl" class="btn btn-outlined btn-sm" type="button" title="Copiar comando cURL sanitizado">
+              Copiar cURL
+            </button>
             <button id="btn-validate" class="btn btn-outlined" type="button" title="Validar body contra contrato OpenAPI carregado">
               Validar
             </button>
@@ -112,6 +133,12 @@
             <button id="btn-cancel-request" class="btn btn-outlined danger hidden" type="button" title="Cancelar requisição em andamento">
               Cancelar
             </button>
+          </div>
+
+          <!-- Path Params automáticos (#408) -->
+          <div id="path-params-bar" class="path-params-bar hidden">
+            <span class="muted small">Path Params:</span>
+            <div id="path-params-rows" class="path-params-rows"></div>
           </div>
 
           <!-- Campos estruturados Senior X Bridge -->
@@ -531,6 +558,32 @@
             <div id="session-vars-list" class="muted small">Nenhuma variável de sessão.</div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal M3: Importar cURL (#408) -->
+  <div id="modal-import-curl" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="curl-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="curl-modal-title">Importar comando cURL</h2>
+        <button id="btn-close-curl-modal" class="btn btn-icon" type="button" aria-label="Fechar">✕</button>
+      </div>
+      <p class="modal-note">
+        Interpretado localmente via <code>shlex.split</code> (nenhum comando é executado no sistema). Credenciais <code>Bearer</code> ou <code>-u</code> podem ser movidas diretamente para a sessão em memória.
+      </p>
+      <label class="full-width">
+        <span>Comando cURL</span>
+        <textarea id="curl-input" rows="6" placeholder="curl -X POST 'https://...' -H 'Content-Type: application/json' -d '{}'"></textarea>
+      </label>
+      <label class="checkbox-inline">
+        <input id="curl-move-auth-memory" type="checkbox" checked />
+        <span>Mover credencial detectada (Bearer / -u) para a sessão em memória</span>
+      </label>
+      <div id="curl-modal-error" class="auth-feedback err hidden"></div>
+      <div class="modal-actions">
+        <button id="btn-confirm-import-curl" class="btn btn-primary btn-sm" type="button">Importar</button>
+        <button id="btn-cancel-import-curl" class="btn btn-outlined btn-sm" type="button">Cancelar</button>
       </div>
     </div>
   </div>

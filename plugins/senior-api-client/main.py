@@ -116,6 +116,7 @@ class SeniorApiClientApi(BasePluginApi):
 
         try:
             url = domain.build_request_url(data)
+            url = domain.apply_path_params(url, data.get("path_params"))
         except Exception as exc:
             return {"success": False, "error": str(exc), "unresolved_variables": unresolved_all}
 
@@ -559,6 +560,32 @@ class SeniorApiClientApi(BasePluginApi):
     def clear_session_vars(self) -> Dict[str, Any]:
         self.session_vars.clear()
         return {"success": True, "session_vars": {}}
+
+    # ─────────────────────── cURL Seguro (#408) ───────────────────────
+
+    def parse_curl(self, curl_text: str) -> Dict[str, Any]:
+        return domain.parse_curl_command(curl_text)
+
+    def build_curl(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        data = payload or {}
+        try:
+            url = domain.build_request_url(data)
+        except Exception:
+            url = str(data.get("url") or "")
+        headers = dict(data.get("headers") or {})
+        auth_headers = self.auth.get_auth_headers()
+        existing_lower = {k.lower() for k in headers}
+        for hk, hv in auth_headers.items():
+            if hk.lower() not in existing_lower:
+                headers[hk] = hv
+        cmd = domain.build_curl_command(
+            method=str(data.get("method") or "GET"),
+            url=url,
+            headers=headers,
+            body_text=str(data.get("body_text") or ""),
+            include_auth_placeholder=True,
+        )
+        return {"success": True, "curl": cmd}
 
     # ─────────────────────── Integração Stract JSON ───────────────────────
 
